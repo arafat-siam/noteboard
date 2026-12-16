@@ -296,6 +296,11 @@ button.danger {
   min-height: 0;
   font-size: 14px;
   background: none;
+  display: block;
+  max-width: min(240px, 36vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .crumb-trail .crumb-part .crumb {
   margin-left: 0;
@@ -458,10 +463,22 @@ button.section-button {
   font-weight: 500;
 }
 
+/* Long names end with "…" (a flex box would cut them off without it). */
+.library :is(.tile.chip, .tile.list) .tile-text {
+  min-width: 0;
+}
+.library :is(.tile.chip, .tile.list) :is(.tile-name, .tile-sub) {
+  display: block;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Folders: a colour, a name, a count. */
 .chips {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 12px;
 }
 .tile.chip {
