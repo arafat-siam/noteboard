@@ -891,6 +891,35 @@ export function ToolPalette(props: Props) {
           on={settings.scribbleErase !== false}
           onChange={(v) => update({ scribbleErase: v })}
         />
+        {settings.scribbleErase !== false && (
+          <div className="sub-options">
+            <div className="field-caption">Scribble sensitivity</div>
+            <Segmented
+              value={settings.scribbleSensitivity ?? 'normal'}
+              options={[
+                { value: 'low', label: 'Low' },
+                { value: 'normal', label: 'Normal' },
+                { value: 'high', label: 'High' },
+              ]}
+              onChange={(v) => update({ scribbleSensitivity: v })}
+            />
+            <p className="popover-hint">
+              {
+                {
+                  low: 'Erases only after six or more lines back and forth, when the ink is well covered.',
+                  normal: 'Erases after four or more lines back and forth over the ink.',
+                  high: 'Erases after three lines back and forth. Ordinary writing over ink may be taken for a scribble.',
+                }[settings.scribbleSensitivity ?? 'normal']
+              }
+            </p>
+            <Toggle
+              label="Erase highlighter too"
+              hint="Also removes highlighter that lies under the scribble"
+              on={!!settings.scribbleHighlighter}
+              onChange={(v) => update({ scribbleHighlighter: v })}
+            />
+          </div>
+        )}
         <Toggle label="Draw with finger" hint="When off, fingers scroll and zoom" on={settings.fingerDraws} onChange={(v) => update({ fingerDraws: v })} />
       </div>
     );

@@ -44,12 +44,44 @@ describe('scribbledOver', () => {
     expect(scribbledOver(flat(path([[-5, 30], [55, 31]])), word, 1)).toBeNull();
     expect(scribbledOver(flat(path([[-5, 28], [55, 28], [-5, 33], [55, 33]])), word, 1)).toBeNull();
     expect(scribbledOver(flat(ring(24, 30, 40, 24, 4)), word, 1)).toBeNull();
+    // Tightly, touching the letters at the ends.
+    expect(scribbledOver(flat(ring(23, 30, 24, 17, 4)), word, 1)).toBeNull();
   });
 
   it('does not erase a shape that is being shaded inside', () => {
     const box = ink('box', path([[0, 0], [60, 0], [60, 40], [0, 40], [0, 0]]));
     const shade = path([[4, 36], [8, 4], [16, 37], [22, 3], [30, 36], [38, 4], [46, 37], [54, 4], [57, 36]]);
     expect(scribbledOver(flat(shade), [box], 1)).toBeNull();
+  });
+
+  it('also erases upright strokes that lie between its lines', () => {
+    // "till": the zigzag runs almost parallel to every letter.
+    const till = [5, 13, 21, 29].map((x, i) => ink('s' + i, path([[x, 16], [x + 1, 40]])));
+    const line = path([[-4, 44], [3, 12], [9, 45], [17, 12], [25, 45], [33, 12], [37, 44]]);
+    expect(scribbledOver(flat(line), till, 1)).toHaveLength(4);
+    // The last line slants across the last letter; the next word stays.
+    const last = ink('end', path([[37, 16], [38, 40]]));
+    const next = ink('next', path([[50, 16], [51, 40]]));
+    expect(scribbledOver(flat(path([[-4, 44], [3, 12], [9, 45], [17, 12], [25, 45], [32, 12], [42, 45]])), [...till, last, next], 1)).toEqual(['s0', 's1', 's2', 's3', 'end']);
+  });
+
+  it('needs fewer lines, or more, depending on the sensitivity', () => {
+    const four = path([[-5, 45], [8, 12], [20, 46], [34, 12], [50, 46]]);
+    expect(scribbledOver(flat(four), word, 1)).toHaveLength(3);
+    expect(scribbledOver(flat(four), word, 1, { sensitivity: 'low' })).toBeNull();
+    expect(scribbledOver(flat(upDown), word, 1, { sensitivity: 'low' })).toHaveLength(3);
+  });
+
+  it('does not erase a letter that is written over again', () => {
+    const w: P[] = path([[0, 10], [6, 40], [13, 15], [20, 40], [27, 10]]);
+    const again = w.map(([x, y], i): P => [x + 1.2 * Math.sin(i), y + 1]);
+    expect(scribbledOver(flat(again), [ink('w', w)], 1)).toBeNull();
+  });
+
+  it('erases highlighter only when asked to', () => {
+    const all = [...word, ink('h', path([[0, 30], [48, 30]]), { tool: 'highlighter' })];
+    expect(scribbledOver(flat(upDown), all, 1)).not.toContain('h');
+    expect(scribbledOver(flat(upDown), all, 1, { highlighter: true })).toContain('h');
   });
 
   it('never touches highlighter, tape, text, pictures or locked ink', () => {

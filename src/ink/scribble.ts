@@ -5,15 +5,28 @@ import { pointInPolygon, strokePoints, type Point } from './geometry';
  * Scribble to erase: a quick zigzag over handwriting with any pen removes what is under it.
  *
  * Erasing by mistake is worse than having to undo a scribble, so all of this must hold:
- *  - the line goes back and forth at least MIN_LEGS times (in any direction),
- *  - a piece of ink lies mostly under it (shading the inside of a drawn shape does not count),
- *  - and the scribble really crosses that ink (circling a word several times does not).
+ *  - the line goes back and forth several times (in any direction),
+ *  - ink lies mostly under it (shading the inside of a drawn shape does not count),
+ *  - and it really crosses that ink (circling a word several times does not).
+ * Then everything that lies mostly under it goes, also what its lines happen to miss.
  * Otherwise the line is ordinary ink. Undo brings everything back.
  */
-const MIN_LEGS = 5;
+export type ScribbleSensitivity = 'low' | 'normal' | 'high';
+export interface ScribbleOptions {
+  sensitivity?: ScribbleSensitivity;
+  /** Also erase highlighter. */
+  highlighter?: boolean;
+}
+/** Lines back and forth that make a scribble, and how much of a stroke must lie under it. */
+const RULES: Record<ScribbleSensitivity, { legs: number; covered: number }> = {
+  low: { legs: 6, covered: 0.75 },
+  normal: { legs: 4, covered: 0.6 },
+  high: { legs: 3, covered: 0.45 },
+};
 /** Smallest height of the zigzag, in screen pixels. */
 const MIN_SWING_PX = 8;
-const COVERED = 0.6;
+/** Half of the covered ink must be this close to a line (share of the scribble's shorter side). */
+const CLOSE = 0.15;
 
 /** How many times the line goes back and forth along its best direction (0 = too small). */
 export function countLegs(pts: Point[], minSwing: number): number {
@@ -79,12 +92,21 @@ function thin(pts: Point[], step: number): Point[] {
   return out;
 }
 
+/** Is the line written along this ink (going over a letter again to make it darker)? */
+function retraces(pts: Point[], ink: Point[], near: number): boolean {
+  let close = 0;
+  for (const p of pts) if (ink.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= near)) close++;
+  return close >= pts.length * 0.75;
+}
+
 /** The ink this line erases, or null if it is not a scribble over ink. `scale` = screen px per unit. */
-export function scribbledOver(line: number[], strokes: Stroke[], scale: number): string[] | null {
+export function scribbledOver(line: number[], strokes: Stroke[], scale: number, options: ScribbleOptions = {}): string[] | null {
   if (line.length < 30) return null;
+  const rule = RULES[options.sensitivity ?? 'normal'];
   const step = 2 / scale;
   const pts = thin(strokePoints({ points: line } as Stroke), step);
-  if (countLegs(pts, MIN_SWING_PX / scale) < MIN_LEGS) return null;
+  const legs = countLegs(pts, MIN_SWING_PX / scale);
+  if (legs < rule.legs) return null;
   const area = hull(pts);
   if (area.length < 3) return null;
   const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
@@ -94,28 +116,36 @@ export function scribbledOver(line: number[], strokes: Stroke[], scale: number):
     box.x1 = Math.max(box.x1, p.x);
     box.y1 = Math.max(box.y1, p.y);
   }
-  const size = Math.hypot(box.x1 - box.x0, box.y1 - box.y0);
 
-  const erased: string[] = [];
-  /** Dots and accents: fully under the scribble, but perhaps between its lines. */
-  const small: string[] = [];
+  const covered: string[] = [];
+  /** A long zigzag is clear enough with one crossing: over an "l" its lines run alongside. */
+  const needed = legs >= 5 ? 1 : 2;
+  let crossings = 0;
+  let total = 0;
+  let close = 0;
+  const near = Math.min(box.x1 - box.x0, box.y1 - box.y0) * CLOSE;
+  // A big scribble needs less detail for this.
+  const rough = thin(pts, Math.max(step, near / 4));
   for (const s of strokes) {
-    // Only handwriting: not highlighter, tape, pictures, text boxes or locked items.
-    if (s.tool !== 'pen' || s.locked) continue;
+    // Never tape, pictures, text boxes or locked items.
+    if (s.locked || !(s.tool === 'pen' || (s.tool === 'highlighter' && options.highlighter))) continue;
     const ink = strokePoints(s);
     if (!ink.some((p) => p.x >= box.x0 && p.x <= box.x1 && p.y >= box.y0 && p.y <= box.y1)) continue;
-    const inside = ink.filter((p) => pointInPolygon(p, area)).length / ink.length;
-    if (inside < COVERED) continue;
+    // Thinned first, so that slow parts of a stroke do not count for more than quick ones.
     const t = thin(ink, step);
-    let hits = 0;
-    for (let i = 1; i < t.length && hits < 2; i++)
-      for (let j = 1; j < pts.length && hits < 2; j++) if (crosses(t[i - 1]!, t[i]!, pts[j - 1]!, pts[j]!)) hits++;
-    if (hits >= 2) erased.push(s.id);
-    else if (inside === 1) {
-      const xs = ink.map((p) => p.x);
-      const ys = ink.map((p) => p.y);
-      if (Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < size * 0.3) small.push(s.id);
-    }
+    // Right beside the outer lines counts as well: the zigzag often ends slanting past a letter.
+    const under = t.filter((p) => pointInPolygon(p, area) || rough.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= near / 2));
+    if (under.length < t.length * rule.covered) continue;
+    // Letters like "w" and "m" go back and forth too.
+    if (legs < 7 && retraces(pts, t, 3 / scale)) return null;
+    for (let i = 1; i < t.length && crossings < needed; i++)
+      for (let j = 1; j < pts.length && crossings < needed; j++) if (crosses(t[i - 1]!, t[i]!, pts[j - 1]!, pts[j]!)) crossings++;
+    covered.push(s.id);
+    total += t.length;
+    for (const p of t) if (rough.some((q) => Math.hypot(p.x - q.x, p.y - q.y) <= near)) close++;
   }
-  return erased.length ? [...erased, ...small] : null;
+  // Judged together: an upright stroke often lies between two lines of the zigzag, untouched.
+  // Loops around a word cross little of it and leave its middle far from the line.
+  if (crossings < needed || close < total * 0.5) return null;
+  return covered;
 }

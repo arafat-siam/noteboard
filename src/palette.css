@@ -331,6 +331,14 @@
 .tool-palette.docked.side-right .pen.active .pen-art {
   transform: translateX(0) rotate(-90deg) scale(0.72);
 }
+/* Settings that belong to the switch above them. */
+.sub-options {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 6px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+}
 /* Tools other than pens: line icons, with a small bar in the tool's colour. */
 .tool-button {
   position: relative;

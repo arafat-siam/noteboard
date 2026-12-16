@@ -66,7 +66,7 @@ import {
   type Rect,
 } from "./geometry";
 import { eraseFromStroke } from "./erase";
-import { scribbledOver } from "./scribble";
+import { scribbledOver, type ScribbleSensitivity } from "./scribble";
 import type { BrushKind } from "./brushes";
 import {
   PEN_COLORS,
@@ -190,6 +190,9 @@ export interface ToolSettings {
   shapeSnap: boolean;
   /** A zigzag over handwriting erases it (on unless turned off; see scribble.ts). */
   scribbleErase?: boolean;
+  scribbleSensitivity?: ScribbleSensitivity;
+  /** Scribbling also erases highlighter (off unless turned on). */
+  scribbleHighlighter?: boolean;
   fingerDraws: boolean;
   /** Hold the hovering Pencil still to open the quick tool palette. */
   hoverPalette: boolean;
@@ -2515,7 +2518,10 @@ export function InkPage({
             !g.snapped &&
             !g.guideEdge
           ) {
-            const gone = scribbledOver(g.points, page.strokes, scale);
+            const gone = scribbledOver(g.points, page.strokes, scale, {
+              sensitivity: settings.scribbleSensitivity,
+              highlighter: settings.scribbleHighlighter,
+            });
             if (gone) {
               for (const id of gone) hiddenRef.current.add(id);
               paintInk(true);
