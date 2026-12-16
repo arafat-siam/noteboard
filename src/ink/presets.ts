@@ -3,7 +3,7 @@
  * used when Noteboard starts. Kept in the meta table and synced inside library.json.
  */
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, type NoteboardDB } from '../db/db';
+import { mainDb, type NoteboardDB } from '../db/db';
 import { markLibraryChanged } from '../db/library';
 import type { PenSlot } from './palette';
 
@@ -27,12 +27,12 @@ export const EMPTY_PRESETS: PresetState = { presets: [], deletedIds: [], default
 const META_KEY = 'toolPresets';
 const ACTIVE_KEY = 'noteboard.activePreset';
 
-export async function readPresets(database: NoteboardDB = db): Promise<PresetState> {
+export async function readPresets(database: NoteboardDB = mainDb): Promise<PresetState> {
   return (await database.getMeta<PresetState>(META_KEY)) ?? EMPTY_PRESETS;
 }
 
 /** Saves presets and marks the library for upload (presets travel in library.json). */
-export async function writePresets(state: PresetState, database: NoteboardDB = db, sync = true): Promise<void> {
+export async function writePresets(state: PresetState, database: NoteboardDB = mainDb, sync = true): Promise<void> {
   await database.setMeta(META_KEY, state);
   if (sync) await markLibraryChanged(database);
 }

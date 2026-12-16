@@ -35,6 +35,8 @@ import { createMonthPlanner } from '../ink/planner';
 import { onIndexChange } from '../search/indexer';
 import { NotebookLockDialog, UnlockNotebook } from './NotebookLockDialogs';
 import { ShareDialog } from './ShareDialog';
+import { HideDialog } from './HiddenNotes';
+import { hiddenIsOpen, unhideItems } from '../hidden';
 import { PageThumbnail } from './PageManager';
 import { isNotebookUnlocked } from '../security/notebookLock';
 
@@ -52,6 +54,7 @@ type Dialog =
   | { kind: 'tags'; item: LibraryItem }
   | { kind: 'color'; item: LibraryItem }
   | { kind: 'move'; ids: ID[] }
+  | { kind: 'hide'; items: LibraryItem[] }
   | { kind: 'lock'; item: Notebook }
   | { kind: 'share'; item: LibraryItem }
   | { kind: 'unlock-export'; item: Notebook }
@@ -378,6 +381,16 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
             <Icon name="star" size={18} /> Favorite
           </button>
           <button
+            disabled={!selected.size}
+            onClick={() =>
+              hiddenIsOpen()
+                ? void act(() => unhideItems(selectedIds)).then(() => setSelected(new Set()))
+                : setDialog({ kind: 'hide', items: items.filter((i) => selected.has(i.id)) })
+            }
+          >
+            <Icon name={hiddenIsOpen() ? 'eye' : 'eyeOff'} size={18} /> {hiddenIsOpen() ? 'Stop hiding' : 'Hide'}
+          </button>
+          <button
             className="danger"
             disabled={!selected.size}
             onClick={() => void act(() => trashItems(db, selectedIds)).then(() => setSelected(new Set()))}
@@ -551,6 +564,14 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
             void exportPdf(item);
           }}
           onCancel={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'hide' && (
+        <HideDialog
+          items={dialog.items}
+          localOnly={dialog.items.some((i) => library.localOnly.has(i.id))}
+          onHidden={() => setSelected(new Set())}
+          onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === 'move' && (
@@ -794,11 +815,16 @@ function ItemMenu(props: {
             <MenuItem icon="move" label="Move to folder" onClick={run(() => props.onDialog({ kind: 'move', ids: [item.id] }))} />
             <MenuSeparator />
             {item.kind === 'notebook' && <MenuItem icon="download" label="Export as PDF" onClick={run(() => void props.onExportPdf(item))} />}
-            <MenuItem icon="link" label="Share view-only link" onClick={run(() => props.onDialog({ kind: 'share', item }))} />
+            {!hiddenIsOpen() && <MenuItem icon="link" label="Share view-only link" onClick={run(() => props.onDialog({ kind: 'share', item }))} />}
             {item.kind === 'notebook' && (
               <MenuItem icon="lock" label={item.lock ? 'Passcode settings' : 'Lock with passcode'} onClick={run(() => props.onDialog({ kind: 'lock', item }))} />
             )}
-            {props.localOnlyRoot ? (
+            {hiddenIsOpen() ? (
+              <MenuItem icon="eye" label="Stop hiding" hint="Back to the library" onClick={run(() => void act(() => unhideItems([item.id])))} />
+            ) : (
+              <MenuItem icon="eyeOff" label="Hide" onClick={run(() => props.onDialog({ kind: 'hide', items: [item] }))} />
+            )}
+            {hiddenIsOpen() ? null : props.localOnlyRoot ? (
               <MenuItem
                 icon="cloud"
                 label="Sync with Google Drive again"

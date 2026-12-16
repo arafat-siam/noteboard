@@ -95,7 +95,10 @@ export function mergeLibrary(local: LibraryItem[], remote: LibraryItem[]): Libra
         };
       }
     }
-    if ((l.deleted || r.deleted) && !winner.deleted) {
+    // Hidden notes leave a nameless marker: it always wins, so their name does not come back.
+    const hidden = [l, r].find((i) => i.deleted && i.name === '');
+    if (hidden) winner = { ...hidden, updatedAt: Math.max(l.updatedAt, r.updatedAt) };
+    else if ((l.deleted || r.deleted) && !winner.deleted) {
       winner = { ...winner, deleted: true, updatedAt: Math.max(l.updatedAt, r.updatedAt) };
     }
     if (!sameItem(winner, l)) localChanged = true;

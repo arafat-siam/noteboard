@@ -27,6 +27,7 @@ import { onPencilGesture } from '../pencil/bridge';
 import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
+import { hiddenIsOpen } from '../hidden';
 import { Modal, PromptDialog } from './Dialogs';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
@@ -1222,7 +1223,7 @@ export function NotebookEditor({
               <MenuItem icon="pages" label="Export selected pages" onClick={() => { close(); setExporting({}); }} />
               <MenuItem icon="image" label="Export current page as image" onClick={() => { close(); void exportVisiblePagePng(); }} />
               <MenuSeparator />
-              <MenuItem icon="link" label="Share view-only link" onClick={() => { close(); setSharing(true); }} />
+              {!hiddenIsOpen() && <MenuItem icon="link" label="Share view-only link" onClick={() => { close(); setSharing(true); }} />}
               <MenuSeparator />
               <MenuItem icon="present" label="Present" onClick={() => { close(); startPresenting(); }} />
             </>

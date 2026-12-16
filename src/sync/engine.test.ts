@@ -1,15 +1,18 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NoteboardDB } from '../db/db';
-import { createNotebook } from '../db/library';
+import { createFolder, createNotebook } from '../db/library';
 import { applyStrokeChange, loadPage } from '../db/pages';
 import { SyncEngine } from './engine';
 import { DriveClient } from './drive';
 import { setLocalOnly } from './localOnly';
+import { HiddenSession } from '../hidden/session';
+import { hideInto, unhideInto } from '../hidden/transfer';
+import { createSpace, rewrapKeys, unlockKeys } from '../hidden/vault';
 
 // Pretend Google sign-in is set up for this app (the real ID only exists in the deployed build).
 vi.mock('../config', () => ({ GOOGLE_CLIENT_ID: 'test-client-id' }));
-import type { Stroke } from '../model/types';
+import type { Notebook, Stroke } from '../model/types';
 
 /** A tiny in-memory Google Drive that speaks just enough of the v3 REST API. */
 interface FakeFile {
@@ -379,5 +382,250 @@ describe('toolbar presets', () => {
       // The chosen default was deleted: the remaining preset takes over.
       expect(state.defaultId).toBe('study');
     }
+  });
+});
+
+describe('hidden notes', () => {
+  const device = (name: string) => new NoteboardDB(`${name}-${crypto.randomUUID()}`);
+  const allText = async (bytes: Uint8Array) => {
+    // What anyone could read: the bytes themselves, and their content if they are just gzipped.
+    let text = new TextDecoder('latin1').decode(bytes);
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) text += await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    return text;
+  };
+  const readableInDrive = async () => (await Promise.all([...files.values()].map(async (f) => f.name + JSON.stringify(f.appProperties) + (await allText(f.data))))).join('\n');
+  const readableOn = async (db: NoteboardDB) => {
+    const out: string[] = [];
+    for (const table of db.tables)
+      for (const row of await table.toArray()) {
+        out.push(JSON.stringify(row, (_k, v) => (v instanceof Uint8Array ? `bytes:${new TextDecoder('latin1').decode(v)}` : v)));
+      }
+    return out.join('\n');
+  };
+
+  /** A folder "Secret" with a notebook "Diary": ink, a picture and a recording. */
+  async function secret(db: NoteboardDB) {
+    const folder = await createFolder(db, 'Secret', null);
+    const diary = await createNotebook(db, 'Diary', folder.id);
+    await db.files.bulkPut([
+      { id: 'pic', name: 'face.png', mime: 'image/png', size: 9, data: new Blob(['PICBYTES!'], { type: 'image/png' }), createdAt: 1, uploaded: 0 },
+      { id: 'voice', name: 'voice.audio', mime: 'audio/mp4', size: 10, data: new Blob(['VOICEBYTES'], { type: 'audio/mp4' }), createdAt: 1, uploaded: 0 },
+    ]);
+    await applyStrokeChange(db, diary.pageIds[0]!, [stroke('ink-1'), { ...stroke('ink-2'), tool: 'image', image: { fileId: 'pic' } }], []);
+    await db.items.put({ ...diary, recordings: [{ id: 'r', fileId: 'voice', name: 'Whisper', createdAt: 1, durationMs: 5 }] });
+    return { folder, diary, page: diary.pageIds[0]! };
+  }
+  const SECRETS = /Secret|Diary|PICBYTES|VOICEBYTES|face\.png|Whisper|ink-1/;
+
+  it('move out of the library with everything in them, and come back complete', async () => {
+    const db = device('a');
+    const { folder } = await secret(db);
+    const keys = await createSpace(db, 'open sesame');
+    await hideInto(db, keys, [folder.id]);
+
+    expect(await readableOn(db)).not.toMatch(SECRETS);
+    expect((await db.items.toArray()).filter((i) => !i.deleted)).toHaveLength(0);
+    await expect(unlockKeys(db, 'open sesam')).rejects.toThrow('Wrong passcode');
+
+    const session = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    const items = (await session.db.items.toArray()).filter((i) => !i.deleted);
+    expect(items.map((i) => i.name).sort()).toEqual(['Diary', 'Secret']);
+    expect((await session.db.files.toArray()).length).toBe(2);
+
+    await unhideInto(session.db, db, [folder.id]);
+    await session.end();
+    const back = (await db.items.toArray()).filter((i) => !i.deleted);
+    const diary = back.find((i) => i.name === 'Diary') as Notebook;
+    expect(back.find((i) => i.id === diary.parentId)?.name).toBe('Secret');
+    const page = (await loadPage(db, diary.pageIds[0]!))!;
+    expect(page.strokes).toHaveLength(2);
+    const picture = await db.files.get(page.strokes.find((s) => s.image)!.image!.fileId);
+    expect(await picture!.data.text()).toBe('PICBYTES!');
+    expect(await (await db.files.get(diary.recordings![0]!.fileId))!.data.text()).toBe('VOICEBYTES');
+    // And nothing is left in the hidden space.
+    const again = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    expect((await again.db.items.toArray()).filter((i) => !i.deleted)).toHaveLength(0);
+    await again.end();
+  });
+
+  it('save every change at once, encrypted: an app killed while they are open loses nothing', async () => {
+    const db = device('a');
+    const { folder, page } = await secret(db);
+    await hideInto(db, await createSpace(db, 'open sesame'), [folder.id]);
+    const session = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    const before = (await db.vault.get(page))!.v;
+    await applyStrokeChange(session.db, page, [stroke('ink-3')], ['ink-1']);
+    await createNotebook(session.db, 'Diary two', null);
+    // Not ended: as if the iPad closed the app.
+    await vi.waitFor(async () => expect((await db.vault.get(page))!.v).toBeGreaterThan(before));
+    await session.flush();
+    expect(await readableOn(db)).not.toMatch(SECRETS);
+
+    const next = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    expect((await loadPage(next.db, page))!.strokes.map((s) => s.id).sort()).toEqual(['ink-2', 'ink-3']);
+    expect((await next.db.items.toArray()).map((i) => i.name)).toContain('Diary two');
+    await next.end();
+    await session.end();
+  });
+
+  it('leave nothing readable in Drive or on the other device, and open there too', async () => {
+    const a = device('a');
+    const b = device('b');
+    const { folder, page } = await secret(a);
+    const open = await createNotebook(a, 'Shopping', null);
+    await syncDevice(a);
+    await syncDevice(b);
+    expect(await readableInDrive()).toMatch(SECRETS);
+    expect(await b.files.count()).toBe(2);
+
+    await hideInto(a, await createSpace(a, 'open sesame'), [folder.id]);
+    await syncDevice(a);
+    expect(await readableInDrive()).not.toMatch(SECRETS);
+    expect([...files.values()].filter((f) => f.trashed)).toHaveLength(0);
+    await syncDevice(b);
+    expect(await readableOn(b)).not.toMatch(SECRETS);
+    expect(await b.files.count()).toBe(0);
+    expect((await b.items.toArray()).filter((i) => !i.deleted).map((i) => i.id)).toEqual([open.id]);
+
+    const session = await HiddenSession.start(b, await unlockKeys(b, 'open sesame'));
+    expect((await loadPage(session.db, page))!.strokes).toHaveLength(2);
+    await session.end();
+    // Nothing comes back with later syncs.
+    await syncDevice(a);
+    await syncDevice(b);
+    expect(await readableInDrive()).not.toMatch(SECRETS);
+  });
+
+  it('written on two devices offline: both inks are kept', async () => {
+    const a = device('a');
+    const b = device('b');
+    const { folder, page } = await secret(a);
+    await hideInto(a, await createSpace(a, 'open sesame'), [folder.id]);
+    await syncDevice(a);
+    await syncDevice(b);
+    const write = async (db: NoteboardDB, id: string, name: string) => {
+      const s = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+      await applyStrokeChange(s.db, page, [stroke(id)], []);
+      await createNotebook(s.db, name, null);
+      await s.end();
+    };
+    await write(a, 'from-a', 'A notes');
+    await write(b, 'from-b', 'B notes');
+    await syncDevice(a);
+    await syncDevice(b); // conflict: B may not overwrite what A wrote
+    expect((await b.vault.get(page))!.incoming).toHaveLength(1);
+    const merged = await HiddenSession.start(b, await unlockKeys(b, 'open sesame'));
+    await merged.end();
+    await syncDevice(b);
+    await syncDevice(a);
+    for (const db of [a, b]) {
+      const s = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+      expect((await loadPage(s.db, page))!.strokes.map((x) => x.id)).toEqual(expect.arrayContaining(['from-a', 'from-b', 'ink-1']));
+      expect((await s.db.items.toArray()).map((i) => i.name)).toEqual(expect.arrayContaining(['A notes', 'B notes', 'Diary']));
+      await s.end();
+    }
+  });
+
+  it('merge changes that arrive while they are open', async () => {
+    const a = device('a');
+    const b = device('b');
+    const { folder, page } = await secret(a);
+    await hideInto(a, await createSpace(a, 'open sesame'), [folder.id]);
+    await syncDevice(a);
+    await syncDevice(b);
+    const onB = await HiddenSession.start(b, await unlockKeys(b, 'open sesame'));
+    const onA = await HiddenSession.start(a, await unlockKeys(a, 'open sesame'));
+    await applyStrokeChange(onA.db, page, [stroke('from-a')], []);
+    await onA.end();
+    await syncDevice(a);
+    const pulled = syncDevice(b);
+    await applyStrokeChange(onB.db, page, [stroke('from-b')], []);
+    await pulled;
+    await vi.waitFor(async () => expect((await loadPage(onB.db, page))!.strokes.map((s) => s.id)).toEqual(expect.arrayContaining(['from-a', 'from-b'])));
+    await onB.end();
+    const again = await HiddenSession.start(b, await unlockKeys(b, 'open sesame'));
+    expect((await loadPage(again.db, page))!.strokes.map((s) => s.id)).toEqual(expect.arrayContaining(['from-a', 'from-b', 'ink-1']));
+    await again.end();
+  });
+
+  it('keep ink another device had not synced when the notebook was hidden', async () => {
+    const a = device('a');
+    const b = device('b');
+    const c = device('c');
+    const { folder, page } = await secret(a);
+    await syncDevice(a);
+    await syncDevice(b);
+    await syncDevice(c);
+    await applyStrokeChange(b, page, [stroke('b-offline')], []); // never synced before the hiding
+    await applyStrokeChange(c, page, [stroke('c-synced')], []); // synced, but not seen by A
+    await syncDevice(c);
+    await hideInto(a, await createSpace(a, 'open sesame'), [folder.id]);
+    await syncDevice(a);
+    await syncDevice(b);
+    await syncDevice(a);
+    const rescued = (await a.items.toArray()).filter((i) => !i.deleted && i.name === 'Unsynced notes') as Notebook[];
+    expect(rescued).toHaveLength(2);
+    for (const n of rescued) expect((await loadPage(a, n.pageIds[0]!))!.strokes.length).toBe(3);
+  });
+
+  it('change passcode everywhere; the old one stops working', async () => {
+    const a = device('a');
+    const b = device('b');
+    const { folder, page } = await secret(a);
+    const keys = await createSpace(a, 'open sesame');
+    await hideInto(a, keys, [folder.id]);
+    await syncDevice(a);
+    await syncDevice(b);
+    await rewrapKeys(a, keys, 'a new passcode');
+    await syncDevice(a);
+    await syncDevice(b);
+    await expect(unlockKeys(b, 'open sesame')).rejects.toThrow();
+    const s = await HiddenSession.start(b, await unlockKeys(b, 'a new passcode'));
+    expect((await loadPage(s.db, page))!.strokes).toHaveLength(2);
+    await s.end();
+  });
+
+  it('two devices that each set up a hidden space keep both', async () => {
+    const a = device('a');
+    const b = device('b');
+    const onA = await createNotebook(a, 'Of A', null);
+    const onB = await createNotebook(b, 'Of B', null);
+    await hideInto(a, await createSpace(a, 'same passcode'), [onA.id]);
+    await hideInto(b, await createSpace(b, 'same passcode'), [onB.id]);
+    for (const db of [a, b, a, b]) await syncDevice(db);
+    for (const db of [a, b]) {
+      const s = await HiddenSession.start(db, await unlockKeys(db, 'same passcode'));
+      expect((await s.db.items.toArray()).filter((i) => !i.deleted).map((i) => i.name).sort()).toEqual(['Of A', 'Of B']);
+      await s.end();
+    }
+  });
+
+  it('a file also used by a normal notebook stays there', async () => {
+    const a = device('a');
+    const { folder } = await secret(a);
+    const other = await createNotebook(a, 'Album', null);
+    await applyStrokeChange(a, other.pageIds[0]!, [{ ...stroke('album-pic'), tool: 'image', image: { fileId: 'pic' } }], []);
+    await syncDevice(a);
+    await hideInto(a, await createSpace(a, 'open sesame'), [folder.id]);
+    await syncDevice(a);
+    expect((await a.files.toCollection().primaryKeys())).toEqual(['pic']);
+    expect([...files.values()].some((f) => f.appProperties.fileId === 'pic')).toBe(true);
+    expect([...files.values()].some((f) => f.appProperties.fileId === 'voice')).toBe(false);
+  });
+
+  it('nothing readable leaves Drive before the encrypted copy is there', async () => {
+    const a = device('a');
+    const { folder, page } = await secret(a);
+    await syncDevice(a);
+    await hideInto(a, await createSpace(a, 'open sesame'), [folder.id]);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (init.body instanceof Blob && new URL(String(input)).pathname.includes('/upload/')) return new Response('full', { status: 400 });
+      return fakeFetch(input, init);
+    });
+    await expect(syncDevice(a)).rejects.toThrow();
+    expect([...files.values()].some((f) => f.name === `page_${page}.json` && !f.trashed)).toBe(true);
+    vi.stubGlobal('fetch', fakeFetch);
+    await syncDevice(a);
+    expect(await readableInDrive()).not.toMatch(SECRETS);
   });
 });

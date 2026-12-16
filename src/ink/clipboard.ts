@@ -1,3 +1,4 @@
+import { db, mainDb } from '../db/db';
 import { newId, type Page, type Stroke } from '../model/types';
 import { boundsOf, strokePoints, type Point } from './geometry';
 
@@ -26,7 +27,9 @@ export function getClip(): Clip | null {
 export function setClip(clip: Clip): void {
   current = clip;
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(clip));
+    // Copies of hidden notes are kept in memory only.
+    if (db !== mainDb) sessionStorage.removeItem(KEY);
+    else sessionStorage.setItem(KEY, JSON.stringify(clip));
   } catch {
     // Too big for session storage (many pages): still works until the app is reloaded.
     try {
@@ -34,6 +37,17 @@ export function setClip(clip: Clip): void {
     } catch {
       /* storage unavailable */
     }
+  }
+  for (const l of listeners) l();
+}
+
+/** Empties the clipboard (when hidden notes open or close: pictures belong to one or the other). */
+export function clearClip(): void {
+  current = null;
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch {
+    /* storage unavailable */
   }
   for (const l of listeners) l();
 }

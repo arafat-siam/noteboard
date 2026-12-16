@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { db } from '../db/db';
+import { mainDb as db } from '../db/db';
 import { signOut, wasConnected } from '../sync/auth';
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, isValidPin, pinLock } from './pin';
 import { Icon } from '../ui/Icon';

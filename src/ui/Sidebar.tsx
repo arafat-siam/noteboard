@@ -5,18 +5,19 @@ import { moveItems } from '../db/library';
 import type { ID } from '../model/types';
 import { act, useLibrary } from './useLibrary';
 import { FolderGlyph } from './Dialogs';
+import { closeHidden } from '../hidden';
+import { Brand, ChangeHiddenPasscodeDialog } from './HiddenNotes';
 import { AccountButton } from './AccountButton';
 import { readDragIds } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { SettingsDialog } from './SettingsDialog';
 
-const LOGO = `${import.meta.env.BASE_URL}icon.svg`;
-
-export function Sidebar({ route, onNavigate }: { route: Route; onNavigate: (r: Route) => void }) {
+export function Sidebar({ route, onNavigate, hidden }: { route: Route; onNavigate: (r: Route) => void; /** Showing the hidden notes. */ hidden: boolean }) {
   const library = useLibrary();
   const [expanded, setExpanded] = useState<Set<ID>>(new Set());
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [changing, setChanging] = useState(false);
 
   const dropProps = (key: string, folderId: ID | null) => ({
     onDragOver: (e: React.DragEvent) => {
@@ -89,10 +90,7 @@ export function Sidebar({ route, onNavigate }: { route: Route; onNavigate: (r: R
 
   return (
     <aside className="sidebar">
-      <div className="brand">
-        <img src={LOGO} alt="" width={34} height={34} />
-        <span>Noteboard</span>
-      </div>
+      <Brand hidden={hidden} />
       <nav className="nav-group" aria-label="Library">
         <div className={`drop-zone ${dropTarget === 'root' ? 'drop-target' : ''}`} {...dropProps('root', null)}>
           {navItem('library', 'All notebooks', { view: 'library', folderId: null }, counts.notebooks)}
@@ -124,8 +122,22 @@ export function Sidebar({ route, onNavigate }: { route: Route; onNavigate: (r: R
       )}
 
       <div className="sidebar-footer">
-        <AccountButton onOpenSettings={() => setSettingsOpen(true)} />
+        {hidden ? (
+          <nav className="nav-group" aria-label="Hidden notes">
+            <button className="nav-item" onClick={() => setChanging(true)}>
+              <Icon name="lock" size={20} />
+              <span className="nav-label">Change passcode</span>
+            </button>
+            <button className="nav-item" onClick={() => void closeHidden()}>
+              <Icon name="eyeOff" size={20} />
+              <span className="nav-label">Close hidden notes</span>
+            </button>
+          </nav>
+        ) : (
+          <AccountButton onOpenSettings={() => setSettingsOpen(true)} />
+        )}
       </div>
+      {changing && <ChangeHiddenPasscodeDialog onClose={() => setChanging(false)} />}
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     </aside>
   );

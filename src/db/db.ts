@@ -1,4 +1,4 @@
-import Dexie, { type Table } from 'dexie';
+import Dexie, { type DexieOptions, type Table } from 'dexie';
 import type { LibraryItem, Page, Stroke, StoredFile } from '../model/types';
 
 export interface MetaRow {
@@ -51,6 +51,23 @@ export interface PageTextRow {
   at: number;
 }
 
+/**
+ * One encrypted record of the hidden notes (src/hidden): a page, a file, or the list of hidden
+ * notebooks. Only ids and sizes can be seen without the passcode.
+ */
+export interface VaultRow {
+  id: string;
+  data: Uint8Array;
+  /** Goes up with every change, so nothing is overwritten unseen. */
+  v: number;
+  /** 1 = not in Google Drive yet. */
+  dirty: 0 | 1;
+  /** Versions from other devices still to be merged (possible only once the passcode is entered). */
+  incoming: Uint8Array[];
+  /** Deleted: waiting to be removed from Google Drive. */
+  removed?: boolean;
+}
+
 /** Local working copy (IndexedDB). Google Drive is the durable copy shared across devices. */
 export class NoteboardDB extends Dexie {
   items!: Table<LibraryItem, string>;
@@ -62,8 +79,14 @@ export class NoteboardDB extends Dexie {
   /** Searchable text of each page (handwriting read by Google Drive, text boxes, PDF text). Local only. */
   pageText!: Table<PageTextRow, string>;
 
-  constructor(name = 'noteboard') {
-    super(name);
+  /** Hidden notes, encrypted. */
+  vault!: Table<VaultRow, string>;
+
+  /** Held in memory only (open hidden notes). */
+  inMemory = false;
+
+  constructor(name = 'noteboard', options?: DexieOptions) {
+    super(name, options);
     this.version(1).stores({
       items: 'id, kind',
       pages: 'id, notebookId, dirty',
@@ -109,6 +132,8 @@ export class NoteboardDB extends Dexie {
       files: 'id, uploaded',
       pageText: 'pageId, notebookId',
     });
+    // v5: hidden notes.
+    this.version(5).stores({ vault: 'id, dirty' });
   }
 
   async getMeta<T>(key: string): Promise<T | undefined> {
@@ -120,4 +145,16 @@ export class NoteboardDB extends Dexie {
   }
 }
 
-export const db = new NoteboardDB();
+/** The notes on this device. */
+export const mainDb = new NoteboardDB();
+
+/**
+ * The library on screen: the normal notes, or the hidden ones while they are open (a separate
+ * database that lives in memory only, see src/hidden). Code that must always work on the normal
+ * notes, like sync, uses `mainDb`.
+ */
+export let db = mainDb;
+
+export function showDatabase(next: NoteboardDB): void {
+  db = next;
+}

@@ -84,7 +84,15 @@ export async function insertPages(db: NoteboardDB, pages: Page[]): Promise<void>
 export async function removePages(db: NoteboardDB, pageIds: ID[]): Promise<void> {
   if (!pageIds.length) return;
   await db.transaction('rw', db.pages, db.strokes, async () => {
-    await db.strokes.where('pageId').anyOf(pageIds).delete();
+    if (db.inMemory) {
+      // The in-memory store deletes many rows very slowly; writing back the rest is quick.
+      const gone = new Set(pageIds);
+      const rest = (await db.strokes.toArray()).filter((s) => !gone.has(s.pageId));
+      await db.strokes.clear();
+      if (rest.length) await db.strokes.bulkPut(rest);
+    } else {
+      await db.strokes.where('pageId').anyOf(pageIds).delete();
+    }
     await db.pages.bulkDelete(pageIds);
   });
 }

@@ -115,6 +115,15 @@ export class DriveClient {
     return (await res.json()) as DriveFile;
   }
 
+  async updateBinary(fileId: string, data: Blob): Promise<DriveFile> {
+    const res = await this.request(`${UPLOAD}/files/${fileId}?uploadType=media&fields=${FILE_FIELDS}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: data,
+    });
+    return (await res.json()) as DriveFile;
+  }
+
   /** Uploads a binary file (e.g. an imported PDF). */
   async createBinary(
     folderId: string,

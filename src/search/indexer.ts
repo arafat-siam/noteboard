@@ -1,5 +1,5 @@
 /** Runs the search indexer in the background: after each sync, when coming online, and every few minutes. */
-import { db } from '../db/db';
+import { db, mainDb } from '../db/db';
 import { getToken } from '../sync/auth';
 import { DriveAuthError, DriveClient } from '../sync/drive';
 import { expandLocalOnly, getLocalOnlyRoots } from '../sync/localOnly';
@@ -41,6 +41,8 @@ async function run(): Promise<void> {
     again = true;
     return;
   }
+  // Hidden notes are never indexed, and never sent to Google to be read.
+  if (db !== mainDb) return;
   running = true;
   let later = false;
   try {
@@ -54,6 +56,7 @@ async function run(): Promise<void> {
     for (const { pageId, notebookId } of await pagesToIndex()) {
       const entry = notebooks.get(notebookId);
       if (!entry) continue;
+      if (db !== mainDb) break;
       // Never compete with the Pencil.
       while (penActiveWithin(5_000)) await sleep(2_000);
       const record = await db.pages.get(pageId);

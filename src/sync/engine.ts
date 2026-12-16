@@ -6,12 +6,15 @@ import { EMPTY_PRESETS, mergePresets, readPresets, writePresets, type PresetStat
 import { compactPage } from './compact';
 import { loadPage, writePage, removePages } from '../db/pages';
 import { clearRemovalQueue, expandLocalOnly, getLocalOnlyRoots, takeRemovalQueue } from './localOnly';
+import { hiddenChangesWaiting, syncHidden } from '../hidden/sync';
+import { filesInUse, GONE_FILES, HIDDEN_HERE, isHiddenTombstone, rescuePages, rescueUnsynced } from '../hidden/transfer';
 import { forgetToken, getToken, isConfigured, wasConnected } from './auth';
 
 /**
  * Google Drive is Noteboard's database. Layout inside the visible "Noteboard" Drive folder:
  *   library.json            all folders and notebooks (small)
  *   page_<pageId>.json      one file per page (ink), so syncing one page never re-uploads a notebook
+ *   data_<id>.bin           hidden notes, encrypted (src/hidden)
  *
  * Every sync: pull what changed on Drive -> merge into the local copy -> push local changes.
  * Merges never lose ink (see merge.ts), so two devices can write offline and sync later.
@@ -33,6 +36,8 @@ interface LibraryFile {
   items: LibraryItem[];
   /** Toolbar presets (added later; older files have none). */
   presets?: PresetState;
+  /** Files of notes that were hidden: to be removed from every device and from Drive. */
+  goneFiles?: string[];
 }
 
 const LIBRARY_FILE = 'library.json';
@@ -210,6 +215,21 @@ export class SyncEngine {
     return this.running;
   }
 
+  /** Runs `work` while no sync is running and none can start (moving notes in or out of hiding). */
+  async exclusive<T>(work: () => Promise<T>): Promise<T> {
+    while (this.running) await this.running;
+    let release = () => {};
+    this.running = new Promise<void>((resolve) => (release = resolve));
+    try {
+      return await work();
+    } finally {
+      this.running = null;
+      this.again = false;
+      release();
+      this.syncSoon(0);
+    }
+  }
+
   /** A sync already running steps aside between files while the Pencil is in use. */
   private async pauseWhileBusy(): Promise<void> {
     while (this.busy()) await new Promise((r) => setTimeout(r, 400));
@@ -221,6 +241,7 @@ export class SyncEngine {
     if ((await db.pages.where('dirty').equals(1).count()) > 0) return true;
     if ((await db.files.where('uploaded').equals(0).count()) > 0) return true;
     if (((await db.getMeta<string[]>('driveRemovalQueue')) ?? []).length > 0) return true;
+    if (await hiddenChangesWaiting(db)) return true;
     const rev = (await db.getMeta<number>('libraryRev')) ?? 0;
     return rev !== (await db.getMeta<number>('libraryPushedRev'));
   }
@@ -337,6 +358,10 @@ export class SyncEngine {
       libraryForcePush = true;
     }
 
+    // 0. Hidden notes, first: the readable copies in Drive are only removed (below) once the
+    // encrypted ones are there. If this fails, the sync stops here.
+    await syncHidden(db, drive, rootId, remoteFiles);
+
     // 1. Library: pull + merge.
     const libraryRemote = remoteByName.get(LIBRARY_FILE);
     let libraryNeedsPush = !libraryRemote || libraryForcePush;
@@ -344,7 +369,11 @@ export class SyncEngine {
       const seen = await db.sync.get(LIBRARY_FILE);
       if (seen?.remoteModified !== libraryRemote.modifiedTime) {
         const remote = await drive.downloadJson<LibraryFile>(libraryRemote.id);
-        await db.transaction('rw', db.items, db.pages, db.strokes, async () => {
+        const goneHere = (await db.getMeta<string[]>(GONE_FILES)) ?? [];
+        const goneAll = [...new Set([...goneHere, ...(remote.goneFiles ?? [])])];
+        if (goneAll.length > goneHere.length) await db.setMeta(GONE_FILES, goneAll);
+        if (goneAll.length > (remote.goneFiles ?? []).length) libraryNeedsPush = true;
+        await db.transaction('rw', [db.items, db.pages, db.strokes, db.meta, db.pageText], async () => {
           // Local-only items are neither sent nor overwritten by what's in Drive.
           const local = (await db.items.toArray()).filter(shared);
           const result = mergeLibrary(local, (remote.items ?? []).filter(shared));
@@ -353,6 +382,11 @@ export class SyncEngine {
             // Items purged on another device: drop their local pages too.
             for (const item of result.merged) {
               if (item.deleted && item.kind === 'notebook') {
+                // Hidden on another device while ink written here was not in Drive yet: keep that.
+                if (isHiddenTombstone(item)) {
+                  await rescueUnsynced(db, item.id);
+                  await db.pageText.where('notebookId').equals(item.id).delete();
+                }
                 await removePages(db, (await db.pages.where('notebookId').equals(item.id).primaryKeys()) as string[]);
               }
             }
@@ -368,16 +402,24 @@ export class SyncEngine {
     }
 
     // 2. Pages: pull + merge everything that changed on Drive since we last looked.
-    const deletedNotebooks = new Set(
-      (await db.items.toArray()).filter((i) => i.kind === 'notebook' && i.deleted).map((i) => i.id),
-    );
+    const deletedItems = (await db.items.toArray()).filter((i) => i.kind === 'notebook' && i.deleted);
+    const deletedNotebooks = new Set(deletedItems.map((i) => i.id));
+    const hiddenNotebooks = new Set(deletedItems.filter(isHiddenTombstone).map((i) => i.id));
+    const hiddenHere = new Set((await db.getMeta<string[]>(HIDDEN_HERE)) ?? []);
     const toPull: DriveFile[] = [];
     for (const file of remoteFiles) {
       if (!file.name.startsWith(PAGE_PREFIX)) continue;
       const notebookId = file.appProperties?.notebookId;
       if (notebookId && localOnly.has(notebookId)) continue;
       if (notebookId && deletedNotebooks.has(notebookId)) {
-        await drive.trash(file.id);
+        if (hiddenNotebooks.has(notebookId)) {
+          // Left to the device that hid it: only that one knows which version it hid.
+          if (!hiddenHere.has(notebookId)) continue;
+          // Written on another device and not seen here before hiding: keep it, then delete.
+          if ((await db.sync.get(file.name))?.remoteModified !== file.modifiedTime) await rescuePages(db, [await drive.downloadJson<Page>(file.id)]);
+          // For good, as the Drive trash would keep a readable copy.
+          await drive.deleteFile(file.id);
+        } else await drive.trash(file.id);
         await db.sync.delete(file.name);
         continue;
       }
@@ -404,7 +446,7 @@ export class SyncEngine {
     const pushedRev = await db.getMeta<number>('libraryPushedRev');
     if (libraryNeedsPush || rev !== pushedRev) {
       await this.pauseWhileBusy();
-      const data: LibraryFile = { format: 1, items: (await db.items.toArray()).filter(shared), presets: await readPresets(db) };
+      const data: LibraryFile = { format: 1, items: (await db.items.toArray()).filter(shared), presets: await readPresets(db), goneFiles: (await db.getMeta<string[]>(GONE_FILES)) ?? [] };
       const known = await db.sync.get(LIBRARY_FILE);
       const saved = known
         ? await drive.updateJson(known.fileId, data)
@@ -415,6 +457,18 @@ export class SyncEngine {
 
     // 3b. Imported PDFs: upload new ones (before the pages that use them), download missing ones.
     const localFiles = new Set((await db.files.toCollection().primaryKeys()) as string[]);
+    // PDFs, pictures and recordings of hidden notes: out of Drive and off this device, unless
+    // another notebook uses them too.
+    const gone = new Set((await db.getMeta<string[]>(GONE_FILES)) ?? []);
+    const goneFound = [...gone].filter((id) => localFiles.has(id) || remoteFiles.some((f) => f.name.startsWith(FILE_PREFIX) && f.appProperties?.fileId === id));
+    for (const id of await filesInUse(db, goneFound)) gone.delete(id);
+    for (const id of goneFound) {
+      if (!gone.has(id)) continue;
+      for (const f of remoteFiles) if (f.name.startsWith(FILE_PREFIX) && f.appProperties?.fileId === id) await drive.deleteFile(f.id);
+      await db.sync.delete(`${FILE_PREFIX}${id}`);
+      await db.files.delete(id);
+      localFiles.delete(id);
+    }
     for (const file of await db.files.where('uploaded').equals(0).toArray()) {
       if (localOnlyFiles.has(file.id)) continue;
       const saved = await drive.createBinary(rootId, `${FILE_PREFIX}${file.id}${extensionFor(file.mime)}`, file.data, file.mime, {
@@ -427,7 +481,7 @@ export class SyncEngine {
     }
     for (const remote of remoteFiles) {
       const fileId = remote.appProperties?.fileId;
-      if (!remote.name.startsWith(FILE_PREFIX) || !fileId || localFiles.has(fileId)) continue;
+      if (!remote.name.startsWith(FILE_PREFIX) || !fileId || localFiles.has(fileId) || gone.has(fileId)) continue;
       const data = await drive.downloadBlob(remote.id);
       await db.files.put({
         id: fileId,

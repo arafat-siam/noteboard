@@ -44,6 +44,10 @@ button.text-button:active {
   gap: 2px;
 }
 .brand {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1045,6 +1049,9 @@ button.new-notebook {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+.setup-hint {
+  margin-top: 8px;
 }
 .passcode-field .text-input {
   flex: 1;

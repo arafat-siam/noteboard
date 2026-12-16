@@ -24,7 +24,7 @@ const RELOCK_OPTIONS: [number, string][] = [
   [480, 'After 8 hours'],
 ];
 
-function PasscodeField(props: { label: string; value: string; onChange: (v: string) => void; onEnter?: () => void; autoFocus?: boolean }) {
+export function PasscodeField(props: { label: string; value: string; onChange: (v: string) => void; onEnter?: () => void; autoFocus?: boolean }) {
   const [show, setShow] = useState(false);
   return (
     <>

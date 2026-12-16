@@ -18,6 +18,7 @@ src/model/types.ts      Data model (Folder, Notebook, Page, Stroke) — ink in p
 src/db/                 Dexie schema, library ops (folders/trash/move), page ops (+ tests)
 src/ink/                InkPage (Pencil input + canvas), render, shapes (recognition), geometry, templates
 src/sync/               Google auth (redirect token flow), Drive REST client, merge rules, SyncEngine
+src/hidden/             Hidden notes: encryption, vault, in-memory session, sync
 src/export/             PDF / PNG / JSON backup export & import, share sheet
 src/pdf/pdf.ts          PDF import (pdf.js, lazy-loaded), page background rendering per visible region
 src/ui/                 Sidebar, LibraryView, NotebookEditor, dialogs
@@ -96,6 +97,8 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 - Sharing (`src/share/`): view-only snapshot in a separate Drive folder, public via permission; locked notebooks are AES-GCM sealed with the passcode. Viewer route `#/s/<id>` needs `GOOGLE_API_KEY` (docs/SHARING_SETUP.md).
 - Audio (`src/ink/recording.ts`, `RecordingsPanel`): notebook `recordings` (merge = union minus `deletedRecordingIds`), audio in files table, ink stamped with `audio: {rec, t}`.
 - Design preview: branch `redesign` is built into `/noteboard/preview/` whenever main deploys. Restore point of the old look: tag `ui-v1`.
+- Hidden notes (`src/hidden/`, tested in engine.test.ts): hold the Noteboard title 2 s + passcode. They live encrypted (AES-GCM, random key wrapped by PBKDF2 of the passcode, no recovery) in the Dexie `vault` table and as `data_<id>.bin` in Drive. While open, `db` (a live binding, see `showDatabase`) points at an in-memory Noteboard database (`fake-indexeddb`, a real dependency) and every change is encrypted into `vault` at once; leaving the app closes them. Nothing readable may reach IndexedDB, localStorage, sessionStorage or Google (no OCR, no share links). Code that must always use the normal notes imports `mainDb`.
+- Hiding: encrypt + read back first, then one transaction. The item leaves a nameless tombstone (`isHiddenTombstone`), its files go into `goneFiles` (library.json), and only the hiding device (`hiddenHere`) deletes the readable Drive pages, after `syncHidden` uploaded the encrypted ones; pages it has not seen are rescued into "Unsynced notes". Unhiding gives everything new ids. Conflicts while closed wait in `vault.incoming`. The gesture is explained only during setup.
 - Search (`src/search/`): local `pageText` table (Dexie v4, not synced) per page: handwriting read by Google Drive OCR (`DriveClient.readTextFromImage`: cropped ink JPEG uploaded as a temporary Google Doc outside the Noteboard folder, text exported, doc deleted), typed text boxes, PDF text + runs. `indexer.ts` runs after sync/online/every 5 min, one page at a time, never while writing; local-only and locked notebooks are never sent; locked (planner) strokes aren't OCR'd. Library search shows "In your notes"; the editor has a Find panel.
 - PDF text (`src/pdf/pdfText.ts`, tested): copy line / page text (long-press), text in "Copy as text", and the text-aware highlighter (sideways swipe over PDF text → bands snapped to words).
 - Zoom writing window (`src/ui/ZoomWindow.tsx`): magnified strip; ink goes through the editor's `onChange` (undo/sync as usual).
