@@ -86,11 +86,17 @@ export function PagesButton(props: {
         }}
       >
         <span className="pages-button-name">
+          <span className="pages-button-title">{props.name}</span>
           {props.children}
-          <span>{props.name}</span>
         </span>
         <span className="pages-button-page">
-          Page {index + 1} of {pageIds.length} <Icon name="chevronDown" size={14} />
+          <span className="long">
+            Page {index + 1} of {pageIds.length}
+          </span>
+          <span className="short">
+            {index + 1}/{pageIds.length}
+          </span>
+          <Icon name="chevronDown" size={14} />
         </span>
       </button>
       {open && (

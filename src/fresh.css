@@ -142,6 +142,19 @@ button.danger {
   justify-content: space-between;
   padding: 0 0 16px;
 }
+/* The logo is a light tile: a thin edge on light backgrounds, none on dark ones. */
+.brand img,
+.viewer-logo {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.09);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) :is(.brand img, .viewer-logo) {
+    box-shadow: none;
+  }
+}
+:root[data-theme='dark'] :is(.brand img, .viewer-logo) {
+  box-shadow: none;
+}
 .sidebar-head .brand {
   padding: 4px 10px;
   font-size: 19px;
@@ -199,13 +212,6 @@ button.danger {
   display: grid;
   place-items: center;
   background: none;
-}
-.folder-dot {
-  flex: none;
-  width: 12px;
-  height: 12px;
-  margin: 0 4px;
-  border-radius: 4px;
 }
 .sidebar-section {
   padding: 24px 12px 8px;
@@ -464,19 +470,15 @@ button.section-button {
 }
 .tile.chip .tile-main {
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   min-height: 62px;
-  padding: 8px 44px 8px 18px;
+  padding: 8px 44px 8px 14px;
   border-radius: 16px;
 }
-.tile.chip .folder-art {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  border-radius: 5px;
-  background: var(--folder);
+.tile.chip .folder-glyph {
+  display: block;
 }
-.tile.chip :is(.folder-art > span, .fav) {
+.tile.chip .fav {
   display: none;
 }
 .tile.chip .tile-text {
@@ -776,7 +778,10 @@ button.pages-button {
   font-weight: 650;
   letter-spacing: -0.015em;
 }
-.pages-button-name > span:last-child {
+.pages-button-page .short {
+  display: none;
+}
+.pages-button-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1007,11 +1012,11 @@ button.zoom-badge {
   gap: 0;
 }
 .tool-palette.floating:not(.vertical) .pen {
-  width: 44px;
+  width: 38px;
   height: 66px;
 }
 .tool-palette.floating:not(.vertical) .pen-art {
-  inset: 0 auto auto 5px;
+  inset: 0 auto auto 2px;
   width: 34px;
   height: 86px;
   transform: translateY(25px);
@@ -1254,6 +1259,106 @@ button.panel-link {
 .tool-palette.docked.side-top .pen:not(.active):active .pen-art {
   transform: translateY(18px);
 }
+
+/* At the top the toolbar shares the row with the corner groups, between them. */
+@media (min-width: 740px) {
+  .editor:has(.palette-top) {
+    /* Where the left group ends and the right group starts. */
+    --row-left: 286px;
+    --row-right: 270px;
+  }
+  .editor:has(.palette-top):has(.recording-pill) {
+    --row-right: 390px;
+  }
+  .editor:has(.palette-top) button.pages-button {
+    max-width: 200px;
+  }
+  .palette-floating.palette-top .pages {
+    padding-top: 76px !important;
+  }
+  .tool-palette.floating.side-top:not(.minimized) {
+    top: calc(10px + env(safe-area-inset-top));
+    left: var(--row-left);
+    right: var(--row-right);
+    max-width: calc(100vw - var(--row-left) - var(--row-right));
+    border-radius: 27px;
+    padding: 0 8px;
+  }
+  .tool-palette.floating.side-top .palette-row,
+  .tool-palette.floating.side-top .pen {
+    height: 54px;
+  }
+  .tool-palette.floating.side-top .pen-art {
+    transform: translateY(-31px) rotate(180deg);
+  }
+  .tool-palette.floating.side-top .pen.active .pen-art {
+    transform: translateY(-17px) rotate(180deg);
+  }
+  .tool-palette.floating.side-top .pen:not(.active):active .pen-art {
+    transform: translateY(-26px) rotate(180deg);
+  }
+  .side-top .tool-button {
+    width: 42px;
+    height: 42px;
+  }
+  .side-top .tray-divider {
+    margin: 0 7px;
+  }
+  .tool-palette.docked.side-top {
+    padding: 0 var(--row-right) 0 var(--row-left);
+  }
+  .tool-palette.docked.side-top .palette-row,
+  .tool-palette.docked.side-top .pen {
+    height: 66px;
+  }
+  .tool-palette.docked.side-top .palette-row {
+    padding: 0;
+  }
+  .tool-palette.docked.side-top .pen-art {
+    transform: translateY(34px);
+  }
+  .tool-palette.docked.side-top .pen.active .pen-art {
+    transform: translateY(16px);
+  }
+  .tool-palette.docked.side-top .pen:not(.active):active .pen-art {
+    transform: translateY(28px);
+  }
+  .editor:has(.palette-docked.palette-top) .editor-top {
+    padding-top: 10px;
+  }
+}
+/* Not wide enough for everything in one row: only the page number, and no quick colours. */
+@media (min-width: 740px) and (max-width: 1120px) {
+  .editor:has(.palette-top) {
+    --row-left: 162px;
+  }
+  .editor:has(.palette-top) button.pages-button {
+    max-width: 78px;
+    padding: 0 13px;
+  }
+  .editor:has(.palette-top) :is(.pages-button-name, .pages-button-page .long),
+  .tool-palette.side-top .quick-colors {
+    display: none;
+  }
+  .tool-palette.floating.side-top .pen {
+    width: 33px;
+  }
+  .tool-palette.floating.side-top .pen-art {
+    left: -0.5px;
+  }
+  .side-top .tool-button {
+    width: 38px;
+  }
+  .side-top .tray-divider {
+    margin: 0 4px;
+  }
+  .editor:has(.palette-top) .pages-button-page .short {
+    display: inline;
+    font-size: 14px;
+    color: var(--text);
+  }
+}
+
 /* ---- Page options: paper to pick by eye, then one row per action ---- */
 .modal:has(> .page-options) {
   position: relative;

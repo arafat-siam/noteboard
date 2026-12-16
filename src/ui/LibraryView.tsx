@@ -20,7 +20,7 @@ import {
 import { notebookPages } from '../db/pages';
 import { exportNotebookPdf, safeFilename, shareOrDownload } from '../export/exporters';
 import { COVER_COLORS, FOLDER_COLORS, type ID, type LibraryItem, type Notebook } from '../model/types';
-import { ColorRow, Modal, MoveDialog, PromptDialog } from './Dialogs';
+import { ColorRow, FolderGlyph, Modal, MoveDialog, PromptDialog } from './Dialogs';
 import { NewNotebookDialog } from './NewNotebookDialog';
 import { act, pathOf, useLibrary, type LibraryState } from './useLibrary';
 import { importPdf } from '../pdf/pdf';
@@ -680,7 +680,9 @@ function Tile(props: {
         aria-label={`Open ${item.name}`}
       >
         <div className="tile-art">
-          {item.kind === 'folder' ? (
+          {item.kind === 'folder' && props.layout === 'chip' ? (
+            <FolderGlyph color={item.color} size={32} />
+          ) : item.kind === 'folder' ? (
             <div className="folder-art" style={{ ['--folder' as string]: item.color }}>
               <span className="folder-back" />
               <span className="folder-paper" />

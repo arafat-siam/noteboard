@@ -8,6 +8,7 @@ import { closeHidden } from '../hidden';
 import { Brand, ChangeHiddenPasscodeDialog } from './HiddenNotes';
 import { AccountButton } from './AccountButton';
 import { readDragIds } from './dnd';
+import { FolderGlyph } from './Dialogs';
 import { Icon, type IconName } from './Icon';
 import { SettingsDialog } from './SettingsDialog';
 
@@ -63,7 +64,7 @@ export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; 
               {...dropProps(f.id, f.id)}
             >
               <button className="tree-label" onClick={() => onNavigate({ view: 'library', folderId: f.id })}>
-                <span className="folder-dot" style={{ background: f.color }} />
+                <FolderGlyph color={f.color} size={20} />
                 <span className="nav-label">{f.name}</span>
                 {count > 0 && <span className="count">{count}</span>}
               </button>

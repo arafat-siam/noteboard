@@ -24,7 +24,17 @@ Ask Claude: "change the logo to …" (describe it, or attach a picture). Claude 
 
 ## On the iPad
 
-Safari remembers Home Screen icons. To see the new one: press and hold the Noteboard icon →
-**Remove App** → **Remove from Home Screen** (your notes are kept in Safari's storage and in Google
-Drive), then open the site in Safari → Share → **Add to Home Screen** again. The launch screen
-inside the app updates by itself.
+The logo inside the app updates by itself. The icon on the Home Screen does not: iPadOS keeps the
+one from the day the app was added.
+
+**Removing the Home Screen icon can delete the notes stored on the iPad.** They are only safe if
+they are already in Google Drive. Keeping the old icon does no harm, so change it only if you want to:
+
+1. Open Noteboard, tap your account at the bottom of the sidebar, and check that you are signed in to
+   Google Drive and that everything is synced. Notes set to **Keep on this iPad only** are never in
+   Drive: export those first. Hidden notes need to be synced as well.
+2. Check from a second place, for example by opening the site on a computer and signing in with the
+   same Google account. Your notes should all be there.
+3. Open the site in Safari → Share → **Add to Home Screen**. This adds a second icon with the new logo.
+4. Open the new one, sign in to Google Drive and wait until your notes have arrived.
+5. Only then press and hold the old icon → **Remove App**.

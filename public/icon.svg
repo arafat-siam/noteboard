@@ -1,7 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <rect width="1024" height="1024" rx="228" fill="#1C252E"/>
-  <path d="M308 216 H608 L716 324 V748 Q716 808 656 808 H308 Q248 808 248 748 V276 Q248 216 308 216 Z" fill="#FFFFFF"/>
-  <path d="M608 216 V284 Q608 324 648 324 H716 Z" fill="#C4CDD5"/>
-  <path d="M342 628 C 366 548, 404 500, 420 528 C 436 556, 402 628, 424 628 C 452 628, 476 528, 524 528 C 568 528, 546 628, 594 628 C 622 628, 642 604, 660 576"
-        fill="none" stroke="#1C252E" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EFF2F8"/></linearGradient>
+    <linearGradient id="pen" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF8A5C"/><stop offset="1" stop-color="#FF4D6D"/></linearGradient>
+    <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="220" y1="0" x2="800" y2="0"><stop offset="0" stop-color="#2F6BFF"/><stop offset="1" stop-color="#22B8E6"/></linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#tile)"/>
+  <path d="M372 736 C470 850 560 640 650 740 C700 796 752 784 800 736" fill="none" stroke="url(#line)" stroke-width="64" stroke-linecap="round"/>
+  <g transform="translate(330 752) rotate(45)">
+    <path d="M0 0 L-76 -168 H76 Z" fill="#FFD9B8"/>
+    <path d="M0 0 L-30 -66 H30 Z" fill="#26304A"/>
+    <path d="M-76 -164 H76 V-560 Q76 -620 16 -620 H-16 Q-76 -620 -76 -560 Z" fill="url(#pen)"/>
+    <path d="M-76 -500 H76 V-560 Q76 -620 16 -620 H-16 Q-76 -620 -76 -560 Z" fill="#26304A"/>
+  </g>
 </svg>
