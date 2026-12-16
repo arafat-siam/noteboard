@@ -1,0 +1,45 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isPalmSized, likelyPalm, moveSlop, notePen, penActiveWithin, shouldRestoreView } from './penState';
+
+const touch = (clientX: number, clientY: number, width = 1) => ({ clientX, clientY, width, height: width });
+
+describe('palm detection', () => {
+  let now = 100_000;
+  beforeEach(() => {
+    now += 100_000; // long after the previous test's writing
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('treats a very wide contact as a palm, and an unmeasured or fingertip one not', () => {
+    expect(isPalmSized(touch(0, 0, 110))).toBe(true);
+    expect(isPalmSized(touch(0, 0, 45))).toBe(false);
+    expect(isPalmSized(touch(0, 0))).toBe(false);
+  });
+
+  it('suspects touches beside and below recent ink only', () => {
+    notePen(true, { clientX: 500, clientY: 400 });
+    notePen(false);
+    now += 3000;
+    expect(penActiveWithin(1500)).toBe(false);
+    expect(likelyPalm(touch(650, 520))).toBe(true); // right hand
+    expect(likelyPalm(touch(350, 520))).toBe(true); // left hand
+    expect(likelyPalm(touch(500, 150))).toBe(false); // above the writing
+    expect(moveSlop(touch(650, 520))).toBeGreaterThan(moveSlop(touch(500, 150)));
+    now += 10_000;
+    expect(likelyPalm(touch(650, 520))).toBe(false);
+  });
+});
+
+describe('view when the Pencil lands', () => {
+  const palm = { touching: 1, ageMs: 200, scrolledPx: 20, zoomed: false };
+  it('undoes a small nudge by a palm still on the glass', () => {
+    expect(shouldRestoreView(palm)).toBe(true);
+  });
+  it('keeps a finished scroll, a long scroll, an old touch and a pinch', () => {
+    expect(shouldRestoreView({ ...palm, touching: 0 })).toBe(false);
+    expect(shouldRestoreView({ ...palm, scrolledPx: 300 })).toBe(false);
+    expect(shouldRestoreView({ ...palm, ageMs: 4000 })).toBe(false);
+    expect(shouldRestoreView({ ...palm, zoomed: true })).toBe(false);
+  });
+});

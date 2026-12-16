@@ -22,7 +22,7 @@ import { PageSlot } from './PageSlot';
 import { TEMPLATE_LABELS } from '../ink/templates';
 import { PAGE_WIDTH, newId, type Page, type PaperTemplate, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
-import { penActiveWithin } from '../ink/penState';
+import { isPalmSized, moveSlop, PALM_GUARD_MS, penActiveWithin, shouldRestoreView } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
 import { Modal, PromptDialog } from './Dialogs';
@@ -527,8 +527,10 @@ export function NotebookEditor({
     const el = scrollEl;
     if (!el) return;
     const fingers = new Map<number, { x: number; y: number }>();
-    let pan: { x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[] } | null = null;
-    let pinch: { startDist: number; startZoom: number; current: number; midX: number; midY: number; origin: string } | null = null;
+    /** A gesture only starts once the touch has moved `slop` px, so a resting hand moves nothing. */
+    let slop = 0;
+    let pan: { moving: boolean; x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[] } | null = null;
+    let pinch: { moving: boolean; startDist: number; startZoom: number; current: number; midX: number; midY: number; origin: string } | null = null;
     let pinchFrame: number | null = null;
     /** Shows the pinch's current size: one cheap style change per drawn frame. */
     const showPinch = () => {
@@ -564,7 +566,7 @@ export function NotebookEditor({
     const startPan = () => {
       const first = [...fingers.values()][0];
       const now = performance.now();
-      pan = first ? { x: first.x, y: first.y, t: now, vx: 0, vy: 0, samples: [{ x: first.x, y: first.y, t: now }] } : null;
+      pan = first ? { moving: false, x: first.x, y: first.y, t: now, vx: 0, vy: 0, samples: [{ x: first.x, y: first.y, t: now }] } : null;
     };
     const startPinch = () => {
       const rect = el.getBoundingClientRect();
@@ -573,6 +575,7 @@ export function NotebookEditor({
       const midY = (a.y + b.y) / 2 - rect.top;
       const wrap = pagesWrapRef.current;
       pinch = {
+        moving: false,
         startDist: Math.max(1, fingerDistance()),
         startZoom: zoomRef.current,
         current: zoomRef.current,
@@ -625,16 +628,22 @@ export function NotebookEditor({
       // Touching a menu or slider on the page is not a scroll or the palm.
       if (isControl(e.target)) return;
       if (e.pointerType === 'pen') {
-        // The Pencil wins. Any finger gesture still going (or that started moments ago) was
-        // the palm resting on the screen: cancel it and put the view back.
-        const recent = before && (fingers.size > 0 || performance.now() - before.at < 1500);
+        // The Pencil wins: any finger gesture still going stops. If it was the palm landing just
+        // before the Pencil, its small nudge is undone; a finished scroll stays where it is.
+        const restore =
+          before &&
+          shouldRestoreView({
+            touching: fingers.size,
+            ageMs: performance.now() - before.at,
+            scrolledPx: Math.hypot(el.scrollLeft - before.left, el.scrollTop - before.top),
+            zoomed: Math.abs(zoomRef.current - before.zoom) > 0.001,
+          });
         fingers.clear();
         pan = null;
         stopInertia();
         tap = null;
         if (pinch) dropPinch();
-        if (recent && before) {
-          if (Math.abs(zoomRef.current - before.zoom) > 0.001) setZoom(before.zoom);
+        if (restore && before) {
           el.scrollLeft = before.left;
           el.scrollTop = before.top;
         }
@@ -642,8 +651,9 @@ export function NotebookEditor({
         return;
       }
       // While writing (and for a moment after), touches are the palm: ignore them.
-      if (e.pointerType !== 'touch' || penActiveWithin(1500)) return;
+      if (e.pointerType !== 'touch' || penActiveWithin(PALM_GUARD_MS) || isPalmSized(e)) return;
       stopInertia();
+      slop = fingers.size === 0 ? moveSlop(e) : Math.max(slop, moveSlop(e));
       if (fingers.size === 0) before = { zoom: zoomRef.current, left: el.scrollLeft, top: el.scrollTop, at: performance.now() };
       fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       tap = tap ? { ...tap, fingers: Math.max(tap.fingers, fingers.size) } : { fingers: 1, start: performance.now(), travel: 0 };
@@ -664,11 +674,21 @@ export function NotebookEditor({
       if (tap) tap.travel += Math.hypot(p.x - prev.x, p.y - prev.y);
 
       if (pinch && fingers.size >= 2) {
+        if (!pinch.moving) {
+          if (Math.abs(fingerDistance() - pinch.startDist) < slop) return;
+          pinch.moving = true;
+          pinch.startDist = Math.max(1, fingerDistance()); // zoom from here: no jump
+        }
         pinch.current = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.startZoom * (fingerDistance() / pinch.startDist)));
         // Both fingers report every frame: apply once per frame, not once per finger.
         if (pinchFrame == null) pinchFrame = requestAnimationFrame(showPinch);
       } else if (pan) {
         const now = performance.now();
+        if (!pan.moving) {
+          if (isPalmSized(e) || Math.hypot(p.x - pan.x, p.y - pan.y) < slop) return;
+          pan = { moving: true, x: p.x, y: p.y, t: now, vx: 0, vy: 0, samples: [{ x: p.x, y: p.y, t: now }] };
+          return;
+        }
         const dx = p.x - pan.x;
         const dy = p.y - pan.y;
         el.scrollLeft -= dx;

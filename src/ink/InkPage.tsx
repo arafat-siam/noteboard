@@ -142,7 +142,14 @@ import {
   textInRect,
 } from "../pdf/pdfText";
 import type { PdfTextRun } from "../db/db";
-import { noteHover, notePen, penActiveWithin } from "./penState";
+import {
+  isPalmSized,
+  likelyPalm,
+  noteHover,
+  notePen,
+  PALM_GUARD_MS,
+  penActiveWithin,
+} from "./penState";
 import { diagnostics, recordEvent, recordFrame } from "./diagnostics";
 import { hideHoverCursor, showHoverCursor } from "./hoverCursor";
 
@@ -1690,7 +1697,7 @@ export function InkPage({
       diagnostics.predictedSupported =
         typeof native.getPredictedEvents === "function";
     }
-    if (e.pointerType === "pen") notePen(true);
+    if (e.pointerType === "pen") notePen(true, e);
     const handle = (e.target as Element)
       .closest("[data-handle]")
       ?.getAttribute("data-handle") as Handle | null;
@@ -1701,12 +1708,20 @@ export function InkPage({
     };
     const onSelection =
       !!selection && (!!handle || rectContains(selection.bounds, at));
+    // The writing hand: never selects, opens menus or draws. A finger may still grab the
+    // selection right after the Pencil made it, just not while the Pencil is down.
+    if (
+      e.pointerType === "touch" &&
+      (isPalmSized(e) || penActiveWithin(onSelection ? 0 : PALM_GUARD_MS))
+    )
+      return;
     // Fingers scroll/zoom (handled by the editor) unless finger drawing is on — but a finger
     // may always move or resize a selection.
     if (e.pointerType === "touch" && !settings.fingerDraws && !onSelection) {
       // Tap ink with a finger to select it (like Drawboard), or long-press it (like Apple Notes).
       cancelPress();
       if (!onRequestSelect) return;
+      const resting = likelyPalm(e); // a hand resting beside the ink is not a long press
       pressRef.current = {
         id: e.pointerId,
         x: e.clientX,
@@ -1715,6 +1730,7 @@ export function InkPage({
         t: performance.now(),
         timer: window.setTimeout(() => {
           pressRef.current = null;
+          if (resting || penActiveWithin(PALM_GUARD_MS)) return;
           const hit = strokeAt(at);
           if (!hit) {
             const locked = lockedAt(at);
@@ -1913,7 +1929,7 @@ export function InkPage({
       return;
     }
     // Only contact counts for palm rejection; a hovering Pencil must not block finger scrolling.
-    if (e.pointerType === "pen" && e.buttons > 0) notePen();
+    if (e.pointerType === "pen" && e.buttons > 0) notePen(undefined, e);
     if (!g || g.pointerId !== e.pointerId) return;
     e.stopPropagation();
     const native = e.nativeEvent;
@@ -2098,7 +2114,11 @@ export function InkPage({
     if (press?.id === e.pointerId) {
       cancelPress();
       // A quick finger tap that didn't move (moving cancels the press): select the ink under it.
-      if (!cancelled && performance.now() - press.t < TAP_MS) {
+      if (
+        !cancelled &&
+        performance.now() - press.t < TAP_MS &&
+        !penActiveWithin(0)
+      ) {
         // A link in the imported PDF: follow it.
         const pdfLink = pdfLinkAreas.find((a) => rectContains(a, press.at));
         if (pdfLink && background) {

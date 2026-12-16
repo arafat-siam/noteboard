@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { isControl } from '../ink/InkPage';
+import { isPalmSized, PALM_GUARD_MS, penActiveWithin } from '../ink/penState';
 import { tapHandledWithin } from '../ink/tapSignal';
 
 /** A finger touch at most this long, that moved less than TAP_SLOP px, is a tap. */
@@ -33,6 +34,11 @@ export function useEmptySpaceTap(enabled: boolean, scrollerRef: RefObject<HTMLEl
         tap = null; // a pinch or two-finger gesture
         return;
       }
+      // The writing hand resting on the page is not a tap.
+      if (isPalmSized(e) || penActiveWithin(PALM_GUARD_MS)) {
+        tap = null;
+        return;
+      }
       const target = e.target as Element | null;
       const scroller = scrollerRef.current;
       if (!scroller || !target?.closest || !scroller.contains(target) || isControl(target) || target.closest(NOT_EMPTY)) {
@@ -48,7 +54,7 @@ export function useEmptySpaceTap(enabled: boolean, scrollerRef: RefObject<HTMLEl
       const t = tap;
       if (!t || t.id !== e.pointerId) return;
       tap = null;
-      if (t.busy || performance.now() - t.t > TAP_MS || Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_SLOP) return;
+      if (t.busy || penActiveWithin(0) || performance.now() - t.t > TAP_MS || Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_SLOP) return;
       // The page used the tap (selected ink, followed a link, peeked under tape…).
       if (tapHandledWithin(500)) return;
       onTapRef.current();
