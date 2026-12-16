@@ -1349,3 +1349,48 @@ button.secondary {
     min-height: 220px;
   }
 }
+
+/* ---- Shared folder viewer: folders like the library, with a path back ---- */
+.viewer-folder {
+  display: flex;
+  align-items: center;
+  text-align: center;
+}
+.viewer-folder .folder-art {
+  margin-top: 16px;
+  margin-bottom: 6px;
+}
+.viewer-folder .tile-sub,
+.viewer-tile .tile-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.viewer-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 24px 0;
+  font-size: 13px;
+}
+.viewer-trail .crumb {
+  background: none;
+  min-height: 0;
+  padding: 2px 4px;
+  color: var(--muted);
+  font-weight: 500;
+}
+.viewer-trail .crumb.current {
+  color: var(--text);
+  font-weight: 600;
+}
+.viewer-trail .crumb-part {
+  display: inline-flex;
+  align-items: center;
+}
+.viewer-trail .crumb-sep {
+  color: var(--disabled);
+}
+.viewer-empty {
+  padding: 24px;
+}

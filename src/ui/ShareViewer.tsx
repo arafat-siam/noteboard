@@ -6,7 +6,7 @@ import { templateStyle } from '../ink/templates';
 import type { Page } from '../model/types';
 import { loadPdfJs, renderPdfRegion } from '../pdf/pdf';
 import { unseal, WrongPasscodeError } from '../share/seal';
-import { openLocked, readManifest, type NotebookContent, type ShareManifest, type SharedNotebook } from '../share/share';
+import { openLocked, readManifest, type NotebookContent, type ShareManifest, type SharedFolder, type SharedNotebook } from '../share/share';
 import { downloadPublic } from '../sync/drive';
 import { Icon } from './Icon';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -214,6 +214,8 @@ export function ShareViewer({ fileId }: { fileId: string }) {
   const [manifest, setManifest] = useState<ShareManifest | null>(null);
   const [error, setError] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
+  /** The folder being looked at (null = the shared folder itself). */
+  const [at, setAt] = useState<string | null>(null);
   const [opened, setOpened] = useState<Record<string, { content: NotebookContent; passcode: string | null }>>({});
 
   useEffect(() => {
@@ -252,24 +254,93 @@ export function ShareViewer({ fileId }: { fileId: string }) {
     if (content) return <NotebookView entry={entry} content={content.content} passcode={content.passcode} onBack={back} />;
   }
 
-  const groups = new Map<string, SharedNotebook[]>();
-  for (const n of manifest.notebooks) groups.set(n.path, [...(groups.get(n.path) ?? []), n]);
+  const tree = treeOf(manifest);
+  const here = at ?? tree.rootId;
+  const parentOf = new Map(tree.folders.map((f) => [f.id, f.parentId]));
+  const byId = new Map(tree.folders.map((f) => [f.id, f]));
+  const trail: SharedFolder[] = [];
+  for (let id: string | undefined = here; id && id !== tree.rootId; id = parentOf.get(id)) {
+    const f = byId.get(id);
+    if (f) trail.unshift(f);
+  }
+  const subfolders = tree.folders.filter((f) => f.parentId === here);
+  const notebooksHere = manifest.notebooks.filter((n) => tree.folderOf(n) === here);
+  /** Notebooks inside a folder, at any depth (shown under its name). */
+  const countIn = (folderId: string): number => {
+    const ids = new Set([folderId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const f of tree.folders) if (ids.has(f.parentId) && !ids.has(f.id)) (ids.add(f.id), (grew = true));
+    }
+    return manifest.notebooks.filter((n) => ids.has(tree.folderOf(n))).length;
+  };
+
   return (
     <div className="viewer">
       <header className="viewer-bar">
-        <img src={LOGO} alt="" width={28} height={28} className="viewer-logo" />
+        {trail.length > 0 ? (
+          <button className="back-button" onClick={() => setAt(trail.length > 1 ? trail[trail.length - 2]!.id : tree.rootId)}>
+            <Icon name="chevronLeft" size={22} />
+            <span>{trail.length > 1 ? trail[trail.length - 2]!.name : manifest.name}</span>
+          </button>
+        ) : (
+          <img src={LOGO} alt="" width={28} height={28} className="viewer-logo" />
+        )}
         <div className="viewer-title">
-          <strong>{manifest.name}</strong>
+          <strong>{trail.length ? trail[trail.length - 1]!.name : manifest.name}</strong>
           <span className="muted">Shared folder · view only</span>
         </div>
       </header>
+      {trail.length > 0 && (
+        <nav className="viewer-trail" aria-label="Folder path">
+          <button className="crumb" onClick={() => setAt(tree.rootId)}>
+            {manifest.name}
+          </button>
+          {trail.map((f, i) => (
+            <span key={f.id} className="crumb-part">
+              <Icon name="chevronRight" size={14} className="crumb-sep" />
+              {i === trail.length - 1 ? (
+                <span className="crumb current">{f.name}</span>
+              ) : (
+                <button className="crumb" onClick={() => setAt(f.id)}>
+                  {f.name}
+                </button>
+              )}
+            </span>
+          ))}
+        </nav>
+      )}
       <div className="viewer-list">
-        {!manifest.notebooks.length && <p className="muted">This folder is empty.</p>}
-        {[...groups.entries()].map(([path, list]) => (
-          <section key={path} className="library-section">
-            {path && <h2 className="section-title">{path}</h2>}
+        {!subfolders.length && !notebooksHere.length && <p className="muted viewer-empty">This folder is empty.</p>}
+        {subfolders.length > 0 && (
+          <section className="library-section">
+            {notebooksHere.length > 0 && <h2 className="section-title">Folders</h2>}
             <div className="grid">
-              {list.map((n) => (
+              {subfolders.map((f) => {
+                const n = countIn(f.id);
+                return (
+                  <button key={f.id} className="viewer-tile viewer-folder" onClick={() => setAt(f.id)} aria-label={`Open folder ${f.name}`}>
+                    <span className="folder-art" style={{ ['--folder' as string]: f.color }}>
+                      <span className="folder-back" />
+                      <span className="folder-paper" />
+                      <span className="folder-front" />
+                    </span>
+                    <span className="tile-name">{f.name}</span>
+                    <span className="tile-sub">
+                      {n} notebook{n === 1 ? '' : 's'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {notebooksHere.length > 0 && (
+          <section className="library-section">
+            {subfolders.length > 0 && <h2 className="section-title">Notebooks</h2>}
+            <div className="grid">
+              {notebooksHere.map((n) => (
                 <button key={n.id} className="viewer-tile" onClick={() => setOpenId(n.id)}>
                   <span className="cover" style={{ ['--cover' as string]: n.coverColor }}>
                     <span className="cover-label">
@@ -283,8 +354,35 @@ export function ShareViewer({ fileId }: { fileId: string }) {
               ))}
             </div>
           </section>
-        ))}
+        )}
       </div>
     </div>
   );
+}
+
+/**
+ * The folder tree of a shared folder. Links made before folders were included only know each
+ * notebook's path ("Biology / Week 1"): the tree is rebuilt from those paths.
+ */
+function treeOf(m: ShareManifest): { rootId: string; folders: SharedFolder[]; folderOf: (n: SharedNotebook) => string } {
+  if (m.rootId && m.folders) {
+    const rootId = m.rootId;
+    return { rootId, folders: m.folders, folderOf: (n) => n.folderId ?? rootId };
+  }
+  const rootId = '__root';
+  const folders: SharedFolder[] = [];
+  const ids = new Map<string, string>([['', rootId]]);
+  for (const n of m.notebooks) {
+    let path = '';
+    for (const part of n.path ? n.path.split(' / ') : []) {
+      const parent = ids.get(path)!;
+      path = path ? `${path} / ${part}` : part;
+      if (!ids.has(path)) {
+        const id = `path:${path}`;
+        ids.set(path, id);
+        folders.push({ id, name: part, color: '#5b8def', parentId: parent });
+      }
+    }
+  }
+  return { rootId, folders, folderOf: (n) => ids.get(n.path) ?? rootId };
 }

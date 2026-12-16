@@ -28,6 +28,8 @@ export type SharedNotebook = {
   coverColor: string;
   /** Folder path inside a shared folder ("" for the folder itself). */
   path: string;
+  /** The folder it is in (the shared folder or one inside it). Missing in older links. */
+  folderId?: ID;
 } & ({ locked: false; content: NotebookContent } | { locked: true; sealed: string });
 
 export interface ShareManifest {
@@ -37,6 +39,17 @@ export interface ShareManifest {
   name: string;
   sharedAt: number;
   notebooks: SharedNotebook[];
+  /** A shared folder's tree (folders inside it, even empty ones). Missing in older links. */
+  rootId?: ID;
+  folders?: SharedFolder[];
+}
+
+/** A folder inside a shared folder: its name, colour and the folder it is in. */
+export interface SharedFolder {
+  id: ID;
+  name: string;
+  color: string;
+  parentId: ID;
 }
 
 /** A share made from this device (kept so it can be stopped later). */
@@ -63,18 +76,27 @@ export function shareLink(manifestId: string): string {
 }
 
 /** Notebooks to include: the notebook itself, or everything inside a folder (with their paths). */
-function notebooksIn(items: LibraryItem[], root: LibraryItem): { notebook: Notebook; path: string }[] {
+function notebooksIn(items: LibraryItem[], root: LibraryItem): { notebook: Notebook; path: string; folderId?: ID }[] {
   if (root.kind === 'notebook') return [{ notebook: root, path: '' }];
+  return folderTree(items, root).notebooks;
+}
+
+/** Everything inside a folder: its notebooks (with the folder each is in) and its folders. */
+export function folderTree(items: LibraryItem[], root: LibraryItem): { notebooks: { notebook: Notebook; path: string; folderId: ID }[]; folders: SharedFolder[] } {
   const alive = items.filter((i) => !i.deleted && !i.trashedAt);
-  const out: { notebook: Notebook; path: string }[] = [];
+  const notebooks: { notebook: Notebook; path: string; folderId: ID }[] = [];
+  const folders: SharedFolder[] = [];
   const walk = (folderId: ID, path: string) => {
     for (const item of alive.filter((i) => i.parentId === folderId).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))) {
-      if (item.kind === 'notebook') out.push({ notebook: item, path });
-      else walk(item.id, path ? `${path} / ${item.name}` : item.name);
+      if (item.kind === 'notebook') notebooks.push({ notebook: item, path, folderId });
+      else {
+        folders.push({ id: item.id, name: item.name, color: item.color, parentId: folderId });
+        walk(item.id, path ? `${path} / ${item.name}` : item.name);
+      }
     }
   };
   walk(root.id, '');
-  return out;
+  return { notebooks, folders };
 }
 
 /** Locked notebooks in what would be shared (their passcodes are needed to share them). */
@@ -113,7 +135,7 @@ export async function createShare(
   try {
     const notebooks: SharedNotebook[] = [];
     const list = notebooksIn(items, root);
-    for (const [index, { notebook, path }] of list.entries()) {
+    for (const [index, { notebook, path, folderId }] of list.entries()) {
       onProgress?.(`Preparing ${notebook.name} (${index + 1} of ${list.length})`);
       const passcode = notebook.lock ? passcodes.get(notebook.id) : undefined;
       if (notebook.lock && !passcode) throw new Error(`The passcode of “${notebook.name}” is needed to share it.`);
@@ -132,7 +154,7 @@ export async function createShare(
         assets[fileId] = { driveId: await upload(`asset_${fileId}`, data, passcode ? 'application/octet-stream' : file.mime), mime: file.mime };
       }
       const content: NotebookContent = { pages, assets };
-      const base = { id: notebook.id, name: notebook.name, coverColor: notebook.coverColor, path };
+      const base = { id: notebook.id, name: notebook.name, coverColor: notebook.coverColor, path, ...(folderId ? { folderId } : {}) };
       if (passcode) {
         const packed = await bytesOf(await gzipJson(content));
         notebooks.push({ ...base, locked: true, sealed: toBase64(await seal(packed, passcode)) });
@@ -141,7 +163,15 @@ export async function createShare(
       }
     }
     onProgress?.('Creating the link');
-    const manifest: ShareManifest = { app: 'noteboard-share', format: 1, kind: root.kind, name: root.name, sharedAt: Date.now(), notebooks };
+    const manifest: ShareManifest = {
+      app: 'noteboard-share',
+      format: 1,
+      kind: root.kind,
+      name: root.name,
+      sharedAt: Date.now(),
+      notebooks,
+      ...(root.kind === 'folder' ? { rootId: root.id, folders: folderTree(items, root).folders } : {}),
+    };
     const manifestId = await upload(`share_${root.id}.json.gz`, await gzipJson(manifest), 'application/gzip');
     const record: ShareRecord = { itemId, name: root.name, kind: root.kind, manifestId, driveIds, createdAt: Date.now(), link: shareLink(manifestId) };
     await db.setMeta(SHARES_KEY, [...(await listShares(db)), record]);

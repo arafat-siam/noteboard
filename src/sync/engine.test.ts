@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NoteboardDB } from '../db/db';
-import { createFolder, createNotebook } from '../db/library';
+import { createFolder, createNotebook, trashItems } from '../db/library';
 import { applyStrokeChange, loadPage } from '../db/pages';
 import { SyncEngine } from './engine';
 import { DriveClient } from './drive';
@@ -323,6 +323,38 @@ describe('sharing by link', () => {
     await stopShare(a, drive, record.manifestId);
     expect(files.has(record.manifestId)).toBe(false);
     expect(await listShares(a)).toEqual([]);
+  });
+
+  it('shares a folder with the folders inside it, and nothing from outside it or from the trash', async () => {
+    const { createShare, readManifest } = await import('../share/share');
+    const a = new NoteboardDB(`shf-${crypto.randomUUID()}`);
+    const root = await createFolder(a, 'Biology', null);
+    const week = await createFolder(a, 'Week 1', root.id);
+    const empty = await createFolder(a, 'Week 2', root.id);
+    const deep = await createFolder(a, 'Lab', week.id);
+    const gone = await createFolder(a, 'Old drafts', root.id);
+    const outside = await createFolder(a, 'Private', null);
+    const top = await createNotebook(a, 'Overview', root.id);
+    const lab = await createNotebook(a, 'Microscope', deep.id);
+    await createNotebook(a, 'Thrown away', gone.id);
+    await createNotebook(a, 'Diary', outside.id);
+    await trashItems(a, [gone.id]);
+
+    const record = await createShare(a, new DriveClient('test-token'), root.id, new Map());
+    const manifest = await readManifest(files.get(record.manifestId)!.data);
+    expect(manifest.rootId).toBe(root.id);
+    expect(manifest.folders!.map((f) => [f.id, f.name, f.parentId])).toEqual([
+      [week.id, 'Week 1', root.id],
+      [deep.id, 'Lab', week.id],
+      [empty.id, 'Week 2', root.id],
+    ]);
+    expect(manifest.notebooks.map((n) => [n.id, n.folderId, n.path]).sort()).toEqual(
+      [
+        [top.id, root.id, ''],
+        [lab.id, deep.id, 'Week 1 / Lab'],
+      ].sort(),
+    );
+    expect(JSON.stringify(manifest)).not.toMatch(/Old drafts|Thrown away|Private|Diary/);
   });
 });
 
