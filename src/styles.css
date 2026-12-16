@@ -1191,3 +1191,33 @@ body > .hover-cursor {
   margin: 0;
   overflow: visible;
 }
+.ink-cover {
+  width: 100%;
+  height: 100%;
+}
+/* Moves while the Pencil writes with "High refresh ink" on (src/ink/fastCanvas.ts). */
+.screen-mover {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 2px;
+  height: 2px;
+  overflow: scroll;
+  opacity: 0.01;
+  pointer-events: none;
+  scrollbar-width: none;
+}
+.screen-mover[hidden] {
+  display: none;
+}
+.screen-mover i {
+  display: block;
+  width: 2px;
+  height: 5000px;
+  animation: screen-mover 1s linear infinite alternate;
+}
+@keyframes screen-mover {
+  to {
+    transform: translateX(1px);
+  }
+}

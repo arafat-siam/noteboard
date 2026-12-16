@@ -78,6 +78,21 @@ import {
 } from "./palette";
 import { templateStyle } from "./templates";
 import { warmInk } from "./warm";
+import {
+  cancelPaint,
+  isPaintQueued,
+  isPinching,
+  paintNowIfQueued,
+  paintSoon,
+  PINCH,
+} from "./zoomPaint";
+import { InkFilter } from "./inkFilter";
+import {
+  fastInkSupported,
+  keepScreenFast,
+  sizeSurface,
+  surfaceOf,
+} from "./fastCanvas";
 import type { DashStyle, PenStyle, TextContent } from "../model/types";
 import {
   boxCorners,
@@ -88,7 +103,7 @@ import {
   TEXT_FONTS,
 } from "./text";
 import { makeShapeStroke, makeTapeStroke } from "./shapeTool";
-import { revealedTape, TAPE_CHANGE } from "./render";
+import { isPrepared, revealedTape, TAPE_CHANGE } from "./render";
 import { noteTapHandled } from "./tapSignal";
 import {
   handwriting,
@@ -177,6 +192,8 @@ export interface ToolSettings {
   hoverPalette: boolean;
   /** Fingers scroll with the iPad's own scrolling (on unless turned off). */
   systemScroll?: boolean;
+  /** Draw the line being written at up to 120 Hz (off unless turned on; see fastCanvas.ts). */
+  fastInk?: boolean;
   /** Show the hover cursor for pens (on unless turned off; the eraser ring always shows). */
   hoverPreview?: boolean;
   /** Pen type used by the pen tool. */
@@ -219,6 +236,10 @@ interface Props {
 }
 
 interface Gesture {
+  /** Steadies the line being written (pens and highlighter). */
+  filter: InkFilter;
+  /** The newest true position of the Pencil (page units) and its pressure. */
+  tip?: [number, number, number];
   pointerId: number;
   kind:
     | "ink"
@@ -329,6 +350,8 @@ const WARM_SCREENS = 4;
 /** When zoomed in, the PDF is redrawn for the new place once scrolling has paused this long. */
 const PDF_SETTLE_MS = 140;
 /** iPad Safari refuses canvases above ~16.7M pixels; stay well under per canvas. */
+/** Most pixels in the rough picture of a page that comes into view during a pinch. */
+const COVER_PIXELS = 600_000;
 const MAX_CANVAS_PIXELS = 10_000_000;
 /**
  * The canvas is moved along before the visible part reaches its edge, by this fraction of the
@@ -406,6 +429,20 @@ export function InkPage({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const inkRef = useRef<HTMLCanvasElement>(null);
+  /** Rough picture of the whole page, shown where the sharp one ends while zooming out. */
+  const coverRef = useRef<HTMLCanvasElement>(null);
+  /** What the rough picture shows: 'ink' alone or with the PDF page; null = none. */
+  const coveredRef = useRef<"ink" | "pdf" | null>(null);
+  const coverTimerRef = useRef<number | null>(null);
+  /** This page in the queue of pages waiting to be redrawn after a zoom. */
+  const paintKey = useRef({}).current;
+  const fast = !!settings.fastInk && fastInkSupported();
+  const fastRef = useRef(fast);
+  fastRef.current = fast;
+  /** Ink of the last line is still on the live layer; and for how many frames it must stay. */
+  const liveStaleRef = useRef(false);
+  const liveHoldRef = useRef(0);
+  const lastLiveDraw = useRef(0);
   const liveRef = useRef<HTMLCanvasElement>(null);
   const gestureRef = useRef<Gesture | null>(null);
   /** Laser pointer trails (page units + time), fading out; one array per touch. */
@@ -577,6 +614,7 @@ export function InkPage({
       pdfShownRef.current = region;
       placePdfRef.current();
       target.getContext("2d")!.drawImage(canvas, 0, 0);
+      if (coveredRef.current && !isPinching()) dropCoverRef.current();
       canvas.width = canvas.height = 0; // Safari frees canvas memory late: let go of it now
     } catch {
       // Cancelled by a newer render, or a broken page: keep whatever is showing.
@@ -584,6 +622,7 @@ export function InkPage({
       if (generation === state.generation) pdfPendingRef.current = null;
     }
   }, [background, pageWidth, pageHeight]);
+  const dropCoverRef = useRef<() => void>(() => {});
   const renderPdfRef = useRef(renderPdf);
   renderPdfRef.current = renderPdf;
   const placePdfRef = useRef(placePdf);
@@ -598,11 +637,121 @@ export function InkPage({
     pdfShownRef.current = null;
   }, []);
 
+  const dropCover = useCallback(() => {
+    if (coverTimerRef.current != null) clearTimeout(coverTimerRef.current);
+    coverTimerRef.current = null;
+    coveredRef.current = null;
+    const canvas = coverRef.current;
+    if (canvas) canvas.width = canvas.height = 0;
+  }, []);
+
+  dropCoverRef.current = dropCover;
+
+  /** During a pinch: gives this page a rough picture if part of what is on screen has none. */
+  const cover = useCallback((e: Event) => {
+    // A few pages at a time; the rest get theirs the next time the fingers move.
+    if (performance.now() - e.timeStamp > 5) return;
+    const container = containerRef.current;
+    const canvas = coverRef.current;
+    if (!container || !canvas || !scroller || coveredRef.current) return;
+    const pr = container.getBoundingClientRect();
+    const sr = scroller.getBoundingClientRect();
+    const left = Math.max(pr.left, sr.left);
+    const right = Math.min(pr.right, sr.right);
+    const top = Math.max(pr.top, sr.top);
+    const bottom = Math.min(pr.bottom, sr.bottom);
+    if (right <= left || bottom <= top) return;
+    const shownScale = pr.width / pageWidth;
+    const region = regionRef.current;
+    const visible: Rect = {
+      x: (left - pr.left) / shownScale,
+      y: (top - pr.top) / shownScale,
+      width: (right - left) / shownScale,
+      height: (bottom - top) / shownScale,
+    };
+    if (region && contains(region, visible)) return;
+    if (!isPrepared(strokesRef.current)) {
+      warmInk(strokesRef.current);
+      return;
+    }
+    const k = Math.min(
+      shownScale * dpr,
+      Math.sqrt(COVER_PIXELS / (pageWidth * pageHeight)),
+    );
+    const whole: CanvasRegion = {
+      x: 0,
+      y: 0,
+      width: pageWidth,
+      height: pageHeight,
+      k,
+    };
+    const doc = pdfDocRef.current;
+    const needsPdf =
+      !!doc &&
+      !!background &&
+      !(pdfShownRef.current && contains(pdfShownRef.current, visible));
+    const w = Math.max(1, Math.ceil(pageWidth * k));
+    const h = Math.max(1, Math.ceil(pageHeight * k));
+    const draw = (pdf?: HTMLCanvasElement) => {
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d")!;
+      drawPage(ctx, strokesRef.current, whole, hiddenRef.current);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (pdf) {
+        ctx.globalCompositeOperation = "destination-over";
+        if (invertPdf) {
+          // Night mode shows PDF pages inverted (the PDF canvas does that with a CSS filter).
+          const p = pdf.getContext("2d")!;
+          p.setTransform(1, 0, 0, 1, 0, 0);
+          p.globalCompositeOperation = "difference";
+          p.fillStyle = "#fff";
+          p.fillRect(0, 0, w, h);
+        }
+        ctx.drawImage(pdf, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+        pdf.width = pdf.height = 0;
+      }
+      // Where the sharp picture is, only that one shows.
+      const r = regionRef.current;
+      if (r) ctx.clearRect(r.x * k, r.y * k, r.width * k, r.height * k);
+    };
+    coveredRef.current = needsPdf ? "pdf" : "ink";
+    draw();
+    if (needsPdf)
+      void renderPdfRegion(doc, background.pageIndex, whole, w, h)
+        .then(async ({ canvas: pdf, task }) => {
+          await task.promise;
+          if (coveredRef.current === "pdf") draw(pdf);
+        })
+        .catch(() => undefined);
+  }, [scroller, dpr, pageWidth, pageHeight, background, invertPdf]);
+
+  /** Stretches what is drawn to the new zoom, until it is this page's turn to be redrawn. */
+  const restretch = () => {
+    const region = regionRef.current;
+    if (!region) return;
+    for (const c of [inkRef.current, liveRef.current]) {
+      if (!c) continue;
+      const ink = inkRef.current!;
+      c.style.left = `${region.x * scale}px`;
+      c.style.top = `${region.y * scale}px`;
+      c.style.width = `${(ink.width / region.k) * scale}px`;
+      c.style.height = `${(ink.height / region.k) * scale}px`;
+    }
+    placePdf();
+  };
+  const restretchRef = useRef(restretch);
+  restretchRef.current = restretch;
+
   /** Sizes the canvases to the visible part of the page (+ margin) at full screen sharpness. */
   const layout = useCallback(
     (force = false) => {
       const container = containerRef.current;
       if (!container || !scroller) return;
+      // Mid-pinch the page is only stretched, and right after it waits for its turn.
+      if (isPinching() || (!force && isPaintQueued(paintKey))) return;
+      if (force) cancelPaint(paintKey);
       const pr = container.getBoundingClientRect();
       const sr = scroller.getBoundingClientRect();
       const toPage = (
@@ -645,7 +794,7 @@ export function InkPage({
       const top = Math.max(pr.top, sr.top - above);
       const bottom = Math.min(pr.bottom, sr.bottom + below);
 
-      const canvases = [inkRef.current, liveRef.current].filter(
+      const canvases = [inkRef.current].filter(
         (c): c is HTMLCanvasElement => !!c,
       );
       if (right <= left || bottom <= top) {
@@ -659,7 +808,13 @@ export function InkPage({
           warmInk(strokesRef.current);
         }
         // Far from view: free the canvas memory.
+        if (coveredRef.current) dropCover();
         if (regionRef.current) {
+          const live = liveRef.current;
+          if (live) {
+            sizeSurface(surfaceOf(live, false), 0, 0);
+            live.style.width = live.style.height = "0px";
+          }
           // Their size on the page too: left at an earlier zoom it would stick out past the page
           // and let the view scroll sideways into nothing.
           if (pdfCanvasRef.current) canvases.push(pdfCanvasRef.current);
@@ -706,10 +861,7 @@ export function InkPage({
         if (!live) return;
         const w = onScreen || gestureRef.current ? pixelWidth : 0;
         const h = w ? pixelHeight : 0;
-        if (live.width !== w || live.height !== h) {
-          live.width = w;
-          live.height = h;
-        }
+        sizeSurface(surfaceOf(live, fastRef.current && w > 0), w, h);
         live.style.left = `${region.x * scale}px`;
         live.style.top = `${region.y * scale}px`;
         live.style.width = `${(pixelWidth / k) * scale}px`;
@@ -739,7 +891,11 @@ export function InkPage({
             height: y1 - y0,
           })
         ) {
-          if (live && (live.width !== 0) !== onScreen && !gestureRef.current)
+          if (
+            live &&
+            surfaceOf(live, false).width > 1 !== onScreen &&
+            !gestureRef.current
+          )
             fitLive(current);
           // A PDF redraw is waiting for the scroll to pause: check it still covers the screen.
           if (pdfTimerRef.current != null) void renderPdf(visible);
@@ -822,15 +978,22 @@ export function InkPage({
           ink.style.height = `${(pixelHeight / k) * scale}px`;
         }
         fitLive(region);
-        const liveCtx = live?.width ? live.getContext("2d") : null;
+        const surface = live ? surfaceOf(live, false) : null;
+        const liveCtx =
+          surface && surface.width > 1 ? surface.getContext("2d") : null;
         liveCtx?.setTransform(1, 0, 0, 1, 0, 0);
         liveCtx?.clearRect(0, 0, pixelWidth, pixelHeight);
         paintInk(true);
       }
       placePdf();
       void renderPdf(force ? undefined : visible);
+      if (coveredRef.current) {
+        // The sharp ink is there; a PDF page needs a moment longer.
+        if (!pdfPendingRef.current) dropCover();
+        else coverTimerRef.current ??= window.setTimeout(dropCover, 1500);
+      }
     },
-    [scroller, scale, dpr, pageWidth, pageHeight, paintInk, renderPdf, placePdf, dropPdf],
+    [scroller, scale, dpr, pageWidth, pageHeight, paintInk, renderPdf, placePdf, dropPdf, dropCover, paintKey],
   );
 
   // Always the layout for the zoom being shown: the editor asks for a relayout from its own
@@ -895,17 +1058,41 @@ export function InkPage({
       }
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    const relayout = () => layoutRef.current(true);
+    // Zoomed: keep the stretched picture, and redraw it sharply when it is this page's turn.
+    const relayout = () => {
+      restretchRef.current();
+      const r = containerRef.current?.getBoundingClientRect();
+      const s = scroller.getBoundingClientRect();
+      const mid = (s.top + s.bottom) / 2;
+      const distance = r ? Math.max(0, r.top - mid, mid - r.bottom) : 0;
+      paintSoon(paintKey, distance, () => layoutRef.current(true));
+    };
     window.addEventListener(RELAYOUT, relayout);
+    window.addEventListener(PINCH, cover);
     const observer = new ResizeObserver(() => layout());
     observer.observe(scroller);
     return () => {
       scroller.removeEventListener("scroll", onScroll);
       window.removeEventListener(RELAYOUT, relayout);
+      window.removeEventListener(PINCH, cover);
       observer.disconnect();
       if (raf != null) cancelAnimationFrame(raf);
     };
-  }, [scroller, layout]);
+  }, [scroller, layout, cover, paintKey]);
+  useEffect(
+    () => () => {
+      cancelPaint(paintKey);
+      if (coverTimerRef.current != null) clearTimeout(coverTimerRef.current);
+    },
+    [paintKey],
+  );
+  // The live canvas was replaced (its kind can't change): size and place the new one.
+  const firstFast = useRef(fast);
+  useLayoutEffect(() => {
+    if (firstFast.current === fast) return;
+    firstFast.current = fast;
+    layoutRef.current(true);
+  }, [fast]);
 
   // New strokes from the database (or undo, sync…).
   useEffect(() => {
@@ -1233,13 +1420,22 @@ export function InkPage({
     frameRef.current = null;
     const g = gestureRef.current;
     const region = regionRef.current;
-    const ctx = getLiveContext(liveRef.current);
+    const ctx = getLiveContext(
+      liveRef.current && surfaceOf(liveRef.current, fastRef.current),
+    );
     if (!ctx || !region) return;
     if (laserRef.current.length) {
       if (drawLaser(ctx, region)) requestRender();
       if (!g || g.kind === "laser") return;
     }
     if (!g) {
+      // The two layers may not reach the screen together: clear this one a frame later.
+      if (liveHoldRef.current > 0) {
+        liveHoldRef.current--;
+        requestRender();
+        return;
+      }
+      liveStaleRef.current = false;
       clearLive(ctx, null);
       return;
     }
@@ -1290,7 +1486,8 @@ export function InkPage({
       }
       if (g.needsDraw) {
         const start = performance.now();
-        clearLive(ctx, g.guides ? null : g.dirty);
+        clearLive(ctx, g.guides || liveStaleRef.current ? null : g.dirty);
+        liveStaleRef.current = false;
         applyRegion(ctx, region);
         if (g.snap) drawSnapGuide(ctx, g);
         drawStroke(ctx, liveStroke(g, true), true);
@@ -1582,6 +1779,19 @@ export function InkPage({
       frameRef.current = requestAnimationFrame(renderLive);
   };
 
+  /** New samples of a line being written: shown at once with high refresh ink on. */
+  const renderInk = () => {
+    const now = performance.now();
+    if (!fastRef.current || now - lastLiveDraw.current < 6) {
+      requestRender();
+      return;
+    }
+    lastLiveDraw.current = now;
+    keepScreenFast();
+    if (frameRef.current != null) cancelAnimationFrame(frameRef.current);
+    renderLive();
+  };
+
   /** What the eraser may touch: never pictures or text; only highlighter if so set. */
   const erasable = (s: Stroke) =>
     !s.locked &&
@@ -1834,6 +2044,7 @@ export function InkPage({
       return;
     }
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    paintNowIfQueued(paintKey); // zoomed a moment ago: sharp before writing on it
     if (gestureRef.current || !regionRef.current) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1850,6 +2061,7 @@ export function InkPage({
       y: (e.clientY - origin.top) / scale,
     };
     const g: Gesture = {
+      filter: new InkFilter(e.clientX, e.clientY, e.timeStamp),
       pointerId: e.pointerId,
       kind: "ink",
       origin,
@@ -2030,7 +2242,9 @@ export function InkPage({
       diagnostics.pressure = Math.round(native.pressure * 100) / 100;
     }
 
-    for (const ev of events) {
+    const times =
+      g.kind === "ink" ? g.filter.times(events.map((ev) => ev.timeStamp)) : [];
+    for (const [i, ev] of events.entries()) {
       const p = {
         x: (ev.clientX - g.origin.left) / scale,
         y: (ev.clientY - g.origin.top) / scale,
@@ -2072,8 +2286,13 @@ export function InkPage({
             growDirty(g, q.x, q.y);
             break;
           }
-          g.points.push(p.x, p.y, pressureOf(ev));
-          growDirty(g, p.x, p.y);
+          {
+            const s = g.filter.add(ev.clientX, ev.clientY, times[i]!);
+            const x = (s.x - g.origin.left) / scale;
+            const y = (s.y - g.origin.top) / scale;
+            g.points.push(x, y, pressureOf(ev));
+            growDirty(g, x, y);
+          }
           if (Math.hypot(p.x - g.holdAnchor.x, p.y - g.holdAnchor.y) > 3) {
             g.holdAnchor = p;
             g.holdSince = Date.now();
@@ -2189,10 +2408,18 @@ export function InkPage({
         growDirty(g, x, y);
         return [x, y, pressureOf(ev)];
       });
+      // The line still reaches the true tip, ahead of the steadied part.
+      const tip = events[events.length - 1]!;
+      const tx = (tip.clientX - g.origin.left) / scale;
+      const ty = (tip.clientY - g.origin.top) / scale;
+      growDirty(g, tx, ty);
+      g.predicted.unshift(tx, ty, pressureOf(tip));
+      g.tip = [tx, ty, pressureOf(tip)];
       g.needsDraw = true;
       g.lastSampleAt = performance.now();
     }
-    requestRender();
+    if (g.kind === "ink") renderInk();
+    else requestRender();
   };
 
   const finish = (
@@ -2258,6 +2485,17 @@ export function InkPage({
     if (!cancelled || keepInk) {
       switch (g.kind) {
         case "ink": {
+          // The line ends exactly where the Pencil lifted.
+          if (g.tip && !g.snapped && !g.guideEdge) {
+            const n = g.points.length;
+            if (
+              Math.hypot(
+                g.tip[0] - g.points[n - 3]!,
+                g.tip[1] - g.points[n - 2]!,
+              ) > 0.05
+            )
+              g.points.push(...g.tip);
+          }
           if (g.points.length === 3)
             g.points.push(g.points[0]! + 0.1, g.points[1]! + 0.1, g.points[2]!); // a dot
           // Written while recording: remember the moment, for synced playback.
@@ -2486,6 +2724,8 @@ export function InkPage({
       paintInk(true);
     }
     if (g.kind === "shape") hideBadge();
+    liveStaleRef.current = true;
+    liveHoldRef.current = fastRef.current ? 1 : 0;
     requestRender(); // clears the live layer
   };
 
@@ -3413,8 +3653,15 @@ export function InkPage({
           PDF is still downloading from Google Drive…
         </div>
       )}
+      <canvas
+        ref={coverRef}
+        className="ink-layer ink-cover"
+        width={0}
+        height={0}
+      />
       <canvas ref={inkRef} className="ink-layer" width={0} height={0} />
       <canvas
+        key={fast ? "fast" : "plain"}
         ref={liveRef}
         className="ink-layer ink-input"
         width={0}

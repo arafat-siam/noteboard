@@ -12,6 +12,8 @@ export const diagnostics = {
   eventsPerSecond: 0,
   /** Digitizer samples (incl. coalesced) in the last second — ~240/s means full Pencil rate. */
   samplesPerSecond: 0,
+  /** Times a second the line being written was redrawn. */
+  drawsPerSecond: 0,
   /** Average ms to draw one live frame. */
   frameMs: 0,
   /** Time from the newest Pencil sample to it being drawn. */
@@ -51,6 +53,7 @@ function roll(): void {
   const secs = (now - windowStart) / 1000;
   diagnostics.eventsPerSecond = Math.round(events / secs);
   diagnostics.samplesPerSecond = Math.round(samples / secs);
+  diagnostics.drawsPerSecond = Math.round(frames / secs);
   diagnostics.frameMs = frames ? Math.round((frameTotal / frames) * 10) / 10 : 0;
   events = samples = frames = frameTotal = 0;
   windowStart = now;

@@ -3,7 +3,7 @@
  *
  * The Pencil reports ~240 positions a second, each with a little digitizer noise in position
  * and (much more) in pressure. Drawn as-is, that noise shows up as tiny kinks, sharp corners
- * and lumpy line width. We keep the raw samples in storage and smooth them at draw time:
+ * and lumpy line width. Positions are steadied while writing (inkFilter.ts); the rest happens at draw time:
  *  1. drop samples that barely moved (they only add jitter),
  *  2. average each position with its neighbours (Gaussian window),
  *  3. average pressure over a wider window (width should change gradually, like real ink).

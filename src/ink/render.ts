@@ -226,6 +226,11 @@ export function prepareStroke(stroke: Stroke): void {
   cachedPath(stroke);
 }
 
+/** Whether all outlines are ready, so drawing these strokes is quick. */
+export function isPrepared(strokes: Stroke[]): boolean {
+  return strokes.every((s) => isBoxItem(s) || pathCache.has(s.id));
+}
+
 function cachedPath(stroke: Stroke): Path2D {
   let path = pathCache.get(stroke.id);
   if (path) {

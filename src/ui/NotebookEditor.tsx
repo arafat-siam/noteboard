@@ -13,6 +13,8 @@ import { ShareDialog } from './ShareDialog';
 import { RecordingsButton } from './RecordingsPanel';
 import { describeSize } from '../model/pageSizes';
 import { PageManager } from './PageManager';
+import { fastInkSupported } from '../ink/fastCanvas';
+import { PINCH, setPinching } from '../ink/zoomPaint';
 import { deferPageLayout, isControl, PAGE_ACTION, relayoutPages, type PageAction } from '../ink/InkPage';
 import { getClip, setClip } from '../ink/clipboard';
 import { readDropped, resolveDropped } from '../ink/images';
@@ -56,6 +58,17 @@ const GROW_MARGIN = 220;
 /** Zoom range: 5 % (see a whole notebook at once) to 400 %. */
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 4;
+
+/** A spot on a page (u, v: 0–1 across it) and where on screen it belongs. */
+interface ZoomSpot {
+  page: number;
+  u: number;
+  v: number;
+  x: number;
+  y: number;
+  /** Glide the last bit when the page can't quite get there (pinch), instead of jumping. */
+  glide: boolean;
+}
 
 interface Op {
   pageId: string;
@@ -503,29 +516,69 @@ export function NotebookEditor({
   useEffect(() => updatePan.current(), [settings.fingerDraws, settings.systemScroll]);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
-  /** Scroll position to apply together with a pinch's new zoom (see the layout effect below). */
   /**
-   * The spot between the fingers when a pinch ended: which page, where on it (0–1), and where
-   * on screen. After re-rendering at the new zoom it's put back exactly there.
+   * The spot that must stay put while zooming (between the fingers, or the middle of the screen
+   * for the buttons): which page, where on it (0–1), and where on screen. After re-rendering at
+   * the new zoom it's put back exactly there.
    */
-  const pendingZoomScroll = useRef<{ page: number; u: number; v: number; x: number; y: number } | null>(null);
+  const pendingZoomScroll = useRef<ZoomSpot | null>(null);
+  const glideRef = useRef<Animation | null>(null);
+  const spotAt = (x: number, y: number, glide: boolean): ZoomSpot | null => {
+    let spot: ZoomSpot | null = null;
+    let best = Infinity;
+    pagesWrapRef.current?.querySelectorAll<HTMLElement>('.ink-page').forEach((p, page) => {
+      const r = p.getBoundingClientRect();
+      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      if (d >= best) return;
+      best = d;
+      spot = { page, u: (x - r.left) / r.width, v: (y - r.top) / r.height, x, y, glide };
+    });
+    return spot;
+  };
+  /** Drops the pinch's temporary transform and scrolls so the spot is where it was. */
+  const restoreSpot = (target: ZoomSpot) => {
+    const wrap = pagesWrapRef.current;
+    const el = scrollRef.current;
+    if (wrap) wrap.style.transform = wrap.style.willChange = '';
+    const pageEl = wrap?.querySelectorAll<HTMLElement>('.ink-page')[target.page];
+    if (!wrap || !el || !pageEl) return;
+    const off = () => {
+      const r = pageEl.getBoundingClientRect();
+      return { x: r.left + target.u * r.width - target.x, y: r.top + target.v * r.height - target.y };
+    };
+    const d = off();
+    el.scrollLeft += d.x;
+    el.scrollTop += d.y;
+    // Pulled past an edge, or a page narrower than the screen: glide back instead of jumping.
+    const rest = off();
+    if (!target.glide || Math.hypot(rest.x, rest.y) < 2) return;
+    const glide = wrap.animate([{ transform: `translate(${-rest.x}px, ${-rest.y}px)` }, { transform: 'none' }], {
+      duration: 220,
+      easing: 'cubic-bezier(0.2, 0.8, 0.3, 1)',
+    });
+    glideRef.current = glide;
+    glide.onfinish = () => el.dispatchEvent(new Event('scroll')); // pages check what is in view
+  };
+  const restoreSpotRef = useRef(restoreSpot);
+  restoreSpotRef.current = restoreSpot;
+  /** Zoom buttons: the middle of the screen stays where it is. */
+  const zoomTo = (next: number) => {
+    const el = scrollRef.current;
+    if (!el || Math.abs(next - zoomRef.current) < 1e-6) return;
+    const r = el.getBoundingClientRect();
+    glideRef.current?.cancel();
+    pendingZoomScroll.current = spotAt(r.left + el.clientWidth / 2, r.top + el.clientHeight / 2, false);
+    if (pendingZoomScroll.current) deferPageLayout();
+    setZoom(next);
+  };
   useLayoutEffect(() => {
     const target = pendingZoomScroll.current;
     if (!target) return;
     pendingZoomScroll.current = null;
     // Same frame as the re-render at the new zoom: drop the temporary scale and scroll so the
     // same spot of the same page is under the fingers again — no jump, no shake.
-    const wrap = pagesWrapRef.current;
-    if (wrap) wrap.style.transform = wrap.style.willChange = '';
-    const el = scrollRef.current;
-    const pageEl = wrap?.querySelectorAll<HTMLElement>('.ink-page')[target.page];
-    if (el && pageEl) {
-      const r = pageEl.getBoundingClientRect();
-      el.scrollLeft += r.left + target.u * r.width - target.x;
-      el.scrollTop += r.top + target.v * r.height - target.y;
-    }
-    // Pages draw themselves at the new zoom now (once, at the final scroll position), before
-    // this frame is painted.
+    restoreSpotRef.current(target);
+    // Pages stretch their picture to the new zoom now, and redraw it sharply one by one.
     relayoutPages();
   }, [zoom]);
   useEffect(() => {
@@ -535,8 +588,22 @@ export function NotebookEditor({
     /** A gesture only starts once the touch has moved `slop` px, so a resting hand moves nothing. */
     let slop = 0;
     let pan: { moving: boolean; x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[] } | null = null;
-    let pinch: { moving: boolean; startDist: number; startZoom: number; current: number; midX: number; midY: number; origin: string } | null = null;
+    let pinch: {
+      moving: boolean;
+      /** The fingers also moved apart or together (until then the page only follows them). */
+      zooming: boolean;
+      startDist: number;
+      startZoom: number;
+      current: number;
+      /** Between the fingers, on screen: where the movement began, and now. */
+      fromX: number;
+      fromY: number;
+      midX: number;
+      midY: number;
+      origin: string;
+    } | null = null;
     let pinchFrame: number | null = null;
+    let coveredAt = 0;
     /** Shows the pinch's current size: one cheap style change per drawn frame. */
     const showPinch = () => {
       if (pinchFrame != null) cancelAnimationFrame(pinchFrame);
@@ -544,12 +611,19 @@ export function NotebookEditor({
       const wrap = pagesWrapRef.current;
       if (!wrap || !pinch) return;
       wrap.style.transformOrigin = pinch.origin;
-      wrap.style.transform = `scale(${pinch.current / pinch.startZoom})`;
+      wrap.style.transform = `translate(${pinch.midX - pinch.fromX}px, ${pinch.midY - pinch.fromY}px) scale(${pinch.current / pinch.startZoom})`;
+      // Pages coming into view get a rough picture instead of staying blank.
+      const now = performance.now();
+      if (pinch.moving && now - coveredAt > 90) {
+        coveredAt = now;
+        window.dispatchEvent(new Event(PINCH));
+      }
     };
     const dropPinch = () => {
       if (pinchFrame != null) cancelAnimationFrame(pinchFrame);
       pinchFrame = null;
       pinch = null;
+      setPinching(false);
       const wrap = pagesWrapRef.current;
       if (wrap) wrap.style.transform = wrap.style.willChange = '';
     };
@@ -605,21 +679,26 @@ export function NotebookEditor({
       pan = first ? { moving: false, x: first.x, y: first.y, t: now, vx: 0, vy: 0, samples: [{ x: first.x, y: first.y, t: now }] } : null;
     };
     const startPinch = () => {
-      const rect = el.getBoundingClientRect();
+      glideRef.current?.cancel();
       const [a, b] = pair();
-      const midX = (a.x + b.x) / 2 - rect.left;
-      const midY = (a.y + b.y) / 2 - rect.top;
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
       const wrap = pagesWrapRef.current;
+      const box = wrap?.getBoundingClientRect();
       pinch = {
         moving: false,
+        zooming: false,
         startDist: Math.max(1, fingerDistance()),
         startZoom: zoomRef.current,
         current: zoomRef.current,
+        fromX: midX,
+        fromY: midY,
         midX,
         midY,
-        // The spot between the fingers stays put (the view doesn't scroll during a pinch).
-        origin: wrap ? `${midX + el.scrollLeft - wrap.offsetLeft}px ${midY + el.scrollTop - wrap.offsetTop}px` : '0 0',
+        // The spot between the fingers stays between them.
+        origin: box ? `${midX - box.left}px ${midY - box.top}px` : '0 0',
       };
+      setPinching(true);
       // Its own layer for the pinch: resizing it is then pure compositing, with no repainting
       // of paper lines, shadows and labels on every frame.
       if (wrap) wrap.style.willChange = 'transform';
@@ -627,36 +706,25 @@ export function NotebookEditor({
     };
     const endPinch = () => {
       if (!pinch) return;
-      const { current, startZoom, midX, midY } = pinch;
-      const wrap = pagesWrapRef.current;
-      if (Math.abs(current - startZoom) < 0.01) {
+      const { moving, current, startZoom, midX, midY } = pinch;
+      if (!moving) {
         dropPinch();
         return;
       }
       showPinch(); // the final size, in case a frame was still pending
+      const spot = spotAt(midX, midY, true);
+      if (!spot || Math.abs(current / startZoom - 1) < 0.01) {
+        // Only moved, not zoomed: nothing to redraw.
+        dropPinch();
+        if (spot) restoreSpotRef.current(spot);
+        return;
+      }
       pinch = null;
       // Keep the spot between the fingers in place after re-rendering sharply at the new zoom.
       // The scale transform stays on until that re-render is laid out (layout effect above).
-      const box = el.getBoundingClientRect();
-      const x = box.left + midX;
-      const y = box.top + midY;
-      const pages = [...(wrap?.querySelectorAll<HTMLElement>('.ink-page') ?? [])];
-      let page = -1;
-      let best = Infinity;
-      pages.forEach((p, i) => {
-        const r = p.getBoundingClientRect();
-        const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
-        if (d < best) {
-          best = d;
-          page = i;
-        }
-      });
-      const r = pages[page]?.getBoundingClientRect();
-      pendingZoomScroll.current = r
-        ? { page, u: (x - r.left) / r.width, v: (y - r.top) / r.height, x, y }
-        : null;
-      if (r) deferPageLayout();
-      else if (wrap) wrap.style.transform = wrap.style.willChange = '';
+      pendingZoomScroll.current = spot;
+      deferPageLayout();
+      setPinching(false);
       setZoom(current);
     };
 
@@ -728,12 +796,24 @@ export function NotebookEditor({
       if (tap) tap.travel += Math.hypot(p.x - prev.x, p.y - prev.y);
 
       if (pinch && fingers.size >= 2) {
+        const [a, b] = pair();
+        const midX = (a.x + b.x) / 2;
+        const midY = (a.y + b.y) / 2;
+        const apart = Math.abs(fingerDistance() - pinch.startDist);
         if (!pinch.moving) {
-          if (Math.abs(fingerDistance() - pinch.startDist) < slop) return;
+          if (apart < slop && Math.hypot(midX - pinch.fromX, midY - pinch.fromY) < slop) return;
           pinch.moving = true;
-          pinch.startDist = Math.max(1, fingerDistance()); // zoom from here: no jump
+          // Move from here: no jump. The spot under the fingers is still the one they landed on.
+          pinch.fromX = midX;
+          pinch.fromY = midY;
         }
-        pinch.current = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.startZoom * (fingerDistance() / pinch.startDist)));
+        if (!pinch.zooming && apart >= Math.max(8, Math.min(slop, 16))) {
+          pinch.zooming = true;
+          pinch.startDist = Math.max(1, fingerDistance());
+        }
+        pinch.midX = midX;
+        pinch.midY = midY;
+        if (pinch.zooming) pinch.current = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.startZoom * (fingerDistance() / pinch.startDist)));
         // Both fingers report every frame: apply once per frame, not once per finger.
         if (pinchFrame == null) pinchFrame = requestAnimationFrame(showPinch);
       } else if (pan) {
@@ -876,6 +956,7 @@ export function NotebookEditor({
     return () => {
       stopInertia();
       if (pinchFrame != null) cancelAnimationFrame(pinchFrame);
+      setPinching(false);
       el.removeEventListener('pointerdown', onDown);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
@@ -1045,13 +1126,13 @@ export function NotebookEditor({
         <span className="muted page-count">{pageIds.length} page{pageIds.length === 1 ? '' : 's'}</span>
         <div className="spacer" />
         <div className="zoom-controls" role="group" aria-label="Zoom">
-          <button className="tool" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z / 1.25))}>
+          <button className="tool" aria-label="Zoom out" onClick={() => zoomTo(Math.max(MIN_ZOOM, zoomRef.current / 1.25))}>
             <Icon name="minus" size={18} />
           </button>
-          <button className="tool text" onClick={() => setZoom(1)} title="Reset zoom">
+          <button className="tool text" onClick={() => zoomTo(1)} title="Reset zoom">
             {Math.round(zoom * 100)}%
           </button>
-          <button className="tool" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z * 1.25))}>
+          <button className="tool" aria-label="Zoom in" onClick={() => zoomTo(Math.min(MAX_ZOOM, zoomRef.current * 1.25))}>
             <Icon name="plus" size={18} />
           </button>
         </div>
@@ -1159,6 +1240,14 @@ export function NotebookEditor({
                 checked={settings.systemScroll !== false}
                 onClick={() => update({ systemScroll: settings.systemScroll === false })}
               />
+              {fastInkSupported() && (
+                <MenuItem
+                  icon="pen"
+                  label="High refresh ink (experimental)"
+                  checked={!!settings.fastInk}
+                  onClick={() => update({ fastInk: !settings.fastInk })}
+                />
+              )}
               <MenuItem icon="pen" label="Hover palette" checked={settings.hoverPalette} onClick={() => update({ hoverPalette: !settings.hoverPalette })} />
               <MenuItem
                 icon="info"
@@ -1552,6 +1641,7 @@ function DiagnosticsOverlay() {
         `input        ${d.pointerType}   pressure ${d.pressure}`,
         `samples/s    ${d.samplesPerSecond}   (events/s ${d.eventsPerSecond})`,
         `coalesced    ${yes(d.coalescedSupported)}   predicted ${yes(d.predictedSupported)}`,
+        `redraws      ${d.drawsPerSecond}/s`,
         `draw frame   ${d.frameMs} ms   input→draw ${d.inputToDrawMs} ms`,
         `canvas       ${(d.canvasPixels / 1e6).toFixed(1)} MP   dpr ${d.devicePixelRatio}`,
         `cancelled    ${d.cancels}`,
