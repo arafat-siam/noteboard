@@ -20,7 +20,7 @@ import { SHAPE_TOOLS } from '../ink/shapeTool';
 import { TEXT_FONT_ORDER, TEXT_FONTS } from '../ink/text';
 import { ITEM_KINDS } from '../ink/selection';
 import type { PenStyle, Stroke } from '../model/types';
-import { DashSample, Icon, ShapeGlyph } from './Icon';
+import { DashSample, Icon, ShapeGlyph, type IconName } from './Icon';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import type { ToolPreset } from '../ink/presets';
 
@@ -117,6 +117,15 @@ const TOOLS: { tool: Exclude<ToolKind, 'pen' | 'highlighter'>; label: string }[]
   { tool: 'tape', label: 'Tape' },
   { tool: 'laser', label: 'Laser pointer' },
 ];
+
+export const TOOL_ICONS: Record<Exclude<ToolKind, 'pen' | 'highlighter'>, IconName> = {
+  eraser: 'eraser',
+  lasso: 'lasso',
+  text: 'text',
+  shape: 'shapes',
+  tape: 'tape',
+  laser: 'laser',
+};
 
 export const slotIcon = (slot: PenSlot): PenIconKind => (slot.kind === 'highlighter' ? 'highlighter' : slot.brush);
 
@@ -469,12 +478,15 @@ export function ToolPalette(props: Props) {
             else setMinimized(false);
           }}
         >
-          <span className="mini-pen">
-            <PenIcon
-              kind={penInHand && activeSlot ? slotIcon(activeSlot) : (settings.tool as PenIconKind)}
-              color={activeSlot?.color ?? '#000'}
-            />
-          </span>
+          {settings.tool !== 'pen' && settings.tool !== 'highlighter' ? (
+            <Icon name={TOOL_ICONS[settings.tool]} size={26} />
+          ) : (
+            activeSlot && (
+              <span className="mini-pen">
+                <PenIcon kind={slotIcon(activeSlot)} color={activeSlot.color} />
+              </span>
+            )
+          )}
         </button>
       </div>
     );
@@ -873,6 +885,12 @@ export function ToolPalette(props: Props) {
         <Toggle label="Hover pointer" hint="Shows where ink will land while the Pencil hovers" on={settings.hoverPreview !== false} onChange={(v) => update({ hoverPreview: v })} />
         <Toggle label="Hover palette" hint="Hold the Pencil still just above the page to open it" on={settings.hoverPalette} onChange={(v) => update({ hoverPalette: v })} />
         <Toggle label="Shape recognition" hint="Hold the Pencil still at the end of a stroke" on={settings.shapeSnap} onChange={(v) => update({ shapeSnap: v })} />
+        <Toggle
+          label="Scribble to erase"
+          hint="Zigzag over handwriting with a pen to erase it"
+          on={settings.scribbleErase !== false}
+          onChange={(v) => update({ scribbleErase: v })}
+        />
         <Toggle label="Draw with finger" hint="When off, fingers scroll and zoom" on={settings.fingerDraws} onChange={(v) => update({ fingerDraws: v })} />
       </div>
     );
@@ -881,11 +899,11 @@ export function ToolPalette(props: Props) {
   const toolButton = (tool: Exclude<ToolKind, 'pen' | 'highlighter'>, label: string) => {
     const active = settings.tool === tool;
     const color =
-      tool === 'text' ? settings.text.color : tool === 'shape' ? settings.shape.color : tool === 'tape' ? settings.tape.color : tool === 'laser' ? settings.pointer.laserColor : '#888';
+      tool === 'text' ? settings.text.color : tool === 'shape' ? settings.shape.color : tool === 'tape' ? settings.tape.color : tool === 'laser' ? settings.pointer.laserColor : null;
     return (
       <button
         key={tool}
-        className={`pen ${active ? 'active' : ''}`}
+        className={`tool-button${active ? ' on' : ''}`}
         aria-label={label}
         title={label}
         aria-pressed={active}
@@ -897,9 +915,8 @@ export function ToolPalette(props: Props) {
           }
         }}
       >
-        <span className="pen-art">
-          <PenIcon kind={tool} color={color} />
-        </span>
+        <Icon name={TOOL_ICONS[tool]} size={23} />
+        {color && <span className="tool-ink" style={{ background: color }} />}
       </button>
     );
   };

@@ -66,6 +66,7 @@ import {
   type Rect,
 } from "./geometry";
 import { eraseFromStroke } from "./erase";
+import { scribbledOver } from "./scribble";
 import type { BrushKind } from "./brushes";
 import {
   PEN_COLORS,
@@ -187,6 +188,8 @@ export interface ToolSettings {
   highlighterSize: number;
   eraserSize: number;
   shapeSnap: boolean;
+  /** A zigzag over handwriting erases it (on unless turned off; see scribble.ts). */
+  scribbleErase?: boolean;
   fingerDraws: boolean;
   /** Hold the hovering Pencil still to open the quick tool palette. */
   hoverPalette: boolean;
@@ -343,8 +346,10 @@ const HOVER_HOLD_MS = 900;
 const LASER_LIFE_MS = 900;
 /** Extra area rendered around the visible part, so small scrolls need no redraw. */
 const VIEW_MARGIN = 0.3;
-/** Of the 2 × VIEW_MARGIN screens of extra canvas, this much goes ahead of the scrolling. */
-const VIEW_MARGIN_AHEAD = 0.48;
+/** On the biggest screens the extra area shrinks, down to this, to keep the ink fully sharp. */
+const MIN_VIEW_MARGIN = 0.12;
+/** Of the extra canvas above and below together, this share goes ahead of the scrolling. */
+const VIEW_AHEAD = 0.8;
 /** Ink of pages within this many screens is prepared ahead of scrolling there (see warm.ts). */
 const WARM_SCREENS = 4;
 /** When zoomed in, the PDF is redrawn for the new place once scrolling has paused this long. */
@@ -769,26 +774,36 @@ export function InkPage({
       const visibleRight = Math.min(pr.right, sr.right);
       const visibleTop = Math.max(pr.top, sr.top);
       const visibleBottom = Math.min(pr.bottom, sr.bottom);
-      const mx = sr.width * VIEW_MARGIN;
+      // Zoomed in on a 13" iPad the usual margin makes the canvas too big; drawing it at a lower
+      // sharpness instead (as before) blurred the ink.
+      let margin = VIEW_MARGIN;
+      const pixels = (m: number) =>
+        Math.min(pageWidth * scale, sr.width * (1 + 2 * m)) *
+        Math.min(pageHeight * scale, sr.height * (1 + 2 * m)) *
+        dpr *
+        dpr;
+      while (margin > MIN_VIEW_MARGIN && pixels(margin) > MAX_CANVAS_PIXELS)
+        margin -= 0.01;
+      const mx = sr.width * margin;
       // Extra canvas ahead of where the page is scrolling, less behind (same total size).
       const scrollTop = scroller.scrollTop;
       const direction = Math.sign(scrollTop - lastScrollTop.current);
       if (direction) scrollDirection.current = direction;
       lastScrollTop.current = scrollTop;
-      const ahead = sr.height * VIEW_MARGIN_AHEAD;
-      const behind = sr.height * (VIEW_MARGIN * 2 - VIEW_MARGIN_AHEAD);
+      const ahead = sr.height * margin * 2 * VIEW_AHEAD;
+      const behind = sr.height * margin * 2 * (1 - VIEW_AHEAD);
       const above =
         scrollDirection.current < 0
           ? ahead
           : scrollDirection.current > 0
             ? behind
-            : sr.height * VIEW_MARGIN;
+            : sr.height * margin;
       const below =
         scrollDirection.current > 0
           ? ahead
           : scrollDirection.current < 0
             ? behind
-            : sr.height * VIEW_MARGIN;
+            : sr.height * margin;
       const left = Math.max(pr.left, sr.left - mx);
       const right = Math.min(pr.right, sr.right + mx);
       const top = Math.max(pr.top, sr.top - above);
@@ -839,11 +854,11 @@ export function InkPage({
       // changes size is never re-created, and what it already shows can be kept when it moves.
       const width = Math.min(
         pageWidth,
-        (sr.width * (1 + 2 * VIEW_MARGIN)) / scale,
+        (sr.width * (1 + 2 * margin)) / scale,
       );
       const height = Math.min(
         pageHeight,
-        (sr.height * (1 + 2 * VIEW_MARGIN)) / scale,
+        (sr.height * (1 + 2 * margin)) / scale,
       );
       const k = Math.min(
         scale * dpr,
@@ -1940,11 +1955,8 @@ export function InkPage({
             : tool === "tape"
               ? settings.tape.width * scale
               : tool === "shape"
-                ? 18
-                : Math.max(
-                    settings.pointer?.cursor === "dot" ? 0.01 : 0.05,
-                    settings.penSize * scale,
-                  );
+                ? 11
+                : settings.penSize * scale;
     if (tool === "eraser" || settings.hoverPreview !== false) {
       showHoverCursor(e.nativeEvent, {
         tool,
@@ -2495,6 +2507,22 @@ export function InkPage({
               ) > 0.05
             )
               g.points.push(...g.tip);
+          }
+          if (
+            settings.tool === "pen" &&
+            settings.scribbleErase !== false &&
+            !cancelled &&
+            !g.snapped &&
+            !g.guideEdge
+          ) {
+            const gone = scribbledOver(g.points, page.strokes, scale);
+            if (gone) {
+              for (const id of gone) hiddenRef.current.add(id);
+              paintInk(true);
+              pencilHaptic("pathCompleted", e.clientX, e.clientY);
+              onChange(page.id, [], gone);
+              break;
+            }
           }
           if (g.points.length === 3)
             g.points.push(g.points[0]! + 0.1, g.points[1]! + 0.1, g.points[2]!); // a dot

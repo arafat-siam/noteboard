@@ -24,7 +24,7 @@ import { PageSlot } from './PageSlot';
 import { TEMPLATE_LABELS } from '../ink/templates';
 import { PAGE_WIDTH, newId, type Page, type PaperTemplate, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
-import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, shouldRestoreView, touchOwner } from '../ink/penState';
+import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
 import { Modal, PromptDialog } from './Dialogs';
@@ -587,7 +587,9 @@ export function NotebookEditor({
     const fingers = new Map<number, { x: number; y: number }>();
     /** A gesture only starts once the touch has moved `slop` px, so a resting hand moves nothing. */
     let slop = 0;
-    let pan: { moving: boolean; x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[] } | null = null;
+    /** One of the touches landed beside fresh ink. */
+    let nearInk = false;
+    let pan: { gate: SwipeGate; moving: boolean; x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[] } | null = null;
     let pinch: {
       moving: boolean;
       /** The fingers also moved apart or together (until then the page only follows them). */
@@ -647,16 +649,18 @@ export function NotebookEditor({
       if (panTimer != null) clearTimeout(panTimer);
       panTimer = null;
       const on = settingsRef.current.systemScroll !== false && !settingsRef.current.fingerDraws;
-      const penNear = penActiveWithin(PALM_GUARD_MS) || hoveredWithin(400);
+      // Touches beside fresh ink are kept from the iPad one by one (touchOwner), so it can take
+      // over again as soon as the Pencil is gone.
+      const penNear = penActiveWithin(250) || hoveredWithin(250);
       const want = on && !penNear ? 'system' : 'app';
       if (el.dataset.pan !== want) el.dataset.pan = want;
-      if (on && penNear) panTimer = window.setTimeout(() => updatePan.current(), 300);
+      if (on && penNear) panTimer = window.setTimeout(() => updatePan.current(), 100);
     };
     updatePan.current();
     /** The Pencil is here: from now on no touch may start the iPad's scrolling. */
     const penNear = () => {
       if (el.dataset.pan !== 'app') el.dataset.pan = 'app';
-      if (panTimer == null) panTimer = window.setTimeout(() => updatePan.current(), 300);
+      if (panTimer == null) panTimer = window.setTimeout(() => updatePan.current(), 100);
     };
     const onSelection = (e: PointerEvent) => {
       if ((e.target as Element | null)?.closest?.('[data-handle]')) return true;
@@ -676,7 +680,7 @@ export function NotebookEditor({
     const startPan = () => {
       const first = [...fingers.values()][0];
       const now = performance.now();
-      pan = first ? { moving: false, x: first.x, y: first.y, t: now, vx: 0, vy: 0, samples: [{ x: first.x, y: first.y, t: now }] } : null;
+      pan = first ? { gate: new SwipeGate(first.x, first.y, now, slop, nearInk), moving: false, x: first.x, y: first.y, t: now, vx: 0, vy: 0, samples: [{ x: first.x, y: first.y, t: now }] } : null;
     };
     const startPinch = () => {
       glideRef.current?.cancel();
@@ -756,11 +760,12 @@ export function NotebookEditor({
         before = null;
         return;
       }
-      // While writing (and for a moment after), touches are the palm: ignore them.
+      // While writing, touches are the palm: ignore them. Beside fresh ink they may be: those
+      // have to make a clear swipe or pinch (SwipeGate).
       if (e.pointerType !== 'touch') return;
       const owner = touchOwner({
         systemScroll: el.dataset.pan === 'system',
-        palm: penActiveWithin(PALM_GUARD_MS) || isPalmSized(e),
+        palm: penActiveWithin(0) || isPalmSized(e),
         suspect: likelyPalm(e, CAREFUL_SCROLL_MS),
         onSelection: !settingsRef.current.fingerDraws && onSelection(e),
         others: Math.max(fingers.size, onGlass),
@@ -771,9 +776,12 @@ export function NotebookEditor({
       if (owner === 'ignore' || blocked || adopted) return;
       stopInertia();
       slop = fingers.size === 0 ? moveSlop(e) : Math.max(slop, moveSlop(e));
+      nearInk = likelyPalm(e) || (fingers.size > 0 && nearInk);
       if (fingers.size === 0) before = { zoom: zoomRef.current, left: el.scrollLeft, top: el.scrollTop, at: performance.now() };
       fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       tap = tap ? { ...tap, fingers: Math.max(tap.fingers, fingers.size) } : { fingers: 1, start: performance.now(), travel: 0 };
+      // The hand settling after a line must not undo it (two or three touches at once).
+      if (penActiveWithin(PALM_GUARD_MS)) tap = null;
       if (fingers.size === 1) {
         if (owner === 'app') startPan();
       } else if (fingers.size === 2) startPinch();
@@ -801,13 +809,13 @@ export function NotebookEditor({
         const midY = (a.y + b.y) / 2;
         const apart = Math.abs(fingerDistance() - pinch.startDist);
         if (!pinch.moving) {
-          if (apart < slop && Math.hypot(midX - pinch.fromX, midY - pinch.fromY) < slop) return;
+          if (apart < pinchSlop(nearInk) && Math.hypot(midX - pinch.fromX, midY - pinch.fromY) < slop) return;
           pinch.moving = true;
           // Move from here: no jump. The spot under the fingers is still the one they landed on.
           pinch.fromX = midX;
           pinch.fromY = midY;
         }
-        if (!pinch.zooming && apart >= Math.max(8, Math.min(slop, 16))) {
+        if (!pinch.zooming && apart >= pinchSlop(nearInk)) {
           pinch.zooming = true;
           pinch.startDist = Math.max(1, fingerDistance());
         }
@@ -819,8 +827,8 @@ export function NotebookEditor({
       } else if (pan) {
         const now = performance.now();
         if (!pan.moving) {
-          if (isPalmSized(e) || Math.hypot(p.x - pan.x, p.y - pan.y) < slop) return;
-          pan = { moving: true, x: p.x, y: p.y, t: now, vx: 0, vy: 0, samples: [{ x: p.x, y: p.y, t: now }] };
+          if (isPalmSized(e) || !pan.gate.opens(p.x, p.y, now)) return;
+          pan = { gate: pan.gate, moving: true, x: p.x, y: p.y, t: now, vx: 0, vy: 0, samples: [{ x: p.x, y: p.y, t: now }] };
           return;
         }
         const dx = p.x - pan.x;
@@ -919,12 +927,13 @@ export function NotebookEditor({
      * pinch is followed through touch events instead.
      */
     const adoptPinch = (touches: Touch[]) => {
-      if (touches.length !== 2 || !systemPanning || adopted || blocked || penActiveWithin(PALM_GUARD_MS)) return;
+      if (touches.length !== 2 || !systemPanning || adopted || blocked || penActiveWithin(0)) return;
       fingers.clear();
       for (const t of touches) fingers.set(t.identifier, { x: t.clientX, y: t.clientY });
       adopted = claimed = true;
       pan = tap = null;
       slop = 8;
+      nearInk = false;
       startPinch();
     };
     const onTouchMove = (e: TouchEvent) => {

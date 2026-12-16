@@ -219,6 +219,15 @@
   display: block;
   filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.28));
 }
+/* Dark nibs stay visible on the dark toolbar. */
+:root[data-theme='dark'] :is(.pen-art, .qp-pen, .mini-pen, .chip-pen) svg {
+  filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.75));
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) :is(.pen-art, .qp-pen, .mini-pen, .chip-pen) svg {
+    filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.75));
+  }
+}
 .tool-palette .pen.active .pen-art {
   transform: translateY(6px);
 }
@@ -321,6 +330,53 @@
 }
 .tool-palette.docked.side-right .pen.active .pen-art {
   transform: translateX(0) rotate(-90deg) scale(0.72);
+}
+/* Tools other than pens: line icons, with a small bar in the tool's colour. */
+.tool-button {
+  position: relative;
+  flex-shrink: 0;
+  align-self: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: none;
+  border: none;
+  border-radius: 11px;
+  color: var(--text);
+}
+.tool-button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.tool-button:not(.on):active {
+  background: var(--accent-soft);
+}
+.tool-ink {
+  position: absolute;
+  bottom: 3px;
+  width: 12px;
+  height: 2.5px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 0.5px rgba(128, 128, 128, 0.5);
+}
+.qp-glyph {
+  flex-shrink: 0;
+  align-self: center;
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: none;
+  border-radius: 10px;
+  color: var(--text);
+}
+.qp-glyph.active {
+  background: var(--accent);
+  color: var(--on-accent);
 }
 .tray-divider {
   width: 1px;
@@ -1344,8 +1400,7 @@
 
 /* ---- Hover pointer variants ---- */
 .hover-cursor.pen.ring {
-  border: 2px solid currentColor;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+  border: 1px solid currentColor;
 }
 .hover-cursor.crosshair {
   border-radius: 0;
@@ -1356,7 +1411,6 @@
   content: '';
   position: absolute;
   background: currentColor;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
 }
 .hover-cursor.crosshair::before {
   left: 50%;
@@ -1374,9 +1428,6 @@
 }
 .hover-cursor.tape {
   border-radius: 3px;
-}
-.hover-cursor.laser {
-  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 30%, transparent);
 }
 
 /* The selection menu is placed by JS (InkPage placeMenu); narrow screens wrap it onto 2 rows. */

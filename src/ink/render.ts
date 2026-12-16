@@ -1,5 +1,5 @@
-import { getStroke } from 'perfect-freehand';
 import type { Stroke } from '../model/types';
+import { lineOutline } from './outline';
 import { smoothInput } from './smoothing';
 import { resolveBrush, type BrushStyle } from './brushes';
 import { drawImageStroke } from './images';
@@ -67,10 +67,9 @@ export function strokeOutline(
   const input = smoothInput(stroke.points);
   const taper = brush?.taper ?? 0;
   const stabilize = brush?.stabilize ?? 0;
-  return getStroke(input, {
+  return lineOutline(input, {
     size: stroke.size,
     thinning: brush ? brush.thinning : 0,
-    smoothing: Math.min(0.95, 0.62 + stabilize * 0.3),
     streamline: Math.min(0.85, 0.18 + stabilize * 0.55),
     simulatePressure: !stroke.hasPressure && !!brush,
     last: complete,

@@ -4,7 +4,7 @@ import { BRUSHES } from '../ink/brushes';
 import { HIGHLIGHTER_COLORS, PEN_COLORS, type PenSlot } from '../ink/palette';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import { slotIcon } from './ToolPalette';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 
 interface Props {
   x: number;
@@ -25,7 +25,7 @@ const PEN_SIZES = [1.2, 2.5, 4.5];
 const HIGHLIGHTER_SIZES = [12, 20, 32];
 const mm = (units: number) => `${((units * 25.4) / 96).toFixed(1)} mm`;
 
-type Entry = { key: string; label: string; icon: { kind: PenIconKind; color: string }; active: boolean; choose: () => void };
+type Entry = { key: string; label: string; icon: { kind: PenIconKind; color: string } | IconName; active: boolean; choose: () => void };
 
 /**
  * Compact palette just above the Pencil tip (hover-hold, or squeeze in the shell app), in the
@@ -94,8 +94,8 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
   }));
   // Always visible, outside the scrolling pen row.
   const fixed: Entry[] = [
-    { key: 'eraser', label: 'Eraser', icon: { kind: 'eraser', color: '#888' }, active: settings.tool === 'eraser', choose: () => selectTool('eraser') },
-    { key: 'lasso', label: 'Lasso', icon: { kind: 'lasso', color: '#888' }, active: settings.tool === 'lasso', choose: () => selectTool('lasso') },
+    { key: 'eraser', label: 'Eraser', icon: 'eraser', active: settings.tool === 'eraser', choose: () => selectTool('eraser') },
+    { key: 'lasso', label: 'Lasso', icon: 'lasso', active: settings.tool === 'lasso', choose: () => selectTool('lasso') },
   ];
 
   const pick = (choose: () => void, close = true) => {
@@ -116,10 +116,14 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
   const nearestSize = sizes.reduce((best, s) => (Math.abs(s - (activeSlot?.size ?? 0)) < Math.abs(best - (activeSlot?.size ?? 0)) ? s : best), sizes[0]!);
 
   const toolButton = (t: Entry) => (
-    <button key={t.key} role="menuitem" aria-label={t.label} aria-pressed={t.active} className={`qp-tool${t.active ? ' active' : ''}`} {...hoverPick(t.choose)}>
-      <span className="qp-pen">
-        <PenIcon {...t.icon} />
-      </span>
+    <button key={t.key} role="menuitem" aria-label={t.label} aria-pressed={t.active} className={`${typeof t.icon === 'string' ? 'qp-glyph' : 'qp-tool'}${t.active ? ' active' : ''}`} {...hoverPick(t.choose)}>
+      {typeof t.icon === 'string' ? (
+        <Icon name={t.icon} size={21} />
+      ) : (
+        <span className="qp-pen">
+          <PenIcon {...t.icon} />
+        </span>
+      )}
     </button>
   );
 

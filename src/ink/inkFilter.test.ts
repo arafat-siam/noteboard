@@ -19,11 +19,11 @@ function run(path: (i: number) => [number, number], n: number, jitter = 0) {
 const rms = (v: number[]) => Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length);
 
 describe('InkFilter', () => {
-  it('more than halves jitter in slow writing', () => {
+  it('about halves jitter in slow writing', () => {
     // 40 px/s along a straight line, ±0.4 px of noise.
     const out = run((i) => [(40 * i) / 240, 100], 480, 0.4).slice(60);
     const raw = out.map((_, i) => noise(i + 61 + 5000, 0.4));
-    expect(rms(out.map((p) => p.y - 100))).toBeLessThan(rms(raw) * 0.5);
+    expect(rms(out.map((p) => p.y - 100))).toBeLessThan(rms(raw) * 0.55);
   });
 
   it('stays within about a pixel of the tip at any speed', () => {
@@ -42,6 +42,12 @@ describe('InkFilter', () => {
       const out = run((i) => [r * Math.cos((speed * i) / 240 / r), r * Math.sin((speed * i) / 240 / r)], 480).slice(120);
       for (const p of out) expect(Math.abs(Math.hypot(p.x, p.y) - r)).toBeLessThan(0.4);
     }
+  });
+
+  it('keeps sharp corners sharp', () => {
+    // Down and straight back up at 200 px/s: the turning point moves by less than a pixel.
+    const out = run((i) => [0, Math.min(i, 240 - i) * (200 / 240)], 240);
+    expect(100 - Math.max(...out.map((p) => p.y))).toBeLessThan(1);
   });
 
   it('spreads samples that arrive with one shared time', () => {

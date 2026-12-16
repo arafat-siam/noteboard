@@ -12,8 +12,25 @@
 
 export type InputPoint = [x: number, y: number, pressure: number];
 
-/** Samples closer than this (page units ≈ CSS px at 100%) to the previous one are merged. */
-const MIN_DISTANCE = 0.45;
+/**
+ * Samples much closer to the previous one than is usual in this line are merged. Measured by the
+ * line itself, because a letter written zoomed in is small on the page: a fixed page distance
+ * threw away two thirds of its samples and rounded off its corners.
+ */
+const MERGE_BELOW = 0.5;
+/** Never merge samples further apart than this (page units ≈ CSS px at 100%). */
+const MAX_MERGE = 0.45;
+
+function mergeDistance(flat: number[]): number {
+  const steps: number[] = [];
+  for (let i = 3; i + 1 < flat.length; i += 3) {
+    const d = Math.hypot(flat[i]! - flat[i - 3]!, flat[i + 1]! - flat[i - 2]!);
+    if (d > 0) steps.push(d);
+  }
+  if (!steps.length) return MAX_MERGE;
+  steps.sort((a, b) => a - b);
+  return Math.min(MAX_MERGE, steps[steps.length >> 1]! * MERGE_BELOW);
+}
 const POSITION_KERNEL = [1, 4, 6, 4, 1];
 const PRESSURE_KERNEL = [1, 2, 3, 4, 5, 4, 3, 2, 1];
 
@@ -40,6 +57,7 @@ function convolve(values: number[], kernel: number[], keepEnds: boolean): number
 }
 
 export function smoothInput(flat: number[]): InputPoint[] {
+  const minDistance = mergeDistance(flat);
   const xs: number[] = [];
   const ys: number[] = [];
   const ps: number[] = [];
@@ -48,7 +66,7 @@ export function smoothInput(flat: number[]): InputPoint[] {
     const y = flat[i + 1]!;
     const p = flat[i + 2] ?? 0.5;
     const last = xs.length - 1;
-    if (last >= 0 && Math.hypot(x - xs[last]!, y - ys[last]!) < MIN_DISTANCE) {
+    if (last >= 0 && Math.hypot(x - xs[last]!, y - ys[last]!) < minDistance) {
       // Merge into the previous sample: keep the newest pressure reading.
       ps[last] = p;
       continue;

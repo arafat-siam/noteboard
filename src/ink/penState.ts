@@ -17,15 +17,23 @@ export function penActiveWithin(ms: number): boolean {
   return penDown || performance.now() - lastPenActivity < ms;
 }
 
-/** After the Pencil lifts, new touches are ignored as the palm for this long. */
+/**
+ * After the Pencil lifts, taps and long presses are ignored for this long (the hand settling).
+ * Scrolling and zooming are not: see `SwipeGate`.
+ */
 export const PALM_GUARD_MS = 1500;
 
 /** For this long after writing, a touch next to the last ink may still be the writing hand. */
 const WRITING_HAND_MS = 8000;
 /** A shorter time for choosing our own careful scrolling over the iPad's smoother one. */
 export const CAREFUL_SCROLL_MS = 4000;
-/** Touches wider than this (CSS px) are a palm or the side of the hand, never a fingertip. */
-const PALM_WIDTH = 80;
+/**
+ * Touches wider than this (CSS px) are a palm or the side of the hand. Measured on iPads:
+ * fingertip about 25-60, flat finger or thumb 100-130, palm 230 and more.
+ */
+const PALM_WIDTH = 170;
+/** A touch beside fresh ink has to travel its distance within this time to count as a swipe. */
+const SWIPE_MS = 300;
 
 type Contact = Pick<PointerEvent, 'clientX' | 'clientY' | 'width' | 'height'>;
 
@@ -47,7 +55,41 @@ export function likelyPalm(e: Contact, within = WRITING_HAND_MS): boolean {
   return dx < 350 && dy > -60 && dy < 400;
 }
 
-/** How far (CSS px) a touch must move before it scrolls or zooms the page. */
+/** How far apart or together two fingers must move before they zoom (they rarely do by accident). */
+export function pinchSlop(suspect: boolean): number {
+  return suspect ? 16 : 8;
+}
+
+/**
+ * Decides when a finger starts scrolling. Away from fresh ink: as soon as it moves. Beside it the
+ * touch may be the writing hand, so it must be a clear swipe: `slop` px within SWIPE_MS, and just
+ * after writing mostly up or down (the hand moves along the line). A hand that rests or drifts
+ * slowly never scrolls, while a finger that rested first can still swipe in the same touch.
+ */
+export class SwipeGate {
+  private marks: { x: number; y: number; t: number }[];
+  constructor(
+    x: number,
+    y: number,
+    t: number,
+    private slop: number,
+    private suspect: boolean,
+  ) {
+    this.marks = [{ x, y, t }];
+  }
+  opens(x: number, y: number, t: number): boolean {
+    this.marks.push({ x, y, t });
+    if (this.suspect) while (this.marks.length > 2 && t - this.marks[0]!.t > SWIPE_MS) this.marks.shift();
+    const from = this.marks[0]!;
+    const dx = Math.abs(x - from.x);
+    const dy = Math.abs(y - from.y);
+    if (Math.hypot(dx, dy) < this.slop) return false;
+    if (!this.suspect) return true;
+    return t - from.t <= SWIPE_MS + 50 && (dy > dx || !penActiveWithin(PALM_GUARD_MS));
+  }
+}
+
+/** How far (CSS px) a touch must move before it scrolls the page. */
 export function moveSlop(e: Contact): number {
   return likelyPalm(e) ? 36 : 8;
 }

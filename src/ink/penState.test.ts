@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isPalmSized, likelyPalm, moveSlop, notePen, penActiveWithin, shouldRestoreView, touchOwner } from './penState';
+import { isPalmSized, likelyPalm, moveSlop, notePen, penActiveWithin, shouldRestoreView, SwipeGate, touchOwner } from './penState';
 
 const touch = (clientX: number, clientY: number, width = 1) => ({ clientX, clientY, width, height: width });
 
@@ -12,7 +12,8 @@ describe('palm detection', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('treats a very wide contact as a palm, and an unmeasured or fingertip one not', () => {
-    expect(isPalmSized(touch(0, 0, 110))).toBe(true);
+    expect(isPalmSized(touch(0, 0, 230))).toBe(true);
+    expect(isPalmSized(touch(0, 0, 129))).toBe(false); // a thumb lying flat
     expect(isPalmSized(touch(0, 0, 45))).toBe(false);
     expect(isPalmSized(touch(0, 0))).toBe(false);
   });
@@ -28,6 +29,41 @@ describe('palm detection', () => {
     expect(moveSlop(touch(650, 520))).toBeGreaterThan(moveSlop(touch(500, 150)));
     now += 10_000;
     expect(likelyPalm(touch(650, 520))).toBe(false);
+  });
+});
+
+describe('starting to scroll', () => {
+  let now = 10_000_000;
+  beforeEach(() => {
+    now += 100_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    notePen(false, { clientX: 500, clientY: 400 });
+  });
+  afterEach(() => vi.restoreAllMocks());
+  /** Moves by (dx, dy) over ms; true if the page started to scroll. */
+  const swipe = (gate: SwipeGate, dx: number, dy: number, ms: number, t0 = 0) => {
+    let open = false;
+    for (let i = 1; i <= 40; i++) open ||= gate.opens((dx * i) / 40, (dy * i) / 40, t0 + (ms * i) / 40);
+    return open;
+  };
+
+  it('scrolls at once away from the ink', () => {
+    expect(swipe(new SwipeGate(0, 0, 0, 8, false), 0, 12, 400)).toBe(true);
+  });
+  it('beside fresh ink takes a clear swipe, not a resting or drifting hand', () => {
+    expect(swipe(new SwipeGate(0, 0, 0, 36, true), 0, 90, 200)).toBe(true);
+    expect(swipe(new SwipeGate(0, 0, 0, 36, true), 3, 25, 300)).toBe(false);
+    expect(swipe(new SwipeGate(0, 0, 0, 36, true), 0, 120, 3000)).toBe(false);
+  });
+  it('ignores the hand moving along the line just after writing, but not later', () => {
+    expect(swipe(new SwipeGate(0, 0, 0, 36, true), 90, 10, 200)).toBe(false);
+    now += 2000;
+    expect(swipe(new SwipeGate(0, 0, 0, 36, true), 90, 10, 200)).toBe(true);
+  });
+  it('lets a finger that rested first still swipe', () => {
+    const gate = new SwipeGate(0, 0, 0, 36, true);
+    for (let t = 0; t < 1000; t += 16) expect(gate.opens(0, 0, t)).toBe(false);
+    expect(swipe(gate, 0, 90, 200, 1000)).toBe(true);
   });
 });
 

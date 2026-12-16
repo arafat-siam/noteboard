@@ -770,7 +770,6 @@ button.link.muted {
   top: 0;
   pointer-events: none;
 }
-/* Let iPadOS draw its own Pencil hover pointer (it sits exactly under the tip). */
 .ink-page {
   cursor: default;
   touch-action: none;
@@ -779,6 +778,10 @@ button.link.muted {
   .ink-page {
     cursor: crosshair;
   }
+}
+/* Only our own hover pointer, never the system's as a second one. */
+.pencil-hover .ink-page {
+  cursor: none;
 }
 .page-footer {
   display: flex;
@@ -940,17 +943,11 @@ button.link.muted {
   z-index: 30;
   will-change: transform;
 }
-.hover-cursor.pen {
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.9),
-    0 0 0 2px rgba(0, 0, 0, 0.25);
-}
 .hover-cursor.highlighter {
   border-radius: 3px;
 }
 .hover-cursor.eraser {
-  border: 1.5px solid rgba(0, 0, 0, 0.5);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8);
+  border: 1px solid rgba(128, 128, 128, 0.9);
 }
 /* ---- Selection: resize handles and colours ---- */
 .selection-handle {

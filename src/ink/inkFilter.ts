@@ -7,13 +7,18 @@
  */
 
 /** Smoothing when almost still (Hz): lower is steadier, but follows tiny moves later. */
-const MIN_CUTOFF = 5;
+const MIN_CUTOFF = 6;
 /** How quickly it lets go with speed (Hz per px/s). */
-const BETA = 0.3;
+const BETA = 0.5;
 /** Apparent speed that is only noise (px/s). */
 const NOISE_SPEED = 25;
 /** Smoothing of the speed estimate (Hz). */
 const SPEED_CUTOFF = 30;
+/**
+ * The speed counts for this long after it drops (s). At a sharp corner the movement stops for an
+ * instant; smoothing harder right there would round the corner off.
+ */
+const SPEED_HOLD = 0.05;
 /** The Pencil's sample spacing: the least time assumed between samples (ms). */
 const TICK_MS = 1000 / 240;
 
@@ -26,6 +31,7 @@ export class InkFilter {
   private y: number;
   private dx = 0;
   private dy = 0;
+  private speed = 0;
   private t: number;
 
   constructor(x: number, y: number, time: number) {
@@ -52,7 +58,8 @@ export class InkFilter {
     this.rawX = x;
     this.rawY = y;
     const speed = Math.max(0, Math.hypot(this.dx, this.dy) - NOISE_SPEED);
-    const a = alpha(dt, MIN_CUTOFF + BETA * speed);
+    this.speed = Math.max(speed, this.speed * Math.exp(-dt / SPEED_HOLD));
+    const a = alpha(dt, MIN_CUTOFF + BETA * this.speed);
     this.x += (x - this.x) * a;
     this.y += (y - this.y) * a;
     return { x: this.x, y: this.y };

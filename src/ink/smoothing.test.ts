@@ -43,8 +43,21 @@ describe('smoothInput', () => {
   });
 
   it('merges samples that barely moved', () => {
-    const raw = [0, 0, 0.5, 0.1, 0, 0.5, 0.2, 0.1, 0.5, 10, 10, 0.5];
-    expect(smoothInput(raw)).toHaveLength(2);
+    const raw = [0, 0, 0.5, 0.01, 0, 0.5, 0.02, 0.01, 0.5, 3, 3, 0.5, 6, 6, 0.5, 8, 8, 0.5, 10, 10, 0.5];
+    expect(smoothInput(raw)).toHaveLength(5);
+  });
+
+  it('keeps as much of a letter written zoomed in as of one written at 100%', () => {
+    // The same movement of the hand is 4 times smaller on the page at 400%.
+    const at = (zoom: number) => {
+      const flat: number[] = [];
+      for (let i = 0; i < 120; i++) flat.push((6 * Math.sin(i / 9)) / zoom, (i * 0.3) / zoom, 0.5);
+      return smoothInput(flat).map(([x, y]) => [x * zoom, y * zoom]);
+    };
+    const big = at(4);
+    const normal = at(1);
+    expect(big).toHaveLength(normal.length);
+    big.forEach((p, i) => expect(Math.hypot(p[0]! - normal[i]![0]!, p[1]! - normal[i]![1]!)).toBeLessThan(0.01));
   });
 
   it('preserves the shape of real handwriting curves', () => {

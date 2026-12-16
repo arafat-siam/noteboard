@@ -2,7 +2,7 @@
  * The Pencil hover cursor. There is exactly ONE for the whole app (one element on top of the
  * page), so it can never double up between pages or flicker as pages re-render.
  *
- * - pens: a dot the size and colour of the ink
+ * - pens: one tiny dot in the ink's colour (never bigger than PEN_DOT), with nothing around it
  * - highlighter: a soft square the size and colour of the highlighter
  * - eraser: a ring showing what it will erase
  *
@@ -33,6 +33,10 @@ export interface HoverCursorStyle {
 
 /** Set to false to turn off the 120 Hz glide (point 3 above) if it ever misbehaves. */
 const GLIDE = true;
+
+/** Diameter of the pen pointer (CSS px): a small point, as in Drawboard, whatever the pen size. */
+const PEN_DOT = 3;
+const PEN_RING = 7;
 
 let el: HTMLDivElement | null = null;
 let hideTimer: number | null = null;
@@ -104,10 +108,12 @@ export function showHoverCursor(event: PointerEvent, style: HoverCursorStyle): v
         : style.tool === 'highlighter' || style.tool === 'tape'
           ? `${style.color}80`
           : 'transparent';
-  const look = `${style.tool}|${variant}|${style.size}|${background}|${style.color}`;
+  const diameter =
+    style.tool !== 'pen' ? style.size : variant === 'ring' ? PEN_RING : variant === 'crosshair' ? 11 : Math.min(PEN_DOT, Math.max(1.5, style.size));
+  const look = `${style.tool}|${variant}|${diameter}|${background}|${style.color}`;
   if (look !== appliedLook) {
     appliedLook = look;
-    size = style.size;
+    size = diameter;
     cursor.className = `hover-cursor ${style.tool}${variant ? ` ${variant}` : ''}`;
     cursor.style.width = `${size}px`;
     cursor.style.height = `${size}px`;
@@ -124,6 +130,7 @@ export function showHoverCursor(event: PointerEvent, style: HoverCursorStyle): v
     visible = true;
     appliedX = NaN;
     cursor.style.display = 'block';
+    document.documentElement.classList.add('pencil-hover');
   }
   if (raf == null) raf = requestAnimationFrame(frame);
 
@@ -140,6 +147,9 @@ export function hideHoverCursor(): void {
   raf = null;
   lastFrame = 0;
   tracker.reset();
-  if (visible && el) el.style.display = 'none';
+  if (visible && el) {
+    el.style.display = 'none';
+    document.documentElement.classList.remove('pencil-hover');
+  }
   visible = false;
 }
