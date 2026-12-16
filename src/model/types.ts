@@ -90,6 +90,11 @@ export interface Stroke {
   arrowEnd?: boolean;
   /** Locked (Drawboard-style): not selectable, movable or erasable until unlocked. */
   locked?: boolean;
+  /**
+   * Flattened: part of the page for good. Cannot be selected, erased, unlocked or undone. Always set together with `locked`, so versions of the
+   * app that do not know it leave the item alone as well.
+   */
+  flat?: boolean;
   /** Items with the same group id select, move and resize together. */
   group?: string;
   /** Tapping the item's link badge opens this. */

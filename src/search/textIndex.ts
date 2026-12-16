@@ -12,9 +12,9 @@ import { loadPage } from '../db/pages';
 import type { ID, LibraryItem, Notebook, Page, Stroke } from '../model/types';
 import { strokeBounds } from '../ink/geometry';
 
-/** Strokes that count as handwriting (not pictures, text boxes, tape or highlighter). */
+/** Strokes that count as handwriting (not pictures, text boxes, tape, highlighter or planner lines). */
 export function handwriting(strokes: Stroke[]): Stroke[] {
-  return strokes.filter((s) => s.tool === 'pen' && !s.locked);
+  return strokes.filter((s) => s.tool === 'pen' && (!s.locked || s.flat));
 }
 
 /** Fingerprint of a page's handwriting: changes whenever a stroke is added or erased. */

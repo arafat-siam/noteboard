@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Stroke } from '../model/types';
 import { strokeBounds } from './geometry';
-import { alignStrokes, distributeStrokes, expandGroups, flipStrokes, regroup, setLocked, snapMove } from './selection';
+import { alignStrokes, distributeStrokes, expandGroups, flatten, flipStrokes, isSelectable, isUnlockable, regroup, setLocked, snapMove } from './selection';
 
 const line = (id: string, x: number, y: number, w = 20, extra: Partial<Stroke> = {}): Stroke => ({
   id, tool: 'pen', color: '#000', size: 2, hasPressure: true, createdAt: 1, points: [x, y, 0.5, x + w, y, 0.5], ...extra,
@@ -50,5 +50,21 @@ describe('selection helpers', () => {
     // The centre (at 52) is closer to 50 than the left edge (at 47): the centre snaps.
     expect(r.offset).toEqual({ x: 45, y: 3 });
     expect(r.guides).toEqual([{ axis: 'x', at: 50 }]);
+  });
+});
+
+describe('flattened and unlockable items', () => {
+  it('a flattened item is a new, locked item outside any group that cannot be picked again', () => {
+    const [f] = flatten([line('a', 0, 0, 20, { group: 'g', createdAt: 2e12 })]);
+    expect(f!.id).not.toBe('a');
+    expect(f).toMatchObject({ flat: true, locked: true, createdAt: 2e12 });
+    expect('group' in f!).toBe(false);
+    expect(isSelectable(f!)).toBe(false);
+    expect(isUnlockable(f!)).toBe(false);
+  });
+  it('a tap picks locked items, but not the printed planner layout', () => {
+    expect(isUnlockable(line('a', 0, 0, 20, { locked: true, createdAt: 2e12 }))).toBe(true);
+    expect(isUnlockable(line('a', 0, 0, 20, { createdAt: 2e12 }))).toBe(false);
+    expect(isUnlockable(line('a', 0, 0, 20, { locked: true, createdAt: 12 }))).toBe(false);
   });
 });

@@ -209,3 +209,15 @@ describe('mergePresets', () => {
     expect(mergePresets(merged, merged).localChanged).toBe(false);
   });
 });
+
+describe('flattened items sync', () => {
+  it('stays flattened when the other device still has the old item and wrote more', () => {
+    const flat: Stroke = { ...stroke('a2'), locked: true, flat: true };
+    const here = page({ strokes: [flat], deletedStrokeIds: ['a'], updatedAt: 5 });
+    const there = page({ strokes: [stroke('a'), stroke('b', 2)], updatedAt: 9 });
+    for (const merged of [mergePage(here, there), mergePage(there, here)]) {
+      expect(merged.strokes.map((s) => s.id)).toEqual(['a2', 'b']);
+      expect(merged.strokes[0]).toMatchObject({ flat: true, locked: true });
+    }
+  });
+});

@@ -97,6 +97,13 @@ export async function removePages(db: NoteboardDB, pageIds: ID[]): Promise<void>
   });
 }
 
+/** The strokes with these ids that are on the page now. */
+export async function existingStrokes(db: NoteboardDB, pageId: ID, ids: ID[]): Promise<Stroke[]> {
+  if (!ids.length) return [];
+  const rows = await db.strokes.bulkGet(ids);
+  return rows.filter((r): r is StoredStroke => r?.pageId === pageId).map(toStroke);
+}
+
 /** An edit made on this device, announced before it is saved (see `onLocalEdit`). */
 export interface LocalEdit {
   db: NoteboardDB;

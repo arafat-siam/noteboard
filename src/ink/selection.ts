@@ -9,6 +9,12 @@ import { strokeBounds, translateStroke, unionRects, type Point, type Rect } from
 /** Locked items (Drawboard-style) can't be selected, moved or erased until unlocked. */
 export const isSelectable = (s: Stroke) => !s.locked;
 
+/** The printed lines and labels of planner pages: locked, and made with tiny createdAt numbers. */
+const isPlannerLayout = (s: Stroke) => s.createdAt < 1e6;
+
+/** Locked items that a tap or the lasso can pick, to unlock them (long-press for planner layout). */
+export const isUnlockable = (s: Stroke) => !!s.locked && !s.flat && !isPlannerLayout(s);
+
 /** What the lasso's "select only" filter calls each item. */
 export type ItemKind = 'ink' | 'highlighter' | 'text' | 'pictures' | 'tape';
 export const ITEM_KINDS: { kind: ItemKind; label: string }[] = [
@@ -132,6 +138,14 @@ export function regroup(strokes: Stroke[], group: string | null): Stroke[] {
   return strokes.map((s) => {
     const { group: _g, ...rest } = s;
     return group ? { ...rest, id: newId(), group } : { ...rest, id: newId() };
+  });
+}
+
+/** Flattened copies: part of the page for good (they no longer belong to a group). */
+export function flatten(strokes: Stroke[]): Stroke[] {
+  return strokes.map((s) => {
+    const { group: _g, ...rest } = s;
+    return { ...rest, id: newId(), locked: true, flat: true };
   });
 }
 

@@ -138,6 +138,7 @@ import {
   flipStrokes,
   guideTargets,
   isSelectable,
+  isUnlockable,
   kindOf,
   regroup,
   setLocked,
@@ -223,6 +224,13 @@ export interface ToolSettings {
   lasso?: { mode: "free" | "rect"; kinds: ItemKind[] };
 }
 
+/** An item pressed down into the page. */
+const FlattenGlyph = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d="M12 3.5v9M8.5 9.5l3.5 3.5 3.5-3.5M4 17h16M7 20.5h10" />
+  </svg>
+);
+
 interface Props {
   page: Page;
   /** CSS pixels per page unit. */
@@ -231,6 +239,8 @@ interface Props {
   /** The scrolling element; canvases cover only the part of the page visible in it. */
   scroller: HTMLElement | null;
   onChange: (pageId: string, added: Stroke[], removedIds: string[]) => void;
+  /** Makes items part of the page for good. */
+  onFlatten: (pageId: string, items: Stroke[]) => void;
   /** Pencil hovered still above the page (client coordinates). */
   onHoverHold?: (clientX: number, clientY: number) => void;
   /** A finger long-press selected ink: switch to the lasso tool so the selection can be edited. */
@@ -432,6 +442,7 @@ export function InkPage({
   onChange,
   onHoverHold,
   onRequestSelect,
+  onFlatten,
   dark = false,
   invertPdf = false,
 }: Props) {
@@ -516,7 +527,13 @@ export function InkPage({
   });
   const strokesRef = useRef(page.strokes);
   strokesRef.current = page.strokes;
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const [selection, setSelectionState] = useState<Selection | null>(null);
+  /** Locked items that were tapped: framed, with Unlock and Flatten, but not movable. */
+  const [lockedPick, setLockedPick] = useState<Selection | null>(null);
+  const setSelection = useCallback((next: React.SetStateAction<Selection | null>) => {
+    setLockedPick(null);
+    setSelectionState(next);
+  }, []);
 
   const pageWidth = page.width;
   const pageHeight = page.height;
@@ -1150,10 +1167,10 @@ export function InkPage({
   }, [dark, paintInk]);
 
   useEffect(() => {
-    setSelection((sel) => {
-      if (!sel) return sel;
-      return page.strokes.some((s) => sel.ids.has(s.id)) ? sel : null;
-    });
+    const stillThere = (sel: Selection | null) =>
+      sel && page.strokes.some((s) => sel.ids.has(s.id)) ? sel : null;
+    setSelectionState(stillThere);
+    setLockedPick(stillThere);
   }, [page.strokes]);
 
   const pressureOf = (e: PointerEvent) =>
@@ -1762,11 +1779,11 @@ export function InkPage({
   const placeFormatBarRef = useRef(placeFormatBar);
   placeFormatBarRef.current = placeFormatBar;
   useLayoutEffect(() => {
-    if (selection) placeMenu();
+    if (selection || lockedPick) placeMenu();
     if (textEditRef.current) placeFormatBar();
   });
   // Follow scrolling, resizing and the keyboard while something is selected or being typed.
-  const floating = !!selection || !!textEditOpen;
+  const floating = !!selection || !!lockedPick || !!textEditOpen;
   useEffect(() => {
     if (!floating) return;
     let raf: number | null = null;
@@ -1889,7 +1906,17 @@ export function InkPage({
     const radius = Math.max(5, 12 / scale);
     for (let i = page.strokes.length - 1; i >= 0; i--) {
       const s = page.strokes[i]!;
-      if (s.locked && strokeHit(s, p, radius)) return s;
+      if (s.locked && !s.flat && strokeHit(s, p, radius)) return s;
+    }
+    return undefined;
+  };
+  /** The locked item a tap here picks: one with nothing editable on top of it. */
+  const unlockableAt = (p: Point, hit: Stroke | undefined): Stroke | undefined => {
+    const radius = Math.max(5, 12 / scale);
+    const from = hit ? page.strokes.indexOf(hit) + 1 : 0;
+    for (let i = page.strokes.length - 1; i >= from; i--) {
+      const s = page.strokes[i]!;
+      if (isUnlockable(s) && strokeHit(s, p, radius)) return s;
     }
     return undefined;
   };
@@ -1921,7 +1948,7 @@ export function InkPage({
   const textAt = (p: Point): Stroke | undefined => {
     for (let i = page.strokes.length - 1; i >= 0; i--) {
       const s = page.strokes[i]!;
-      if (s.tool === "text" && strokeHit(s, p, 2)) return s;
+      if (s.tool === "text" && !s.locked && strokeHit(s, p, 2)) return s;
     }
     return undefined;
   };
@@ -1938,6 +1965,14 @@ export function InkPage({
     );
   };
   const selectStroke = (s: Stroke) => selectIds([s.id]);
+  /** Frames locked items (whole groups), to unlock or flatten them. */
+  const pickLocked = (items: Stroke[]) => {
+    const all = expandGroups(page.strokes, items.map((s) => s.id));
+    const picked = page.strokes.filter((s) => all.has(s.id) && s.locked && !s.flat);
+    const bounds = unionRects(picked.map(strokeBounds));
+    setSelection(null);
+    if (bounds) setLockedPick({ ids: new Set(picked.map((s) => s.id)), bounds });
+  };
 
   const cancelPress = () => {
     if (pressRef.current) clearTimeout(pressRef.current.timer);
@@ -2061,6 +2096,7 @@ export function InkPage({
     if (e.pointerType === "mouse" && e.button !== 0) return;
     paintNowIfQueued(paintKey); // zoomed a moment ago: sharp before writing on it
     if (gestureRef.current || !regionRef.current) return;
+    if (lockedPick) setLockedPick(null);
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -2476,12 +2512,15 @@ export function InkPage({
         // Tapping tape peeks under it (like flash cards); tapping ink selects it.
         const tape = tapeAt(press.at);
         const hit = strokeAt(press.at);
-        if (tape || hit) noteTapHandled();
+        const locked = unlockableAt(press.at, hit);
+        if (tape || hit || locked || lockedPick) noteTapHandled();
+        if (lockedPick) setLockedPick(null);
         if (
           tape &&
           (!hit || hit.id === tape.id || hit.createdAt < tape.createdAt)
         )
           toggleTape(tape);
+        else if (locked) pickLocked([locked]);
         else if (hit && selection && !selection.ids.has(hit.id)) {
           // Something is already selected: a finger tap adds to it (tap empty paper to clear).
           selectIds([...selection.ids, hit.id]);
@@ -2709,17 +2748,21 @@ export function InkPage({
           const loop = boundsOf(g.lasso);
           if (loop.width < 8 && loop.height < 8) {
             const hit = strokeAt(g.lasso[0]!);
-            if (hit) selectStroke(hit);
+            const locked = unlockableAt(g.lasso[0]!, hit);
+            if (locked) pickLocked([locked]);
+            else if (hit) selectStroke(hit);
             break;
           }
           const kinds = settings.lasso?.kinds;
-          const picked = page.strokes.filter(
+          const inLoop = page.strokes.filter(
             (s) =>
-              isSelectable(s) &&
+              (isSelectable(s) || isUnlockable(s)) &&
               (!kinds?.length || kinds.includes(kindOf(s))) &&
               strokeInLasso(s, g.lasso),
           );
+          const picked = inLoop.filter(isSelectable);
           if (picked.length) selectIds(picked.map((s) => s.id));
+          else if (inLoop.length) pickLocked(inLoop); // only locked items: offer to unlock them
           break;
         }
         case "move": {
@@ -3380,13 +3423,11 @@ export function InkPage({
     const targets = selectedStrokes();
     replaceSelected(targets, setLocked(targets, true), false);
   };
-  /** Unlocks a locked item (and the rest of its group) and selects it. */
-  const unlockItem = (id: string) => {
-    const item = page.strokes.find((s) => s.id === id);
-    if (!item) return;
-    const targets = page.strokes.filter(
-      (s) => s.id === id || (item.group && s.group === item.group && s.locked),
-    );
+  /** Unlocks locked items (and the rest of their groups) and selects them. */
+  const unlockItems = (ids: Iterable<string>) => {
+    const all = expandGroups(page.strokes, ids);
+    const targets = page.strokes.filter((s) => all.has(s.id) && s.locked && !s.flat);
+    if (!targets.length) return;
     const next = setLocked(targets, false);
     onChange(
       page.id,
@@ -3396,6 +3437,21 @@ export function InkPage({
     const bounds = unionRects(next.map(strokeBounds));
     if (bounds) setSelection({ ids: new Set(next.map((s) => s.id)), bounds });
     onRequestSelect?.();
+  };
+  /** Makes items part of the page for good, after asking. */
+  const flattenItems = (ids: Iterable<string> | null) => {
+    const wanted = ids && new Set(ids);
+    const items = page.strokes.filter((s) => !s.flat && (!wanted || wanted.has(s.id)));
+    if (!items.length) return;
+    const what = !ids ? "everything on this page" : items.length === 1 ? "this item" : `these ${items.length} items`;
+    const ok = confirm(
+      `Flatten ${what}?
+
+It becomes a permanent part of the page. It can no longer be selected, moved, edited, erased or unlocked. This cannot be undone.`,
+    );
+    if (!ok) return;
+    onFlatten(page.id, items);
+    setSelection(null);
   };
   const selectAllOnPage = () => {
     const ids = page.strokes.filter(isSelectable).map((s) => s.id);
@@ -3615,7 +3671,7 @@ export function InkPage({
               onClick={() => {
                 const id = canvasMenu.lockedId!;
                 setCanvasMenu(null);
-                unlockItem(id);
+                unlockItems([id]);
               }}
             >
               Unlock
@@ -3672,6 +3728,17 @@ export function InkPage({
           >
             Insert picture…
           </button>
+          {page.strokes.some((s) => !s.flat) && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                setCanvasMenu(null);
+                flattenItems(null);
+              }}
+            >
+              Flatten page
+            </button>
+          )}
         </div>
       )}
       {background && (
@@ -3864,6 +3931,15 @@ export function InkPage({
                 <path d="M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5zM8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
               </svg>
               <span className="sel-label">Lock</span>
+            </button>
+            <button
+              className="sel-btn"
+              aria-label="Flatten"
+              title="Make a permanent part of the page"
+              onClick={() => flattenItems(selection.ids)}
+            >
+              <FlattenGlyph />
+              <span className="sel-label">Flatten</span>
             </button>
             <button
               className="sel-btn danger"
@@ -4153,6 +4229,46 @@ export function InkPage({
               </svg>
             </div>
           )}
+        </div>
+      )}
+      {lockedPick && (
+        <div
+          ref={selectionBoxRef}
+          className="selection-box locked"
+          style={{
+            left: lockedPick.bounds.x * scale,
+            top: lockedPick.bounds.y * scale,
+            width: lockedPick.bounds.width * scale,
+            height: lockedPick.bounds.height * scale,
+          }}
+        >
+          <div
+            ref={menuRef}
+            className="selection-menu"
+            role="toolbar"
+            aria-label="Locked item"
+          >
+            <button className="sel-btn" aria-label="Unlock" onClick={() => unlockItems(lockedPick.ids)}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5zM8.5 10.5V7.5a3.5 3.5 0 0 1 6.7-1.4" />
+              </svg>
+              <span className="sel-label">Unlock</span>
+            </button>
+            <button
+              className="sel-btn"
+              aria-label="Flatten"
+              title="Make a permanent part of the page"
+              onClick={() => flattenItems(lockedPick.ids)}
+            >
+              <FlattenGlyph />
+              <span className="sel-label">Flatten</span>
+            </button>
+          </div>
+          <span className="locked-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5zM8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
+            </svg>
+          </span>
         </div>
       )}
       <div ref={badgeRef} className="gesture-badge" aria-hidden="true" />

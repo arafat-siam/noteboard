@@ -91,7 +91,9 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 - Pen line style: `PenSlot.dash` → `settings.penDash` → `stroke.dash` (rendered by `dashPath` for any pen stroke).
 - Page sizes (`src/model/pageSizes.ts`): each page has its own width/height; `setPageSize` scales ink by replacing strokes (tombstones). Notebook `pageSize` = size of new pages.
 - Locks: app passcode is optional (`pinLock.skipped()`), notebook `lock` = PBKDF2 hash only; unlocked notebooks are kept in memory (`src/security/notebookLock.ts`).
-- Selection (`src/ink/selection.ts`): `locked` items aren't selectable/erasable (long-press to unlock); `group` ids select together; align/distribute/flip/regroup always create new strokes.
+- Selection (`src/ink/selection.ts`): `locked` items aren't selectable/erasable (finger tap, lasso tap or a lasso around only locked items frames them with Unlock / Flatten; planner layout, recognised by tiny `createdAt`, only by long-press); `group` ids select together; align/distribute/flip/regroup always create new strokes.
+- Undo/redo (`src/ink/history.ts`, tested with random edits): every ink edit goes through `History.change` in NotebookEditor. Ink that undo restores gets a new id, so steps resolve old ids through `renamed`; never compare stored ids directly. Edits run in one queue that a failed save cannot block.
+- Flatten: `stroke.flat` (always with `locked`) = part of the page for good, from the selection menu or long-press > Flatten page. Uses `History.changeForGood`: not undoable, and older steps touching the items are dropped. "To back" stops above flattened items.
 - Ruler/protractor (`src/ink/guides.ts`): client-pixel overlay, never saved; strokes starting near an edge are projected onto it.
 - Links: `stroke.link` (url/page/notebook) + PDF link annotations (`src/ink/links.ts`); exported PDFs keep them.
 - Sharing (`src/share/`): view-only snapshot in a separate Drive folder, public via permission; locked notebooks are AES-GCM sealed with the passcode. Viewer route `#/s/<id>` needs `GOOGLE_API_KEY` (docs/SHARING_SETUP.md).

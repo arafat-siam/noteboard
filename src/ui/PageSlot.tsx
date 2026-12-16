@@ -17,10 +17,12 @@ interface Props {
   invertPdf: boolean;
   scroller: HTMLElement | null;
   onChange: (pageId: string, added: Stroke[], removedIds: string[]) => void;
+  /** Makes items part of the page for good. */
+  onFlatten: (pageId: string, items: Stroke[]) => void;
   onHoverHold: (clientX: number, clientY: number) => void;
   onRequestSelect: () => void;
   onPageMenu: (page: Page) => void;
-  /** Latest copy of every loaded page, for undo (which needs the strokes being erased). */
+  /** Latest copy of every loaded page. */
   registry: Map<string, Page>;
   /** The page's size, known before its ink loads (keeps scrolling steady). */
   size?: { width: number; height: number };
@@ -118,6 +120,7 @@ export const PageSlot = memo(function PageSlot(props: Props) {
         dark={props.dark}
         invertPdf={props.invertPdf}
         onChange={props.onChange}
+        onFlatten={props.onFlatten}
         onHoverHold={props.onHoverHold}
         onRequestSelect={props.onRequestSelect}
       />

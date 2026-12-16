@@ -32,6 +32,9 @@ export function arrange(
     return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
   });
   const k = selected.length;
+  // Flattened items are part of the page: "back" stops on top of the nearest one behind.
+  const firstIndex = order.indexOf(selected[0]!);
+  const floor = order.slice(0, firstIndex).map((s) => !!s.flat).lastIndexOf(true);
   let times: number[];
 
   if (action === 'front') {
@@ -39,9 +42,10 @@ export function arrange(
     if (selected.every((s, i) => s === order[order.length - k + i])) return null; // already in front
     times = selected.map((_, i) => top + i + 1);
   } else if (action === 'back') {
-    const bottom = order[0]!.createdAt;
-    if (selected.every((s, i) => s === order[i])) return null;
-    times = selected.map((_, i) => bottom - k + i);
+    const bottom = order[floor + 1]!.createdAt;
+    if (selected.every((s, i) => s === order[floor + 1 + i])) return null;
+    const gap = floor < 0 ? k + 1 : bottom - order[floor]!.createdAt;
+    times = selected.map((_, i) => bottom - gap + (gap * (i + 1)) / (k + 1));
   } else if (action === 'forward') {
     // Just above the next item in front of the selection that it overlaps.
     const topIndex = order.indexOf(selected[k - 1]!);
@@ -55,8 +59,7 @@ export function arrange(
     times = selected.map((_, i) => low + (gap * (i + 1)) / (k + 1));
   } else {
     // Just below the next item behind the selection that it overlaps.
-    const bottomIndex = order.indexOf(selected[0]!);
-    const below = order.slice(0, bottomIndex).filter((s) => !selectedIds.has(s.id));
+    const below = order.slice(floor + 1, firstIndex).filter((s) => !selectedIds.has(s.id));
     const pass = [...below].reverse().find((s) => overlaps(strokeBounds(s), box)) ?? below[below.length - 1];
     if (!pass) return null;
     const prev = order[order.indexOf(pass) - 1];

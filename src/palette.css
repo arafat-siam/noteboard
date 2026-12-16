@@ -1717,3 +1717,27 @@
   font-weight: 600;
   color: var(--accent);
 }
+
+/* A locked item that was tapped: a plain frame with a small lock, no handles. */
+.selection-box.locked {
+  border-style: solid !important;
+}
+.locked-badge {
+  position: absolute;
+  right: -11px;
+  bottom: -11px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #454f5b;
+  color: #fff;
+}
+.locked-badge svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+}

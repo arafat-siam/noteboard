@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { db } from '../db/db';
 import { renameItem } from '../db/library';
-import { addPage, applyStrokeChange, copyPagesTo, setPageSize, deletePage, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
+import { addPage, applyStrokeChange, copyPagesTo, existingStrokes, setPageSize, deletePage, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
 import { appendPdf } from '../pdf/pdf';
 import { CopyPageDialog } from './CopyPageDialog';
 import { ExportDialog } from './ExportDialog';
@@ -22,12 +22,14 @@ import { exportNotebookPdf, exportPagePng, safeFilename, shareOrDownload } from 
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { PageSlot } from './PageSlot';
 import { TEMPLATE_LABELS } from '../ink/templates';
-import { PAGE_WIDTH, newId, type Page, type PaperTemplate, type Stroke } from '../model/types';
+import { PAGE_WIDTH, type Page, type PaperTemplate, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
 import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
 import { hiddenIsOpen } from '../hidden';
+import { History } from '../ink/history';
+import { flatten } from '../ink/selection';
 import { Modal, PromptDialog } from './Dialogs';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
@@ -69,12 +71,6 @@ interface ZoomSpot {
   y: number;
   /** Glide the last bit when the page can't quite get there (pinch), instead of jumping. */
   glide: boolean;
-}
-
-interface Op {
-  pageId: string;
-  added: Stroke[];
-  removed: Stroke[];
 }
 
 
@@ -167,8 +163,6 @@ export function NotebookEditor({
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const previousTool = useRef<ToolKind>('pen');
-  const [undoStack, setUndoStack] = useState<Op[]>([]);
-  const [redoStack, setRedoStack] = useState<Op[]>([]);
   const [zoom, setZoom] = useState(1);
   const [containerWidth, setContainerWidth] = useState(800);
   const [renaming, setRenaming] = useState(false);
@@ -406,35 +400,34 @@ export function NotebookEditor({
   const scale = Math.max(0.01, fitScale * zoom);
 
   // ---- Editing & undo ----------------------------------------------------------------
-  const apply = useCallback(async (op: Op): Promise<Op> => {
-    await applyStrokeChange(db, op.pageId, op.added, op.removed.map((s) => s.id));
-    sync.syncSoon();
-    // Erased strokes come back as copies with new ids: the old ids are tombstoned for sync.
-    const restored = op.removed.map((s) => ({ ...s, id: newId() }));
-    return { pageId: op.pageId, added: restored, removed: op.added };
-  }, []);
-
-  // Stacks live in refs (side effects must never run inside React state updaters);
-  // the state copies only drive the enabled/disabled buttons.
-  const undoRef = useRef<Op[]>([]);
-  const redoRef = useRef<Op[]>([]);
-  const busy = useRef<Promise<unknown>>(Promise.resolve());
-  const publish = () => {
-    setUndoStack([...undoRef.current]);
-    setRedoStack([...redoRef.current]);
-  };
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const historyRef = useRef<History | null>(null);
+  const history = (historyRef.current ??= new History(
+    {
+      apply: async (pageId, added, removedIds) => {
+        await applyStrokeChange(db, pageId, added, removedIds);
+        sync.syncSoon();
+      },
+      existing: (pageId, ids) => existingStrokes(db, pageId, ids),
+    },
+    () => {
+      setCanUndo(history.canUndo);
+      setCanRedo(history.canRedo);
+    },
+  ));
+  // A failed save is reported by the history itself, and the page is read again (onLocalEdit).
+  const ignore = () => undefined;
 
   const onChange = useCallback(
     (pageId: string, added: Stroke[], removedIds: string[]) => {
-      const page = pagesById.get(pageId);
-      const removed = page ? page.strokes.filter((s) => removedIds.includes(s.id)) : [];
-      busy.current = busy.current.then(async () => {
-        const inverse = await apply({ pageId, added, removed });
-        undoRef.current = [...undoRef.current.slice(-199), inverse];
-        redoRef.current = [];
-        publish();
-        // Whiteboard page: ink near the right or bottom edge makes the page bigger.
-        if (page?.grows && added.length) {
+      void history.change(pageId, added, removedIds).catch(ignore);
+      if (!added.length || !pagesById.get(pageId)?.grows) return;
+      // Whiteboard page: ink near the right or bottom edge makes the page bigger.
+      void history
+        .run(async () => {
+          const page = await db.pages.get(pageId);
+          if (!page) return;
           let maxX = 0;
           let maxY = 0;
           for (const st of added)
@@ -445,27 +438,19 @@ export function NotebookEditor({
           const width = maxX > page.width - GROW_MARGIN ? page.width + GROW_STEP : page.width;
           const height = maxY > page.height - GROW_MARGIN ? page.height + GROW_STEP : page.height;
           if (width !== page.width || height !== page.height) await setPageSize(db, [pageId], { width, height });
-        }
-      });
+        })
+        .catch(ignore);
     },
-    [apply],
+    [history, pagesById],
   );
-
-  const step = useCallback(
-    (from: React.MutableRefObject<Op[]>, to: React.MutableRefObject<Op[]>) => {
-      // Serialised so rapid two-finger taps can't apply the same step twice.
-      busy.current = busy.current.then(async () => {
-        const op = from.current[from.current.length - 1];
-        if (!op) return;
-        from.current = from.current.slice(0, -1);
-        to.current = [...to.current, await apply(op)];
-        publish();
-      });
-    },
-    [apply],
+  /** Makes items part of the page for good (not a step that can be undone). */
+  const onFlatten = useCallback(
+    (pageId: string, items: Stroke[]) =>
+      void history.changeForGood(pageId, flatten(items), items.map((s) => s.id)).catch(ignore),
+    [history],
   );
-  const undo = useCallback(() => step(undoRef, redoRef), [step]);
-  const redo = useCallback(() => step(redoRef, undoRef), [step]);
+  const undo = useCallback(() => void history.undo().catch(ignore), [history]);
+  const redo = useCallback(() => void history.redo().catch(ignore), [history]);
 
   // ---- Keyboard, Pencil gestures --------------------------------------------------------
   useEffect(() => {
@@ -1324,8 +1309,8 @@ export function NotebookEditor({
         moveSlot={moveSlot}
         undo={undo}
         redo={redo}
-        canUndo={undoStack.length > 0}
-        canRedo={redoStack.length > 0}
+        canUndo={canUndo}
+        canRedo={canRedo}
         layout={paletteLayout}
         setLayout={setPaletteLayout}
         onSelectAll={() => pageAction({ action: 'selectAll', files: [] })}
@@ -1365,6 +1350,7 @@ export function NotebookEditor({
               settings={settings}
               scroller={scrollEl}
               onChange={onChange}
+              onFlatten={onFlatten}
               onHoverHold={openPalette}
               onRequestSelect={requestSelect}
               onPageMenu={setPageMenu}
@@ -1505,7 +1491,8 @@ export function NotebookEditor({
           onApply={(size, all, scaleContent) => {
             void (async () => {
               const ids = all ? pageIds : [sizingPage.id];
-              const n = await setPageSize(db, ids, size, scaleContent);
+              const n = await history.run(() => setPageSize(db, ids, size, scaleContent));
+              if (scaleContent) history.forgetPages(ids);
               // New pages added after this continue with the new size.
               if (all) await setNotebookSettings(db, notebook.id, { pageSize: size });
               sync.syncSoon();

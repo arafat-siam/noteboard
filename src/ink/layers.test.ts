@@ -56,3 +56,14 @@ describe('layering', () => {
     expect(arrange(page, new Set(['d']), 'forward')).toBeNull();
   });
 });
+
+describe('layering with flattened items', () => {
+  const flat = { ...box('flat', 2), flat: true, locked: true };
+  it('never goes behind an item that is part of the page', () => {
+    const page = [box('a', 1), flat, box('c', 3), box('d', 4)];
+    expect(stack(page, ['d'], 'back')).toEqual(['a', 'flat', 'd', 'c']);
+    expect(stack(page, ['c'], 'back')).toBeNull();
+    expect(stack(page, ['c'], 'backward')).toBeNull();
+    expect(stack(page, ['d'], 'backward')).toEqual(['a', 'flat', 'd', 'c']);
+  });
+});
