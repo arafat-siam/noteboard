@@ -1720,7 +1720,8 @@
 
 /* A locked item that was tapped: a plain frame with a small lock, no handles. */
 .selection-box.locked {
-  border-style: solid !important;
+  border: 1px solid #637381 !important;
+  background: rgba(145, 158, 171, 0.08) !important;
 }
 .locked-badge {
   position: absolute;

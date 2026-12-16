@@ -1554,12 +1554,15 @@ export function InkPage({
     } else if (g.kind === "lasso" && g.lasso.length > 1) {
       ctx.setLineDash([6 / scale, 5 / scale]);
       ctx.lineWidth = 1.5 / scale;
-      ctx.strokeStyle = "#637381";
+      // Dotted blue line with a soft fill (a little brighter on night pages).
+      ctx.strokeStyle = dark ? "#5b9dff" : "#2f7cf6";
+      ctx.fillStyle = dark ? "rgba(91, 157, 255, 0.16)" : "rgba(47, 124, 246, 0.1)";
       ctx.beginPath();
       g.lasso.forEach((p, i) =>
         i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y),
       );
       ctx.closePath();
+      ctx.fill();
       ctx.stroke();
     } else if (g.kind === "move" && selection) {
       if (g.moveGuides.length) {
