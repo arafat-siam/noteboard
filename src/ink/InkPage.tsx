@@ -1554,9 +1554,9 @@ export function InkPage({
     } else if (g.kind === "lasso" && g.lasso.length > 1) {
       ctx.setLineDash([6 / scale, 5 / scale]);
       ctx.lineWidth = 1.5 / scale;
-      // Dotted blue line with a soft fill (a little brighter on night pages).
-      ctx.strokeStyle = dark ? "#5b9dff" : "#2f7cf6";
-      ctx.fillStyle = dark ? "rgba(91, 157, 255, 0.16)" : "rgba(47, 124, 246, 0.1)";
+      // Dotted grey line with a soft fill.
+      ctx.strokeStyle = dark ? "#919eab" : "#637381";
+      ctx.fillStyle = dark ? "rgba(145, 158, 171, 0.16)" : "rgba(99, 115, 129, 0.1)";
       ctx.beginPath();
       g.lasso.forEach((p, i) =>
         i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y),
@@ -2536,6 +2536,8 @@ export function InkPage({
     gestureRef.current = null;
     if (cancelled) diagnostics.cancels += 1;
     hideBadge();
+    // Also when nothing moved in the end: otherwise the menu would stay hidden.
+    setBoxTransform("");
 
     // A cancelled pen stroke (iPadOS occasionally cancels) is still kept: losing ink is worse.
     const keepInk = g.kind === "ink" && g.points.length >= 3;
@@ -3782,6 +3784,10 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
             height: selection.bounds.height * scale,
           }}
         >
+          <span className="ants top" />
+          <span className="ants right" />
+          <span className="ants bottom" />
+          <span className="ants left" />
           <div
             ref={menuRef}
             className="selection-menu"

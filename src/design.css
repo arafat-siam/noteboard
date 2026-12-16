@@ -702,34 +702,96 @@ label.menu-file {
   color: var(--text);
 }
 
-/* Selection on the page: dotted blue frame with a soft fill, and blue handles (like the lasso). */
+/* Selection on the page: grey frame of slowly moving dots, a soft fill, and grey handles. */
 .ink-page {
-  --select: #2f7cf6;
-  --select-fill: rgba(47, 124, 246, 0.1);
+  --select: #637381;
+  --select-fill: rgba(99, 115, 129, 0.1);
 }
 .ink-page.night {
-  --select: #5b9dff;
-  --select-fill: rgba(91, 157, 255, 0.16);
+  --select: #919eab;
+  --select-fill: rgba(145, 158, 171, 0.16);
 }
 .selection-box {
-  border: 1.5px dashed var(--select) !important;
+  border: 1px solid transparent !important;
   background: var(--select-fill) !important;
 }
 .selection-box.line-mode {
-  border-color: transparent !important;
   background: transparent !important;
+}
+.selection-box.line-mode .ants {
+  display: none;
+}
+/* One strip per side. Only `transform` is animated, by exactly one dash, so the iPad moves the
+   dots by itself without repainting the page or delaying the Pencil. */
+.ants {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ants::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+}
+.ants.top,
+.ants.bottom {
+  left: -1px;
+  right: -1px;
+  height: 1.5px;
+}
+.ants.top { top: -1px; }
+.ants.bottom { bottom: -1px; }
+.ants.left,
+.ants.right {
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+}
+.ants.left { left: -1px; }
+.ants.right { right: -1px; }
+.ants.top::before,
+.ants.bottom::before {
+  left: -10px;
+  right: -10px;
+  background: repeating-linear-gradient(90deg, var(--select) 0 6px, transparent 6px 10px);
+  animation: ants-x 0.8s linear infinite;
+}
+.ants.left::before,
+.ants.right::before {
+  top: -10px;
+  bottom: -10px;
+  background: repeating-linear-gradient(180deg, var(--select) 0 6px, transparent 6px 10px);
+  animation: ants-y 0.8s linear infinite;
+}
+/* Clockwise all the way round. */
+.ants.bottom::before,
+.ants.left::before {
+  animation-direction: reverse;
+}
+.selection-box.transforming .ants::before {
+  animation-play-state: paused;
+}
+@keyframes ants-x {
+  to { transform: translateX(10px); }
+}
+@keyframes ants-y {
+  to { transform: translateY(10px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ants::before { animation: none !important; }
 }
 .selection-handle,
 .selection-rotate {
-  border-color: var(--select) !important;
-  color: var(--select) !important;
+  border-color: #454f5b !important;
+  color: #454f5b !important;
   background: #fff !important;
 }
 .selection-rotate::before {
-  background: var(--select) !important;
+  background: #454f5b !important;
 }
 .vertex-handle {
-  background: var(--select) !important;
+  background: #1c252e !important;
 }
 .selection-menu {
   background: var(--surface);
