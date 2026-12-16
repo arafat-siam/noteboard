@@ -9,6 +9,8 @@ import {
   MAX_SLOTS,
   PEN_COLORS,
   PEN_SIZE_RANGE,
+  QUICK_HIGHLIGHTER_COLORS,
+  QUICK_PEN_COLORS,
   SHAPE_SIZE_RANGE,
   TAPE_COLORS,
   TAPE_SIZE_RANGE,
@@ -23,6 +25,10 @@ import type { PenStyle, Stroke } from '../model/types';
 import { DashSample, Icon, ShapeGlyph, type IconName } from './Icon';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import type { ToolPreset } from '../ink/presets';
+import type { Guide } from '../ink/guides';
+import { displayColor } from '../ink/inkTheme';
+import { samplePaper } from './EditorBar';
+import { MenuItem, MenuSeparator } from './Menu';
 
 export type PaletteSide = 'top' | 'bottom' | 'left' | 'right';
 export type PaletteStyle = 'floating' | 'docked';
@@ -81,10 +87,9 @@ interface Props {
   addSlot: () => void;
   removeSlot: (id: string) => void;
   selectTool: (tool: ToolKind) => void;
-  undo: () => void;
-  redo: () => void;
-  canUndo: boolean;
-  canRedo: boolean;
+  /** The ruler or protractor on the page. */
+  guide: Guide['kind'] | null;
+  onGuide: (kind: Guide['kind']) => void;
   layout: PaletteLayout;
   setLayout: (layout: PaletteLayout) => void;
   /** Select everything on the page on screen. */
@@ -108,12 +113,15 @@ interface Props {
   };
 }
 
-type Popover = 'slot' | 'eraser' | 'lasso' | 'text' | 'shape' | 'tape' | 'laser' | 'more' | 'presets';
+type Popover = 'slot' | 'eraser' | 'lasso' | 'text' | 'shape' | 'tape' | 'laser' | 'tools' | 'more' | 'presets';
 const TOOLS: { tool: Exclude<ToolKind, 'pen' | 'highlighter'>; label: string }[] = [
   { tool: 'eraser', label: 'Eraser' },
   { tool: 'lasso', label: 'Lasso' },
   { tool: 'text', label: 'Text' },
   { tool: 'shape', label: 'Shapes' },
+];
+/** Behind "More tools"; the one in hand also shows in the toolbar. */
+const EXTRA_TOOLS: typeof TOOLS = [
   { tool: 'tape', label: 'Tape' },
   { tool: 'laser', label: 'Laser pointer' },
 ];
@@ -129,10 +137,30 @@ export const TOOL_ICONS: Record<Exclude<ToolKind, 'pen' | 'highlighter'>, IconNa
 
 export const slotIcon = (slot: PenSlot): PenIconKind => (slot.kind === 'highlighter' ? 'highlighter' : slot.brush);
 
-/** Colour swatches plus a picker for any colour (and its hex code). */
-function ColorPicker({ colors, value, onChange, label = 'Colour' }: { colors: string[]; value: string; onChange: (c: string) => void; label?: string }) {
+/** The colour's hex code, to type or copy. */
+function HexField({ value, onChange }: { value: string; onChange: (c: string) => void }) {
   const [hex, setHex] = useState(value);
   useEffect(() => setHex(value), [value]);
+  return (
+    <label className="hex-field">
+      <span>Hex</span>
+      <input
+        value={hex}
+        maxLength={7}
+        spellCheck={false}
+        autoCapitalize="off"
+        onChange={(e) => {
+          const v = e.target.value.startsWith('#') ? e.target.value : `#${e.target.value}`;
+          setHex(v);
+          if (/^#[0-9a-f]{6}$/i.test(v)) onChange(v.toLowerCase());
+        }}
+      />
+    </label>
+  );
+}
+
+/** Colour swatches plus a picker for any colour (and, unless `hex` is off, its hex code). */
+function ColorPicker({ colors, value, onChange, label = 'Colour', hex = true }: { colors: string[]; value: string; onChange: (c: string) => void; label?: string; hex?: boolean }) {
   return (
     <div className="color-picker">
       <div className="color-grid" role="group" aria-label={label}>
@@ -140,7 +168,8 @@ function ColorPicker({ colors, value, onChange, label = 'Colour' }: { colors: st
           <button
             key={c}
             className={`color-dot ${c.toLowerCase() === value.toLowerCase() ? 'selected' : ''}`}
-            style={{ background: c }}
+            // Ink colours look as they will on the page: black shows white on night pages.
+            style={{ background: hex ? c : displayColor(c) }}
             aria-label={`${label} ${c}`}
             onClick={() => onChange(c)}
           />
@@ -149,20 +178,7 @@ function ColorPicker({ colors, value, onChange, label = 'Colour' }: { colors: st
           <input type="color" value={value.length === 7 ? value : '#000000'} onChange={(e) => onChange(e.target.value)} />
         </label>
       </div>
-      <label className="hex-field">
-        <span>Hex</span>
-        <input
-          value={hex}
-          maxLength={7}
-          spellCheck={false}
-          autoCapitalize="off"
-          onChange={(e) => {
-            const v = e.target.value.startsWith('#') ? e.target.value : `#${e.target.value}`;
-            setHex(v);
-            if (/^#[0-9a-f]{6}$/i.test(v)) onChange(v.toLowerCase());
-          }}
-        />
-      </label>
+      {hex && <HexField value={value} onChange={onChange} />}
     </div>
   );
 }
@@ -224,7 +240,7 @@ function PenPreview({ stroke }: { stroke: Omit<Stroke, 'points' | 'id' | 'create
     }
     drawStroke(ctx, { ...stroke, id: `preview-${Math.random()}`, points, createdAt: 0 } as Stroke, true);
   });
-  return <canvas ref={ref} className="pen-preview" aria-hidden="true" />;
+  return <canvas ref={ref} className="pen-preview" style={{ background: samplePaper() }} aria-hidden="true" />;
 }
 
 /**
@@ -239,6 +255,8 @@ export function ToolPalette(props: Props) {
   const vertical = side === 'left' || side === 'right';
   const [minimized, setMinimized] = useState(() => readStorage(MINIMIZED_KEY) === '1');
   const [popover, setPopover] = useState<Popover | null>(null);
+  /** The pen panel's second page: pen type, line and fine tuning. */
+  const [penDetails, setPenDetails] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null);
   const flipFrom = useRef<DOMRect | null>(null);
@@ -263,6 +281,24 @@ export function ToolPalette(props: Props) {
       window.removeEventListener('keydown', onKey);
     };
   }, [popover]);
+
+  // A bar at the top or bottom: the panel opens over the button it belongs to, inside the screen.
+  useLayoutEffect(() => {
+    const bar = rootRef.current;
+    const panel = bar?.querySelector<HTMLElement>(':scope > .palette-popover');
+    if (!bar || !panel) return;
+    if (vertical) {
+      panel.style.left = panel.style.translate = '';
+      return;
+    }
+    const from =
+      bar.querySelector(popover === 'slot' ? '.pen.active' : `[data-opens="${popover}"]`) ?? bar.querySelector('[data-opens="tools"]') ?? bar;
+    const box = bar.getBoundingClientRect();
+    const anchor = from.getBoundingClientRect();
+    const left = Math.min(window.innerWidth - panel.offsetWidth - 12, Math.max(12, anchor.left + anchor.width / 2 - panel.offsetWidth / 2));
+    panel.style.left = `${left - box.left - bar.clientLeft}px`;
+    panel.style.translate = 'none';
+  });
 
   // FLIP: glide from where it was released (or its old size) to its new home.
   useLayoutEffect(() => {
@@ -492,7 +528,10 @@ export function ToolPalette(props: Props) {
     );
   }
 
-  const toggle = (name: Popover) => setPopover((p) => (p === name ? null : name));
+  const toggle = (name: Popover) => {
+    setPenDetails(false);
+    setPopover((p) => (p === name ? null : name));
+  };
 
   // ---- popovers ----------------------------------------------------------------------
   let content: ReactNode = null;
@@ -501,97 +540,116 @@ export function ToolPalette(props: Props) {
     const range = isHighlighter ? HIGHLIGHTER_SIZE_RANGE : PEN_SIZE_RANGE;
     const brush = resolveBrush({ brush: activeSlot.brush, penStyle: activeSlot.penStyle });
     const setStyle = (patch: PenStyle) => props.updateSlot({ penStyle: { ...activeSlot.penStyle, ...patch } });
+    const kinds = [
+      ...BRUSH_ORDER.map((b) => ({ key: b as string, label: BRUSHES[b].label, kind: 'pen' as const, brush: b })),
+      { key: 'highlighter', label: 'Highlighter', kind: 'highlighter' as const, brush: activeSlot.brush },
+    ];
     content = (
-      <div className="palette-popover wide" role="dialog" aria-label="Pen settings">
-        <div className="popover-title">{isHighlighter ? 'Highlighter' : BRUSHES[activeSlot.brush]?.label ?? 'Pen'}</div>
-        <div className="type-chips">
-          {[...BRUSH_ORDER.map((b) => ({ key: b as string, label: BRUSHES[b].label, kind: 'pen' as const, brush: b })), {
-            key: 'highlighter',
-            label: 'Highlighter',
-            kind: 'highlighter' as const,
-            brush: activeSlot.brush,
-          }].map((opt) => {
-            const on = opt.kind === activeSlot.kind && (opt.kind === 'highlighter' || opt.brush === activeSlot.brush);
-            return (
+      <div className="palette-popover pen-panel" role="dialog" aria-label="Pen settings">
+        <div className="pen-panel-head">
+          <span className="popover-title">{isHighlighter ? 'Highlighter' : BRUSHES[activeSlot.brush]?.label ?? 'Pen'}</span>
+          {/* Page units are 96 to the inch. */}
+          <span className="slider-value">{((activeSlot.size * 25.4) / 96).toFixed(1)} mm</span>
+        </div>
+        {penDetails ? (
+          <>
+            <div className="type-chips">
+              {kinds.map((opt) => {
+                const on = opt.kind === activeSlot.kind && (opt.kind === 'highlighter' || opt.brush === activeSlot.brush);
+                return (
+                  <button
+                    key={opt.key}
+                    className={`type-chip ${on ? 'on' : ''}`}
+                    aria-pressed={on}
+                    onClick={() => {
+                      if (opt.kind === activeSlot.kind) props.updateSlot({ brush: opt.brush as BrushKind, penStyle: undefined });
+                      else
+                        props.updateSlot(
+                          opt.kind === 'highlighter'
+                            ? { kind: 'highlighter', color: HIGHLIGHTER_COLORS[0]!, size: 20, penStyle: undefined }
+                            : { kind: 'pen', brush: opt.brush as BrushKind, color: PEN_COLORS[0]!, size: 2.5, penStyle: undefined },
+                        );
+                    }}
+                  >
+                    <span className="chip-pen">
+                      <PenIcon kind={opt.kind === 'highlighter' ? 'highlighter' : (opt.brush as BrushKind)} color={activeSlot.color} />
+                    </span>
+                    {opt.label.replace(' pen', '')}
+                  </button>
+                );
+              })}
+            </div>
+            {!isHighlighter && (
+              <>
+                <Segmented
+                  value={activeSlot.dash ?? null}
+                  options={[
+                    { value: null, label: 'Solid' },
+                    { value: 'dashed', label: 'Dashed' },
+                    { value: 'dotted', label: 'Dotted' },
+                  ]}
+                  onChange={(v) => props.updateSlot({ dash: v ?? undefined })}
+                />
+                <div className="slider-rows">
+                  <SliderRow label="Opacity" value={brush.opacity} min={0.1} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ opacity: v })} />
+                  <SliderRow label="Pressure" value={brush.thinning} min={0} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ thinning: v })} />
+                  {!brush.calligraphy && (
+                    <SliderRow label="Taper" value={brush.taper} min={0} max={40} step={1} onChange={(v) => setStyle({ taper: v })} />
+                  )}
+                  <SliderRow label="Smoothing" value={brush.stabilize} min={0} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ stabilize: v })} />
+                </div>
+              </>
+            )}
+            <HexField value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
+            <div className="popover-actions">
+              {!isHighlighter && activeSlot.penStyle && (
+                <button className="link" onClick={() => props.updateSlot({ penStyle: undefined })}>
+                  Reset to defaults
+                </button>
+              )}
               <button
-                key={opt.key}
-                className={`type-chip ${on ? 'on' : ''}`}
-                aria-pressed={on}
+                className="link danger-text"
+                disabled={settings.slots.length <= 1}
                 onClick={() => {
-                  if (opt.kind === activeSlot.kind) props.updateSlot({ brush: opt.brush as BrushKind, penStyle: undefined });
-                  else
-                    props.updateSlot(
-                      opt.kind === 'highlighter'
-                        ? { kind: 'highlighter', color: HIGHLIGHTER_COLORS[0]!, size: 20, penStyle: undefined }
-                        : { kind: 'pen', brush: opt.brush as BrushKind, color: PEN_COLORS[0]!, size: 2.5, penStyle: undefined },
-                    );
+                  setPopover(null);
+                  props.removeSlot(activeSlot.id);
                 }}
               >
-                <span className="chip-pen">
-                  <PenIcon kind={opt.kind === 'highlighter' ? 'highlighter' : (opt.brush as BrushKind)} color={activeSlot.color} />
-                </span>
-                {opt.label}
+                Remove this pen
               </button>
-            );
-          })}
-        </div>
-        <PenPreview
-          stroke={{
-            tool: isHighlighter ? 'highlighter' : 'pen',
-            color: activeSlot.color,
-            size: activeSlot.size,
-            hasPressure: true,
-            ...(isHighlighter ? {} : { brush: activeSlot.brush, penStyle: activeSlot.penStyle, ...(activeSlot.dash ? { dash: activeSlot.dash } : {}) }),
-          }}
-        />
-        {!isHighlighter && (
-          <Segmented
-            value={activeSlot.dash ?? null}
-            options={[
-              { value: null, label: <><DashSample dash={null} /><span>Solid</span></> },
-              { value: 'dashed', label: <><DashSample dash="dashed" /><span>Dashed</span></> },
-              { value: 'dotted', label: <><DashSample dash="dotted" /><span>Dotted</span></> },
-            ]}
-            onChange={(v) => props.updateSlot({ dash: v ?? undefined })}
-          />
-        )}
-        <ColorPicker colors={isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS} value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
-        <SliderRow
-          label="Thickness"
-          value={activeSlot.size}
-          min={range.min}
-          max={range.max}
-          step={range.step}
-          format={(v) => v.toFixed(isHighlighter ? 0 : 1)}
-          onChange={(v) => props.updateSlot({ size: v })}
-        />
-        {!isHighlighter && (
+            </div>
+            <button className="panel-link" onClick={() => setPenDetails(false)}>
+              Colour and thickness <Icon name="chevronLeft" size={17} />
+            </button>
+          </>
+        ) : (
           <>
-            <SliderRow label="Opacity" value={brush.opacity} min={0.1} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ opacity: v })} />
-            <SliderRow label="Pressure" value={brush.thinning} min={0} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ thinning: v })} />
-            {!brush.calligraphy && (
-              <SliderRow label="Taper" value={brush.taper} min={0} max={40} step={1} onChange={(v) => setStyle({ taper: v })} />
-            )}
-            <SliderRow label="Smoothing" value={brush.stabilize} min={0} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ stabilize: v })} />
+            <PenPreview
+              stroke={{
+                tool: isHighlighter ? 'highlighter' : 'pen',
+                color: activeSlot.color,
+                size: activeSlot.size,
+                hasPressure: true,
+                ...(isHighlighter ? {} : { brush: activeSlot.brush, penStyle: activeSlot.penStyle, ...(activeSlot.dash ? { dash: activeSlot.dash } : {}) }),
+              }}
+            />
+            <div className="size-slider">
+              <Slider
+                value={activeSlot.size}
+                min={range.min}
+                max={range.max}
+                step={range.step}
+                label="Thickness"
+                onInput={(v) => props.updateSlot({ size: v })}
+                onCommit={(v) => props.updateSlot({ size: v })}
+              />
+            </div>
+            <ColorPicker hex={false} colors={isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS} value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
+            <button className="panel-link" onClick={() => setPenDetails(true)}>
+              Pen type and line <Icon name="chevronRight" size={17} />
+            </button>
           </>
         )}
-        <div className="popover-actions">
-          {!isHighlighter && activeSlot.penStyle && (
-            <button className="link" onClick={() => props.updateSlot({ penStyle: undefined })}>
-              Reset to {BRUSHES[activeSlot.brush]?.label ?? 'pen'} defaults
-            </button>
-          )}
-          <button
-            className="link danger-text"
-            disabled={settings.slots.length <= 1}
-            onClick={() => {
-              setPopover(null);
-              props.removeSlot(activeSlot.id);
-            }}
-          >
-            Remove this pen
-          </button>
-        </div>
       </div>
     );
   } else if (popover === 'eraser') {
@@ -847,6 +905,44 @@ export function ToolPalette(props: Props) {
         <p className="popover-hint">Changes to the pens in the toolbar are saved to the selected preset. The default preset is used when Noteboard starts.</p>
       </div>
     );
+  } else if (popover === 'tools') {
+    const choose = (run: () => void) => () => {
+      setPopover(null);
+      run();
+    };
+    content = (
+      <div className="palette-popover tools-menu" role="menu" aria-label="More tools">
+        {EXTRA_TOOLS.map(({ tool, label }) => (
+          <MenuItem key={tool} icon={TOOL_ICONS[tool]} label={label} checked={settings.tool === tool} onClick={choose(() => props.selectTool(tool))} />
+        ))}
+        <MenuItem icon="ruler" label="Ruler" checked={props.guide === 'ruler'} onClick={choose(() => props.onGuide('ruler'))} />
+        <MenuItem icon="protractor" label="Protractor" checked={props.guide === 'protractor'} onClick={choose(() => props.onGuide('protractor'))} />
+        <MenuSeparator />
+        <MenuItem
+          icon="plus"
+          label="Add a pen"
+          disabled={settings.slots.length >= MAX_SLOTS}
+          onClick={() => {
+            props.addSlot();
+            setPenDetails(true);
+            setPopover('slot');
+          }}
+        />
+        {props.presetActions && <MenuItem icon="palette" label="Toolbar presets" onClick={() => setPopover('presets')} />}
+        <MenuItem icon="sliders" label="Toolbar and Pencil options" onClick={() => setPopover('more')} />
+        {style === 'floating' && (
+          <MenuItem
+            icon={side === 'top' ? 'chevronUp' : side === 'bottom' ? 'chevronDown' : side === 'left' ? 'chevronLeft' : 'chevronRight'}
+            label="Minimize toolbar"
+            onClick={() => {
+              flipFrom.current = rootRef.current?.getBoundingClientRect() ?? null;
+              setPopover(null);
+              setMinimized(true);
+            }}
+          />
+        )}
+      </div>
+    );
   } else if (popover === 'more') {
     const p = settings.pointer;
     content = (
@@ -927,11 +1023,10 @@ export function ToolPalette(props: Props) {
 
   const toolButton = (tool: Exclude<ToolKind, 'pen' | 'highlighter'>, label: string) => {
     const active = settings.tool === tool;
-    const color =
-      tool === 'text' ? settings.text.color : tool === 'shape' ? settings.shape.color : tool === 'tape' ? settings.tape.color : tool === 'laser' ? settings.pointer.laserColor : null;
     return (
       <button
         key={tool}
+        data-opens={tool}
         className={`tool-button${active ? ' on' : ''}`}
         aria-label={label}
         title={label}
@@ -945,35 +1040,28 @@ export function ToolPalette(props: Props) {
         }}
       >
         <Icon name={TOOL_ICONS[tool]} size={23} />
-        {color && <span className="tool-ink" style={{ background: color }} />}
       </button>
     );
+  };
+
+  // ---- Quick colours: for the tool in hand (text and shapes), otherwise for the pen ----------
+  const isHighlighterSlot = activeSlot?.kind === 'highlighter';
+  const quick = settings.tool === 'text' || settings.tool === 'shape' || !isHighlighterSlot ? QUICK_PEN_COLORS : QUICK_HIGHLIGHTER_COLORS;
+  const colorInHand = settings.tool === 'text' ? settings.text.color : settings.tool === 'shape' ? settings.shape.color : penInHand ? activeSlot?.color : undefined;
+  const setQuickColor = (color: string) => {
+    if (settings.tool === 'text') update({ text: { ...settings.text, color } });
+    else if (settings.tool === 'shape') update({ shape: { ...settings.shape, color } });
+    else if (activeSlot) {
+      if (!penInHand) props.selectSlot(activeSlot.id);
+      props.updateSlot({ color });
+    }
   };
 
   return (
     <div ref={rootRef} className={classes} {...dragProps}>
       {content}
       <div className="palette-row">
-        <div className="palette-group">
-          <button className="palette-button" aria-label="Undo" title="Undo" disabled={!props.canUndo} onClick={props.undo}>
-            <Icon name="undo" size={22} />
-          </button>
-          <button className="palette-button" aria-label="Redo" title="Redo" disabled={!props.canRedo} onClick={props.redo}>
-            <Icon name="redo" size={22} />
-          </button>
-        </div>
-
         <div className="pen-tray" ref={trayRef}>
-          {props.presetActions && (
-            <button
-              className={`palette-button preset-button${popover === 'presets' ? ' on' : ''}`}
-              aria-label="Toolbar presets"
-              title={props.presets?.find((p) => p.id === props.presetId)?.name ?? 'Toolbar presets'}
-              onClick={() => toggle('presets')}
-            >
-              <Icon name="palette" size={22} />
-            </button>
-          )}
           {settings.slots.map((slot) => {
             const active = penInHand && slot.id === settings.activeSlot;
             return (
@@ -1003,50 +1091,32 @@ export function ToolPalette(props: Props) {
               </button>
             );
           })}
-          <button
-            className="add-pen"
-            aria-label="Add a pen"
-            title="Add a pen"
-            disabled={settings.slots.length >= MAX_SLOTS}
-            onClick={() => {
-              props.addSlot();
-              setPopover('slot');
-            }}
-          >
-            <Icon name="plus" size={18} />
-          </button>
-          <span className="tray-divider" />
-          {TOOLS.map(({ tool, label }) => toolButton(tool, label))}
         </div>
 
+        <span className="tray-divider" />
         <div className="palette-group">
+          {TOOLS.map(({ tool, label }) => toolButton(tool, label))}
+          {EXTRA_TOOLS.filter(({ tool }) => tool === settings.tool).map(({ tool, label }) => toolButton(tool, label))}
           <button
-            className="palette-color"
-            aria-label="Pen colour and settings"
-            title="Pen settings"
-            style={{ background: activeSlot?.color }}
-            onClick={() => {
-              if (!penInHand && activeSlot) props.selectSlot(activeSlot.id);
-              toggle('slot');
-            }}
-          />
-          <button className={`palette-button ${popover === 'more' ? 'on' : ''}`} aria-label="Toolbar and Pencil options" title="Options" onClick={() => toggle('more')}>
-            <Icon name="sliders" size={22} />
+            data-opens="tools"
+            className="tool-button"
+            aria-label="More tools"
+            title="More tools"
+            aria-haspopup="menu"
+            aria-expanded={popover === 'tools'}
+            onClick={() => toggle('tools')}
+          >
+            <Icon name="more" size={23} />
           </button>
-          {style === 'floating' && (
-            <button
-              className="palette-button"
-              aria-label="Minimize tools"
-              title="Minimize"
-              onClick={() => {
-                flipFrom.current = rootRef.current?.getBoundingClientRect() ?? null;
-                setPopover(null);
-                setMinimized(true);
-              }}
-            >
-              <Icon name={side === 'top' ? 'chevronUp' : side === 'bottom' ? 'chevronDown' : side === 'left' ? 'chevronLeft' : 'chevronRight'} size={22} />
+        </div>
+
+        <span className="tray-divider quick-colors" />
+        <div className="palette-group quick-colors" role="group" aria-label="Quick colours">
+          {quick.map((c) => (
+            <button key={c} className={`tray-color${c === colorInHand?.toLowerCase() ? ' on' : ''}`} aria-label={`Colour ${c}`} onClick={() => setQuickColor(c)}>
+              <span style={{ background: displayColor(c) }} />
             </button>
-          )}
+          ))}
         </div>
       </div>
     </div>

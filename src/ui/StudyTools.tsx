@@ -7,6 +7,15 @@ import { newId, type Bookmark, type Notebook, type Stroke } from '../model/types
 import { sync } from '../sync/instance';
 import { Icon } from './Icon';
 
+/** Bookmarks a page under a title the user types. */
+export function addBookmark(notebook: Notebook, pageId: string | undefined): void {
+  if (!pageId) return;
+  const title = prompt('Bookmark title', `Page ${notebook.pageIds.indexOf(pageId) + 1}`)?.trim();
+  if (!title) return;
+  const bookmarks = [...(notebook.bookmarks ?? []), { id: newId(), pageId, title: title.slice(0, 80), createdAt: Date.now() }];
+  void setNotebookSettings(db, notebook.id, { bookmarks }).then(() => sync.syncSoon());
+}
+
 /**
  * Contents: the notebook's bookmarked pages with their titles. Bookmark the page on screen,
  * rename or remove bookmarks, and jump to any of them.
@@ -27,14 +36,7 @@ export function ContentsPanel(props: {
       deletedBookmarkIds: [...new Set([...(notebook.deletedBookmarkIds ?? []), ...removed])],
     }).then(() => sync.syncSoon());
 
-  const addCurrent = () => {
-    const pageId = props.currentPageId();
-    if (!pageId) return;
-    const n = notebook.pageIds.indexOf(pageId) + 1;
-    const title = prompt('Bookmark title', `Page ${n}`)?.trim();
-    if (!title) return;
-    save([...(notebook.bookmarks ?? []), { id: newId(), pageId, title: title.slice(0, 80), createdAt: Date.now() }]);
-  };
+  const addCurrent = () => addBookmark(notebook, props.currentPageId());
 
   return (
     <aside className="find-panel" aria-label="Contents">

@@ -131,10 +131,11 @@ export function templateStyle(
     }
     case 'dotted': {
       const s = m.dotSpacing * scale;
-      const r = Math.max(1, 1.3 * scale);
+      // Finer dots on small previews, where they would otherwise merge into a grey sheet.
+      const r = scale < 0.4 ? 0.55 : Math.max(1, 1.3 * scale);
       return {
         backgroundColor: paper,
-        backgroundImage: `radial-gradient(circle, ${dotColor} ${r}px, transparent ${r + 0.5}px)`,
+        backgroundImage: `radial-gradient(circle, ${dotColor} ${r}px, transparent ${r + (scale < 0.4 ? 0.3 : 0.5)}px)`,
         backgroundSize: `${s}px ${s}px`,
         backgroundPosition: `${s / 2}px ${s / 2}px`,
       };

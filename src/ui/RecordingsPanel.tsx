@@ -14,9 +14,11 @@ import type { Notebook, Recording } from '../model/types';
 import { sync } from '../sync/instance';
 import { Icon } from './Icon';
 
-/** The microphone button in the editor bar, with the recordings panel it opens. */
-export function RecordingsButton({ notebook }: { notebook: Notebook }) {
-  const [open, setOpen] = useState(false);
+/**
+ * The recordings panel (opened from the "…" menu) and, while recording, a red button with the time.
+ * Always mounted, so a recording keeps going when the panel is closed.
+ */
+export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { notebook: Notebook; open: boolean; onOpenChange: (open: boolean) => void }) {
   const [recordingSince, setRecordingSince] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const recorder = useRef<{ rec: MediaRecorder; stream: MediaStream; chunks: Blob[]; started: number } | null>(null);
@@ -75,15 +77,12 @@ export function RecordingsButton({ notebook }: { notebook: Notebook }) {
   const recordings = notebook.recordings ?? [];
   return (
     <>
-      <button
-        className={`tool icon-tool${recordingSince !== null ? ' recording' : open ? ' on' : ''}`}
-        aria-label={recordingSince !== null ? 'Recording (open to stop)' : 'Audio recordings'}
-        title="Audio recordings"
-        onClick={() => setOpen(!open)}
-      >
-        <Icon name="mic" size={22} />
-        {recordingSince !== null && <span className="rec-time">{formatDuration(now - recordingSince)}</span>}
-      </button>
+      {recordingSince !== null && (
+        <button className="top-pill recording-pill" aria-label="Recording (open to stop)" onClick={() => setOpen(!open)}>
+          <Icon name="mic" size={20} />
+          <span className="rec-time">{formatDuration(now - recordingSince)}</span>
+        </button>
+      )}
       {open && (
         <div className="recordings-panel" role="dialog" aria-label="Audio recordings">
           <div className="recordings-head">

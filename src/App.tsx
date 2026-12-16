@@ -37,6 +37,13 @@ export function App() {
 function Library({ hidden }: { hidden: boolean }) {
   const [route, setRoute] = useState<Route>({ view: 'library', folderId: null });
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
+  // Beside the notes when the iPad lies flat; over them when upright, so closed until asked for.
+  useEffect(() => {
+    const upright = window.matchMedia('(max-width: 900px)');
+    const onTurn = () => setSidebarOpen(!upright.matches);
+    upright.addEventListener('change', onTurn);
+    return () => upright.removeEventListener('change', onTurn);
+  }, []);
 
   const openNotebook = (id: string, pageId?: string) => {
     void markOpened(db, id);
@@ -52,6 +59,7 @@ function Library({ hidden }: { hidden: boolean }) {
       <Sidebar
         hidden={hidden}
         route={route}
+        onClose={() => setSidebarOpen(false)}
         onNavigate={(r) => {
           setRoute(r);
           if (window.innerWidth <= 900) setSidebarOpen(false);
@@ -63,6 +71,7 @@ function Library({ hidden }: { hidden: boolean }) {
           onNavigate={setRoute}
           onOpenNotebook={openNotebook}
           onToggleSidebar={() => setSidebarOpen((o) => !o)}
+          sidebarOpen={sidebarOpen}
         />
       </main>
       {sidebarOpen && <div className="scrim" onClick={() => setSidebarOpen(false)} />}

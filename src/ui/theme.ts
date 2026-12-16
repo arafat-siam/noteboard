@@ -28,7 +28,7 @@ export function applyTheme(choice: ThemeChoice = getTheme()): void {
   else root.setAttribute('data-theme', choice);
   // The status bar / Safari chrome colour follows the app background.
   const meta = document.querySelector('meta[name="theme-color"]');
-  meta?.setAttribute('content', isDark(choice) ? '#0b0b0d' : '#f4f4f7');
+  meta?.setAttribute('content', isDark(choice) ? '#111214' : '#f5f5f6');
 }
 
 export function setTheme(choice: ThemeChoice): void {

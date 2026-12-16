@@ -6,7 +6,7 @@ import { getClip, onClipChange, setClip } from '../ink/clipboard';
 import { preloadImages } from '../ink/images';
 import { drawPage } from '../ink/render';
 import { templateStyle } from '../ink/templates';
-import { inkIsDark } from '../ink/inkTheme';
+import { inkIsDark, setInkDark } from '../ink/inkTheme';
 import { getPdf, renderPdfRegion } from '../pdf/pdf';
 import type { ID, Page } from '../model/types';
 import { sync } from '../sync/instance';
@@ -264,11 +264,14 @@ export function PageThumbnail({
   pageId,
   width: thumbWidth = THUMB,
   fillHeight,
+  night = inkIsDark(),
 }: {
   pageId: ID;
   width?: number;
   /** Cover a `width` × `fillHeight` box (the caller crops it); otherwise fit the width. */
   fillHeight?: number;
+  /** Show the page in night mode. Left out: as the open notebook is shown. */
+  night?: boolean;
 }) {
   const record = useLiveQuery(() => db.pages.get(pageId), [pageId]);
   const strokeCount = useLiveQuery(() => db.strokes.where('pageId').equals(pageId).count(), [pageId]);
@@ -318,14 +321,16 @@ export function PageThumbnail({
       const ink = document.createElement('canvas');
       ink.width = canvas.width;
       ink.height = canvas.height;
+      const previous = setInkDark(night);
       drawPage(ink.getContext('2d')!, page.strokes, region);
+      setInkDark(previous);
       ctx.drawImage(ink, 0, 0);
     })();
     return () => {
       cancelled = true;
     };
     // Redraw when the page changes.
-  }, [visible, pageId, updatedAt, strokeCount, k, record?.template, record?.background?.fileId]);
+  }, [visible, pageId, updatedAt, strokeCount, k, night, record?.template, record?.background?.fileId]);
 
   const width = record ? record.width * k : thumbWidth;
   const height = record ? record.height * k : (fillHeight ?? thumbWidth * 1.414);
@@ -333,7 +338,7 @@ export function PageThumbnail({
     <div
       ref={holderRef}
       className="page-thumb-paper"
-      style={{ width, height, ...(record && !record.background ? templateStyle(record.template, k, inkIsDark(), record, record.paper) : { background: inkIsDark() ? '#1c1d21' : '#fff' }) }}
+      style={{ width, height, ...(record && !record.background ? templateStyle(record.template, k, night, record, record.paper) : { background: night ? '#1c1d21' : '#fff' }) }}
     >
       <canvas ref={canvasRef} style={{ width, height }} />
     </div>

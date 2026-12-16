@@ -1691,6 +1691,9 @@ export function InkPage({
       top = Math.max(top, vv.offsetTop + 8);
       bottom = Math.min(bottom, vv.offsetTop + vv.height - 8);
     }
+    // The buttons floating in the top corners.
+    const corners = document.querySelector(".editor-top")?.getBoundingClientRect();
+    if (corners?.height) top = Math.max(top, corners.bottom + 8);
     const palette = document.querySelector<HTMLElement>(
       ".tool-palette.floating:not(.minimized)",
     );

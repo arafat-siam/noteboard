@@ -66,9 +66,9 @@
         transition: opacity 0.2s ease;
       }
       @media (prefers-color-scheme: dark) {
-        :root:not([data-theme='light']) #splash { background: #141a21; }
+        :root:not([data-theme='light']) #splash { background: #111214; }
       }
-      :root[data-theme='dark'] #splash { background: #141a21; }
+      :root[data-theme='dark'] #splash { background: #111214; }
       #splash.hide { opacity: 0; pointer-events: none; }
       /* iPadOS 26+ blurs the top of Home Screen web apps unless it finds an opaque, full-width,
          fixed element there (over 10px tall). This one declares a colour, which the status bar
@@ -87,12 +87,11 @@
         background-clip: text;
       }
       @media (prefers-color-scheme: dark) {
-        :root:not([data-theme='light']) #status-strip { background-color: var(--bg, #141a21); }
+        :root:not([data-theme='light']) #status-strip { background-color: var(--bg, #111214); }
       }
-      :root[data-theme='dark'] #status-strip { background-color: var(--bg, #141a21); }
-      /* In a notebook: the colour of its top bar, or of the desk while presenting. */
-      :root body:has(.editor-top) #status-strip.status-strip { background-color: var(--surface); }
-      :root body:has(.editor.presenting) #status-strip.status-strip { background-color: var(--desk); }
+      :root[data-theme='dark'] #status-strip { background-color: var(--bg, #111214); }
+      /* In a notebook: the colour behind the pages (its buttons float over them). */
+      :root body:has(.editor) #status-strip.status-strip { background-color: var(--desk); }
     </style>
   </head>
   <body>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Route } from '../App';
 import { db } from '../db/db';
 import {
@@ -38,6 +38,7 @@ import { ShareDialog } from './ShareDialog';
 import { HideDialog } from './HiddenNotes';
 import { hiddenIsOpen, unhideItems } from '../hidden';
 import { PageThumbnail } from './PageManager';
+import { useAppIsDark } from './theme';
 import { isNotebookUnlocked } from '../security/notebookLock';
 
 interface Props {
@@ -45,6 +46,7 @@ interface Props {
   onNavigate: (r: Route) => void;
   onOpenNotebook: (id: ID, pageId?: ID) => void;
   onToggleSidebar: () => void;
+  sidebarOpen: boolean;
 }
 
 type Dialog =
@@ -81,7 +83,7 @@ function usePersisted<T extends string>(key: string, fallback: T): [T, (v: T) =>
   ];
 }
 
-export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar }: Props) {
+export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar, sidebarOpen }: Props) {
   const library = useLibrary();
   const [query, setQuery] = useState('');
   // Words found inside notes (handwriting, text boxes, PDF text).
@@ -102,7 +104,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
       stop();
     };
   }, [query]);
-  const [sort, setSort] = usePersisted<SortKey>('noteboard.sort', 'name');
+  const [sort, setSort] = usePersisted<SortKey>('noteboard.sort', 'updated');
   const [layout, setLayout] = usePersisted<'grid' | 'list'>('noteboard.layout', 'grid');
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<ID>>(new Set());
@@ -126,6 +128,9 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
     setQuery('');
   }, [route]);
 
+  const [gridRef, columns, tileSize] = useTileSize();
+  const appDark = useAppIsDark();
+
   const folderId = route.view === 'library' ? route.folderId : null;
 
   const { title, items } = useMemo(() => {
@@ -141,15 +146,15 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
       case 'library': {
         const folder = route.folderId ? library.byId.get(route.folderId) : undefined;
         return {
-          title: folder?.name ?? 'Library',
+          title: folder?.name ?? 'All notes',
           items: sortItems(library.visible.filter((i) => i.parentId === route.folderId), sort),
         };
       }
       case 'favorites':
-        return { title: 'Favorites', items: sortItems(library.visible.filter((i) => i.favorite), sort) };
+        return { title: 'Favourites', items: sortItems(library.visible.filter((i) => i.favorite), sort) };
       case 'recents':
         return {
-          title: 'Recents',
+          title: 'Recent',
           items: library.visible
             .filter((i) => i.kind === 'notebook' && i.lastOpenedAt)
             .sort((a, b) => (b.kind === 'notebook' ? b.lastOpenedAt ?? 0 : 0) - (a.kind === 'notebook' ? a.lastOpenedAt ?? 0 : 0))
@@ -213,23 +218,70 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
 
   const folders = items.filter((i) => i.kind === 'folder');
   const notebooks = items.filter((i) => i.kind === 'notebook');
-  const showSections = !query && route.view === 'library' && folders.length > 0 && notebooks.length > 0;
-  const recent =
+  // The notebook written in last, one tap away at the top of the library.
+  const latest =
     route.view === 'library' && !folderId && !query
       ? library.visible
-          .filter((i): i is Extract<LibraryItem, { kind: 'notebook' }> => i.kind === 'notebook' && !!i.lastOpenedAt)
-          .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))
-          .slice(0, 6)
-      : [];
+          .filter((i): i is Notebook => i.kind === 'notebook' && !!i.lastOpenedAt)
+          .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))[0]
+      : undefined;
+
+  const viewControls = (
+    <div className="section-tools">
+      <MenuButton
+        className="section-button"
+        label="View and sort options"
+        menu={(close) => (
+          <>
+            <MenuLabel>Sort by</MenuLabel>
+            <MenuItem icon="clock" label="Last edited" checked={sort === 'updated'} onClick={() => { setSort('updated'); close(); }} />
+            <MenuItem icon="text" label="Name" checked={sort === 'name'} onClick={() => { setSort('name'); close(); }} />
+            <MenuItem icon="plus" label="Date created" checked={sort === 'created'} onClick={() => { setSort('created'); close(); }} />
+            <MenuSeparator />
+            <MenuLabel>View</MenuLabel>
+            <MenuItem icon="grid" label="Grid" checked={layout === 'grid'} onClick={() => { setLayout('grid'); close(); }} />
+            <MenuItem icon="list" label="List" checked={layout === 'list'} onClick={() => { setLayout('list'); close(); }} />
+          </>
+        )}
+      >
+        {route.view === 'recents' && !query ? 'View' : { updated: 'Last edited', name: 'Name', created: 'Date created' }[sort]}
+        <Icon name="chevronDown" size={16} />
+      </MenuButton>
+      <button
+        className="section-button"
+        onClick={() => {
+          setSelecting(!selecting);
+          setSelected(new Set());
+        }}
+      >
+        {selecting ? 'Done' : 'Select'}
+      </button>
+    </div>
+  );
+
+  /** A heading with its items. The sort and Select buttons sit on the last heading. */
+  const renderSection = (heading: string, list: LibraryItem[], controls: boolean) => (
+    <section className="library-section">
+      <div className="section-head">
+        <h2 className="section-title">{heading}</h2>
+        {controls && !inTrash && viewControls}
+      </div>
+      {renderTiles(list)}
+    </section>
+  );
 
   const renderTiles = (list: LibraryItem[]) => (
-    <div className={layout === 'grid' ? 'grid' : 'list'}>
+    <div
+      className={layout === 'list' ? 'list' : list[0]?.kind === 'folder' ? 'chips' : 'grid'}
+      style={layout === 'grid' && list[0]?.kind === 'notebook' ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
+    >
       {list.map((item) => (
         <Tile
           key={item.id}
           item={item}
           library={library}
-          layout={layout}
+          layout={layout === 'list' ? 'list' : item.kind === 'folder' ? 'chip' : 'grid'}
+          size={tileSize}
           showPath={!!query || route.view !== 'library'}
           selecting={selecting}
           selected={selected.has(item.id)}
@@ -245,11 +297,13 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
   );
 
   return (
-    <div className="library">
-      <header className="toolbar library-toolbar">
-        <button className="icon-button" aria-label="Show or hide the sidebar" onClick={onToggleSidebar}>
-          <Icon name="menu" size={22} />
-        </button>
+    <div className="library" ref={gridRef}>
+      <header className="library-toolbar">
+        {!sidebarOpen && (
+          <button className="icon-button" aria-label="Show the sidebar" onClick={onToggleSidebar}>
+            <Icon name="sidebar" size={24} />
+          </button>
+        )}
         <div className="crumbs">
           {crumbs.length > 0 && (
             <div className="crumb-trail">
@@ -258,7 +312,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
                 onClick={() => onNavigate({ view: 'library', folderId: null })}
                 {...dropOn('crumb-root', null)}
               >
-                All notebooks
+                All notes
               </button>
               {crumbs.slice(0, -1).map((f) => (
                 <span key={f.id} className="crumb-part">
@@ -280,39 +334,6 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           <Icon name="search" size={18} />
           <input type="search" placeholder="Search" aria-label="Search notebooks, folders and tags" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
-        {!inTrash && (
-          <>
-            <MenuButton
-              className="header-icon"
-              label="View and sort options"
-              menu={(close) => (
-                <>
-                  <MenuLabel>View</MenuLabel>
-                  <MenuItem icon="grid" label="Grid" checked={layout === 'grid'} onClick={() => { setLayout('grid'); close(); }} />
-                  <MenuItem icon="list" label="List" checked={layout === 'list'} onClick={() => { setLayout('list'); close(); }} />
-                  <MenuSeparator />
-                  <MenuLabel>Sort by</MenuLabel>
-                  <MenuItem label="Name" checked={sort === 'name'} onClick={() => { setSort('name'); close(); }} />
-                  <MenuItem label="Last edited" checked={sort === 'updated'} onClick={() => { setSort('updated'); close(); }} />
-                  <MenuItem label="Date created" checked={sort === 'created'} onClick={() => { setSort('created'); close(); }} />
-                </>
-              )}
-            >
-              <Icon name="sliders" size={20} />
-            </MenuButton>
-            <button
-              className={`header-icon${selecting ? ' on' : ''}`}
-              aria-label={selecting ? 'Finish selecting' : 'Select items'}
-              title={selecting ? 'Done' : 'Select'}
-              onClick={() => {
-                setSelecting(!selecting);
-                setSelected(new Set());
-              }}
-            >
-              <Icon name={selecting ? 'close' : 'check'} size={20} />
-            </button>
-          </>
-        )}
         {route.view === 'library' && !query && (
           <>
             <input
@@ -338,7 +359,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
               }}
             />
             <MenuButton
-              className="round-add"
+              className="new-button"
               label={importing ? 'Importing PDF' : 'Create or import'}
               menu={(close) => (
                 <>
@@ -350,7 +371,8 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
                 </>
               )}
             >
-              {importing ? <Icon name="sync" size={22} className="spin" /> : <Icon name="plus" size={24} />}
+              {importing ? <Icon name="sync" size={20} className="spin" /> : <Icon name="plus" size={20} />}
+              <span>{importing ? 'Importing' : 'New'}</span>
             </MenuButton>
           </>
         )}
@@ -378,7 +400,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
             <Icon name="folder" size={18} /> Move
           </button>
           <button disabled={!selected.size} onClick={() => void act(async () => { for (const id of selectedIds) await setFavorite(db, id, true); })}>
-            <Icon name="star" size={18} /> Favorite
+            <Icon name="star" size={18} /> Favourite
           </button>
           <button
             disabled={!selected.size}
@@ -402,32 +424,30 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
 
       {inTrash && <p className="hint">Items in the Trash are deleted permanently after 30 days.</p>}
 
-      {recent.length > 0 && !selecting && (
-        <section className="library-section recent-strip">
-          <h2 className="section-title">Continue writing</h2>
-          <div className="recent-row">
-            {recent.map((nb) => (
-              <button key={nb.id} className="recent-card" onClick={() => onOpenNotebook(nb.id)} aria-label={`Open ${nb.name}`}>
-                {nb.cover || nb.lock || !nb.pageIds[0] ? (
-                  <span className="mini-cover" style={{ ['--cover' as string]: nb.coverColor }} />
-                ) : (
-                  <span className="mini-thumb">
-                    <PageThumbnail pageId={nb.pageIds[0]} width={36} fillHeight={46} />
-                  </span>
-                )}
-                <span className="recent-text">
-                  <span className="recent-name">{nb.name}</span>
-                  <span className="recent-sub">{relativeTime(nb.lastOpenedAt ?? nb.updatedAt)}</span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </section>
+      {latest && !selecting && (
+        <button className="continue-card" onClick={() => onOpenNotebook(latest.id)} aria-label={`Continue writing in ${latest.name}`}>
+          <span className="continue-text">
+            <span className="continue-label">Continue writing</span>
+            <span className="continue-name">{latest.name}</span>
+            <span className="continue-sub">
+              {latest.parentId ? `${library.byId.get(latest.parentId)?.name ?? ''}, ` : ''}
+              {pagesLabel(latest)}, {relativeTime(latest.lastOpenedAt ?? latest.updatedAt).toLowerCase()}
+            </span>
+            <span className="continue-open">
+              Open <Icon name="chevronRight" size={17} />
+            </span>
+          </span>
+          <span className={`continue-art${latest.lock || !latest.pageIds[0] ? ' closed' : ''}`} style={{ ['--cover' as string]: latest.coverColor }}>
+            {latest.lock ? <Icon name="lock" size={28} /> : latest.pageIds[0] && <PageThumbnail pageId={latest.pageIds[0]} width={330} fillHeight={170} night={isNight(latest, appDark)} />}
+          </span>
+        </button>
       )}
 
       {textMatches.length > 0 && (
         <section className="library-section">
-          <h2 className="section-title">In your notes</h2>
+          <div className="section-head">
+            <h2 className="section-title">In your notes</h2>
+          </div>
           <div className="text-results">
             {textMatches
               .map((m) => ({ m, nb: library.byId.get(m.notebookId) }))
@@ -458,19 +478,11 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           onNewNotebook={() => setDialog({ kind: 'new-notebook' })}
           onNewFolder={() => setDialog({ kind: 'new-folder' })}
         />
-      ) : showSections ? (
-        <>
-          <section className="library-section">
-            <h2 className="section-title">Folders</h2>
-            {renderTiles(folders)}
-          </section>
-          <section className="library-section">
-            <h2 className="section-title">Notebooks</h2>
-            {renderTiles(notebooks)}
-          </section>
-        </>
       ) : (
-        <section className="library-section">{renderTiles(items)}</section>
+        <>
+          {folders.length > 0 && renderSection('Folders', folders, notebooks.length === 0)}
+          {notebooks.length > 0 && renderSection('Notebooks', notebooks, true)}
+        </>
       )}
 
       {menuFor && library.byId.get(menuFor) && (
@@ -589,7 +601,9 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
 function Tile(props: {
   item: LibraryItem;
   library: LibraryState;
-  layout: 'grid' | 'list';
+  layout: 'grid' | 'list' | 'chip';
+  /** Width of a notebook in the grid, in pixels. */
+  size: number;
   showPath: boolean;
   selecting: boolean;
   selected: boolean;
@@ -673,13 +687,13 @@ function Tile(props: {
               <span className="folder-front" />
             </div>
           ) : (
-            <NotebookCover notebook={item} size={props.layout === 'grid' ? 132 : 34} />
+            <NotebookCover notebook={item} size={props.layout === 'grid' ? props.size : 34} />
           )}
           {props.selecting && (
             <span className={`check ${props.selected ? 'on' : ''}`}>{props.selected && <Icon name="check" size={14} />}</span>
           )}
           {item.favorite && (
-            <span className="fav" aria-label="Favorite">
+            <span className="fav" aria-label="Favourite">
               <Icon name="star" size={14} filled />
             </span>
           )}
@@ -708,7 +722,7 @@ function Tile(props: {
               ? pathOf(props.library.byId, item)
               : item.kind === 'folder'
                 ? `${childCount} item${childCount === 1 ? '' : 's'}`
-                : date}
+                : `${pagesLabel(item)}, ${date}`}
           </div>
         </div>
       </button>
@@ -721,25 +735,52 @@ function Tile(props: {
   );
 }
 
-/** When something was last edited, short: "Today", "Yesterday", "14 Nov", "14 Nov 2025". */
+/** Whether the notebook's pages are shown in night mode when it is opened. */
+const isNight = (nb: Notebook, appDark: boolean) => (nb.pageTheme ?? (appDark ? 'dark' : 'light')) === 'dark';
+
+const pagesLabel = (nb: Notebook) => `${nb.pageIds.length} page${nb.pageIds.length === 1 ? '' : 's'}`;
+
+const GRID_GAP = 26;
+const MIN_TILE = 180;
+/** Measures the library (give it the ref): how many notebooks fit side by side, and how wide each is. */
+function useTileSize(): [(el: HTMLDivElement | null) => void, number, number] {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState(760);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => {
+      const style = getComputedStyle(el);
+      setWidth(Math.max(200, el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [el]);
+  const columns = Math.max(2, Math.floor((width + GRID_GAP) / (MIN_TILE + GRID_GAP)));
+  return [setEl, columns, Math.floor((width - GRID_GAP * (columns - 1)) / columns)];
+}
+
+/** When something was last edited, short: "today", "yesterday", "14 Nov", "14 Nov 2025". */
 function editedLabel(time: number): string {
   const then = new Date(time);
   const now = new Date();
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(now) - day(then)) / 86_400_000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
+  if (days === 0) return 'today';
+  if (days === 1) return 'yesterday';
   return then.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(then.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
 }
 
 /**
- * A notebook shown as its first page (like Drawboard), with its colour as a thin band on top.
+ * A notebook shown as its first page (like Drawboard), or as a cover in its colour.
  * Locked notebooks never show their content here.
  */
 function NotebookCover({ notebook, size }: { notebook: Notebook; size: number }) {
+  const appDark = useAppIsDark();
   const first = notebook.pageIds[0];
   // Every card has the same shape: a long or wide page shows its top part, not its whole length.
-  const height = Math.round(size * 1.3);
+  const height = Math.round((size * 4) / 3);
   return (
     <div className="doc-cover" style={{ ['--cover' as string]: notebook.coverColor, width: size, height }}>
       {notebook.cover ? (
@@ -753,7 +794,7 @@ function NotebookCover({ notebook, size }: { notebook: Notebook; size: number })
           <Icon name="lock" size={size > 60 ? 28 : 14} />
         </div>
       ) : first ? (
-        <PageThumbnail pageId={first} width={size} fillHeight={height} />
+        <PageThumbnail pageId={first} width={size} fillHeight={height} night={isNight(notebook, appDark)} />
       ) : (
         <div className="doc-locked" style={{ height }} />
       )}
@@ -800,10 +841,13 @@ function ItemMenu(props: {
             <MenuItem icon="edit" label="Rename" onClick={run(() => props.onDialog({ kind: 'rename', item }))} />
             <MenuItem
               icon="star"
-              label={item.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+              label={item.favorite ? 'Remove from Favourites' : 'Add to Favourites'}
               onClick={run(() => void act(() => setFavorite(db, item.id, !item.favorite)))}
             />
-            <MenuItem icon="palette" label="Change colour" onClick={run(() => props.onDialog({ kind: 'color', item }))} />
+            {/* A notebook shows its colour only on a cover. */}
+            {(item.kind === 'folder' || item.cover) && (
+              <MenuItem icon="palette" label="Change colour" onClick={run(() => props.onDialog({ kind: 'color', item }))} />
+            )}
             {item.kind === 'notebook' && (
               <MenuItem
                 icon={item.cover ? 'pages' : 'notebook'}
@@ -902,7 +946,7 @@ function EmptyState(props: { route: Route; searching: boolean; onNewNotebook: ()
     : route.view === 'trash'
       ? ['trash', 'Trash is empty', 'Deleted notebooks and folders stay here for 30 days.']
       : route.view === 'favorites'
-        ? ['star', 'No favorites yet', 'Open the menu on a notebook or folder and choose Add to Favorites.']
+        ? ['star', 'No favourites yet', 'Open the menu on a notebook or folder and choose Add to Favourites.']
         : route.view === 'recents'
           ? ['clock', 'Nothing opened yet', 'Notebooks you open will appear here.']
           : route.view === 'tag'

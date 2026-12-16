@@ -8,6 +8,7 @@ import { CopyPageDialog } from './CopyPageDialog';
 import { ExportDialog } from './ExportDialog';
 import { UnlockNotebook } from './NotebookLockDialogs';
 import { isNotebookUnlocked, notebookClosed } from '../security/notebookLock';
+import { PageOptions } from './PageOptions';
 import { PageSizeDialog } from './PageSizePicker';
 import { ShareDialog } from './ShareDialog';
 import { RecordingsButton } from './RecordingsPanel';
@@ -21,8 +22,7 @@ import { readDropped, resolveDropped } from '../ink/images';
 import { exportNotebookPdf, exportPagePng, safeFilename, shareOrDownload } from '../export/exporters';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { PageSlot } from './PageSlot';
-import { TEMPLATE_LABELS } from '../ink/templates';
-import { PAGE_WIDTH, type Page, type PaperTemplate, type Stroke } from '../model/types';
+import { PAGE_WIDTH, type Page, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
 import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
@@ -30,7 +30,7 @@ import { sync } from '../sync/instance';
 import { hiddenIsOpen } from '../hidden';
 import { History } from '../ink/history';
 import { flatten } from '../ink/selection';
-import { Modal, PromptDialog } from './Dialogs';
+import { PromptDialog } from './Dialogs';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
 import { QuickPalette } from './QuickPalette';
@@ -38,10 +38,11 @@ import { ToolPalette, usePaletteLayout } from './ToolPalette';
 import { useEmptySpaceTap, useSlideAwayBar } from './useBarsAutoHide';
 import { activePresetId, readPresets, setActivePresetId, usePresets, writePresets } from '../ink/presets';
 import { Icon } from './Icon';
-import { MenuButton, MenuItem, MenuLabel, MenuSeparator } from './Menu';
+import { EditorMenu, PagesButton, ZoomBadge } from './EditorBar';
+import { MenuButton, MenuItem, MenuSeparator } from './Menu';
 import { FindPanel } from './FindPanel';
 import { ZoomWindow } from './ZoomWindow';
-import { ContentsPanel, FlashcardPanel } from './StudyTools';
+import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
 import { useAppIsDark } from './theme';
 import { GuideOverlay, toggleGuide } from './GuideOverlay';
 import { FOLLOW_LINK, type FollowRequest } from '../ink/links';
@@ -180,6 +181,7 @@ export function NotebookEditor({
   const [addingPdf, setAddingPdf] = useState(false);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const [recordingsOpen, setRecordingsOpen] = useState(false);
   // Presentation mode: no bars, laser pointer in hand, page arrows; Exit restores everything.
   const [presenting, setPresenting] = useState<null | { tool: ToolKind }>(null);
   const startPresenting = () => {
@@ -234,7 +236,7 @@ export function NotebookEditor({
   const barsHidden = tapHidesBars && barsHiddenState;
   const topBarRef = useRef<HTMLElement>(null);
   useEmptySpaceTap(tapHidesBars && !settings.fingerDraws, scrollRef, () => setBarsHidden((h) => !h));
-  useSlideAwayBar(barsHidden, topBarRef, scrollRef);
+  useSlideAwayBar(barsHidden, topBarRef);
 
   useEffect(() => {
     try {
@@ -1074,6 +1076,8 @@ export function NotebookEditor({
   // Night mode: the notebook's own choice, or follow the app's appearance.
   const darkPages = notebook.pageTheme ? notebook.pageTheme === 'dark' : appDark;
   setInkDark(darkPages); // read while pages draw (idempotent)
+  const clip = getClip();
+  const copiedPages = clip?.kind === 'pages' ? clip.pages : [];
   const setPageLook = (patch: NotebookSettings) => void act(() => setNotebookSettings(db, notebook.id, patch));
 
   const exportPdf = async () => {
@@ -1109,156 +1113,121 @@ export function NotebookEditor({
           </button>
         </div>
       )}
-      <header className="toolbar editor-top" ref={topBarRef}>
-        <button className="back-button" onClick={onClose} aria-label="Back to library">
-          <Icon name="chevronLeft" size={22} />
-          <span>Library</span>
-        </button>
-        <button className="editor-title" onClick={() => setRenaming(true)} title="Rename">
-          {syncTone(syncStatus) !== 'off' && <span className={`sync-dot tone-${syncTone(syncStatus)}`} title={syncSentence(syncStatus, 0)} />}
-          {notebook.name}
-        </button>
-        <span className="muted page-count">{pageIds.length} page{pageIds.length === 1 ? '' : 's'}</span>
-        <div className="spacer" />
-        <div className="zoom-controls" role="group" aria-label="Zoom">
-          <button className="tool" aria-label="Zoom out" onClick={() => zoomTo(Math.max(MIN_ZOOM, zoomRef.current / 1.25))}>
-            <Icon name="minus" size={18} />
+      {/* Small groups floating over the pages: the bar itself lets touches through. */}
+      <header className="editor-top" ref={topBarRef}>
+        <div className="top-group top-left">
+          <button className="top-pill top-button" onClick={onClose} aria-label="Back to library" title="Library">
+            <Icon name="chevronLeft" size={24} />
           </button>
-          <button className="tool text" onClick={() => zoomTo(1)} title="Reset zoom">
-            {Math.round(zoom * 100)}%
-          </button>
-          <button className="tool" aria-label="Zoom in" onClick={() => zoomTo(Math.min(MAX_ZOOM, zoomRef.current * 1.25))}>
-            <Icon name="plus" size={18} />
-          </button>
+          <PagesButton
+            name={notebook.name}
+            pageIds={pageIds}
+            scroller={scrollEl}
+            currentPageId={visiblePageId}
+            onOpenPage={openPage}
+            onAllPages={() => setPagesOpen(true)}
+            onContents={() => { setFindOpen(false); setStudyPanel('contents'); }}
+            onCards={() => { setFindOpen(false); setStudyPanel('cards'); }}
+          >
+            {syncTone(syncStatus) !== 'off' && <span className={`sync-dot tone-${syncTone(syncStatus)}`} title={syncSentence(syncStatus, 0)} />}
+          </PagesButton>
         </div>
-        <button
-          className={`tool icon-tool${zoomPage ? ' on' : ''}`}
-          aria-label="Zoom writing window"
-          title="Zoom writing window"
-          onClick={() => setZoomPage((z) => (z ? null : visiblePageId() ?? null))}
-        >
-          <Icon name="zoomIn" size={22} />
-        </button>
-        <button className={`tool icon-tool${findOpen ? ' on' : ''}`} aria-label="Find in notebook" title="Find" onClick={() => setFindOpen((o) => !o)}>
-          <Icon name="search" size={22} />
-        </button>
-        <button
-          className={`tool icon-tool${guideKind === 'ruler' ? ' on' : ''}`}
-          aria-label="Ruler"
-          title="Ruler"
-          onClick={() => toggleGuide('ruler')}
-        >
-          <Icon name="ruler" size={22} />
-        </button>
-        <button
-          className={`tool icon-tool${guideKind === 'protractor' ? ' on' : ''}`}
-          aria-label="Protractor"
-          title="Protractor"
-          onClick={() => toggleGuide('protractor')}
-        >
-          <Icon name="protractor" size={22} />
-        </button>
-        <RecordingsButton notebook={notebook} />
-        <MenuButton
-          className="tool icon-tool"
-          label="Insert"
-          menu={(close) => (
-            <>
-              <MenuItem icon="image" label="Picture" onClick={() => { close(); pictureInputRef.current?.click(); }} />
-              <MenuItem icon="plus" label="Blank page at the end" onClick={() => { close(); void addPage(db, notebook.id).then(() => sync.syncSoon()); }} />
-              <MenuItem
-                icon="board"
-                label="Whiteboard page at the end"
-                onClick={() => {
-                  close();
-                  void addPage(db, notebook.id)
-                    .then(async (added) => {
-                      if (added) await db.pages.update(added.id, { width: 1600, height: 1600, template: 'dotted', grows: true, updatedAt: Date.now(), dirty: 1 });
-                      sync.syncSoon();
-                      setNotice('Whiteboard page added. It grows as you write near its edges.');
-                    });
-                }}
-              />
-              <MenuItem icon="fileImport" label={addingPdf ? 'Adding PDF…' : 'PDF pages at the end'} disabled={addingPdf} onClick={() => { close(); pdfInputRef.current?.click(); }} />
-            </>
-          )}
-        >
-          <Icon name="plus" size={22} />
-        </MenuButton>
-        <MenuButton
-          className="tool icon-tool"
-          label="Pages and study"
-          menu={(close) => (
-            <>
-              <MenuItem icon="pages" label="All pages" onClick={() => { close(); setPagesOpen(true); }} />
-              <MenuItem icon="toc" label="Contents and bookmarks" onClick={() => { close(); setFindOpen(false); setStudyPanel('contents'); }} />
-              <MenuItem icon="cards" label="Study with flashcards" onClick={() => { close(); setFindOpen(false); setStudyPanel('cards'); }} />
-            </>
-          )}
-        >
-          <Icon name="pages" size={22} />
-        </MenuButton>
-        <MenuButton
-          className="tool icon-tool"
-          label="Share and export"
-          width={260}
-          menu={(close) => (
-            <>
-              <MenuItem icon="download" label="Export as PDF" onClick={() => { close(); void exportPdf(); }} />
-              <MenuItem icon="pages" label="Export selected pages" onClick={() => { close(); setExporting({}); }} />
-              <MenuItem icon="image" label="Export current page as image" onClick={() => { close(); void exportVisiblePagePng(); }} />
-              <MenuSeparator />
-              {!hiddenIsOpen() && <MenuItem icon="link" label="Share view-only link" onClick={() => { close(); setSharing(true); }} />}
-              <MenuSeparator />
-              <MenuItem icon="present" label="Present" onClick={() => { close(); startPresenting(); }} />
-            </>
-          )}
-        >
-          <Icon name="share" size={22} />
-        </MenuButton>
-        <MenuButton
-          className="tool icon-tool"
-          label="Page appearance and options"
-          width={270}
-          menu={(close) => (
-            <>
-              <MenuLabel>Page appearance</MenuLabel>
-              <MenuItem icon="display" label="Match app theme" checked={notebook.pageTheme === undefined} onClick={() => { close(); setPageLook({ pageTheme: undefined }); }} />
-              <MenuItem icon="sun" label="Light" checked={notebook.pageTheme === 'light'} onClick={() => { close(); setPageLook({ pageTheme: 'light' }); }} />
-              <MenuItem icon="moon" label="Night" checked={notebook.pageTheme === 'dark'} onClick={() => { close(); setPageLook({ pageTheme: 'dark' }); }} />
-              <MenuItem icon="image" label="Invert PDF pages at night" checked={!!notebook.invertPdf} onClick={() => setPageLook({ invertPdf: notebook.invertPdf ? undefined : true })} />
-              <MenuSeparator />
-              <MenuLabel>Apple Pencil</MenuLabel>
-              <MenuItem
-                icon="tablet"
-                label="Use iPad scrolling"
-                checked={settings.systemScroll !== false}
-                onClick={() => update({ systemScroll: settings.systemScroll === false })}
-              />
-              {fastInkSupported() && (
-                <MenuItem
-                  icon="pen"
-                  label="High refresh ink (experimental)"
-                  checked={!!settings.fastInk}
-                  onClick={() => update({ fastInk: !settings.fastInk })}
+        <div className="top-group">
+          <RecordingsButton notebook={notebook} open={recordingsOpen} onOpenChange={setRecordingsOpen} />
+          <div className="top-pill">
+            <button className="top-button" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={undo}>
+              <Icon name="undo" size={23} />
+            </button>
+            <button className="top-button" aria-label="Redo" title="Redo" disabled={!canRedo} onClick={redo}>
+              <Icon name="redo" size={23} />
+            </button>
+          </div>
+          <div className="top-pill">
+            <MenuButton
+              className="top-button"
+              label="Add"
+              width={270}
+              menu={(close) => (
+                <>
+                  <MenuItem icon="plus" label="Blank page at the end" onClick={() => { close(); void addPage(db, notebook.id).then(() => sync.syncSoon()); }} />
+                  <MenuItem icon="image" label="Picture" onClick={() => { close(); pictureInputRef.current?.click(); }} />
+                  <MenuItem icon="fileImport" label={addingPdf ? 'Adding PDF…' : 'PDF pages at the end'} disabled={addingPdf} onClick={() => { close(); pdfInputRef.current?.click(); }} />
+                  <MenuItem
+                    icon="board"
+                    label="Whiteboard page at the end"
+                    onClick={() => {
+                      close();
+                      void addPage(db, notebook.id)
+                        .then(async (added) => {
+                          if (added) await db.pages.update(added.id, { width: 1600, height: 1600, template: 'dotted', grows: true, updatedAt: Date.now(), dirty: 1 });
+                          sync.syncSoon();
+                          setNotice('Whiteboard page added. It grows as you write near its edges.');
+                        });
+                    }}
+                  />
+                </>
+              )}
+            >
+              <Icon name="plus" size={24} />
+            </MenuButton>
+            <MenuButton
+              className="top-button"
+              label="Share and export"
+              width={270}
+              menu={(close) => (
+                <>
+                  <MenuItem icon="download" label="Export as PDF" onClick={() => { close(); void exportPdf(); }} />
+                  <MenuItem icon="pages" label="Export selected pages" onClick={() => { close(); setExporting({}); }} />
+                  <MenuItem icon="image" label="Export current page as image" onClick={() => { close(); void exportVisiblePagePng(); }} />
+                  {!hiddenIsOpen() && <MenuSeparator />}
+                  {!hiddenIsOpen() && <MenuItem icon="link" label="Share view-only link" onClick={() => { close(); setSharing(true); }} />}
+                </>
+              )}
+            >
+              <Icon name="share" size={23} />
+            </MenuButton>
+            <MenuButton
+              className="top-button"
+              label="More"
+              width={290}
+              menu={(close) => (
+                <EditorMenu
+                  close={close}
+                  zoom={zoom}
+                  onZoom={(d) => zoomTo(d === 0 ? 1 : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomRef.current * (d > 0 ? 1.25 : 0.8))))}
+                  onFind={() => setFindOpen(true)}
+                  onRecord={() => setRecordingsOpen(true)}
+                  onZoomWindow={() => setZoomPage((z) => (z ? null : visiblePageId() ?? null))}
+                  onPresent={startPresenting}
+                  onBookmark={() => addBookmark(notebook, visiblePageId())}
+                  onRename={() => setRenaming(true)}
+                  onPageOptions={() => {
+                    const id = visiblePageId();
+                    if (id) void loadPage(db, id).then((p) => p && setPageMenu(p));
+                  }}
+                  pageTheme={notebook.pageTheme}
+                  onPageTheme={(pageTheme) => setPageLook({ pageTheme })}
+                  invertPdf={!!notebook.invertPdf}
+                  onInvertPdf={() => setPageLook({ invertPdf: notebook.invertPdf ? undefined : true })}
+                  systemScroll={settings.systemScroll !== false}
+                  onSystemScroll={() => update({ systemScroll: settings.systemScroll === false })}
+                  fastInk={fastInkSupported() ? !!settings.fastInk : undefined}
+                  onFastInk={() => update({ fastInk: !settings.fastInk })}
+                  hoverPalette={settings.hoverPalette}
+                  onHoverPalette={() => update({ hoverPalette: !settings.hoverPalette })}
+                  diagnostics={showDiagnostics}
+                  onDiagnostics={() => {
+                    diagnostics.enabled = !diagnostics.enabled;
+                    setShowDiagnostics(diagnostics.enabled);
+                  }}
                 />
               )}
-              <MenuItem icon="pen" label="Hover palette" checked={settings.hoverPalette} onClick={() => update({ hoverPalette: !settings.hoverPalette })} />
-              <MenuItem
-                icon="info"
-                label="Pencil diagnostics"
-                checked={showDiagnostics}
-                onClick={() => {
-                  close();
-                  diagnostics.enabled = !diagnostics.enabled;
-                  setShowDiagnostics(diagnostics.enabled);
-                }}
-              />
-            </>
-          )}
-        >
-          <Icon name="more" size={22} />
-        </MenuButton>
+            >
+              <Icon name="more" size={24} />
+            </MenuButton>
+          </div>
+          <ZoomBadge zoom={zoom} onReset={() => zoomTo(1)} />
+        </div>
         <input
           ref={pdfInputRef}
           type="file"
@@ -1307,10 +1276,8 @@ export function NotebookEditor({
         addSlot={addSlot}
         removeSlot={removeSlot}
         moveSlot={moveSlot}
-        undo={undo}
-        redo={redo}
-        canUndo={canUndo}
-        canRedo={canRedo}
+        guide={guideKind}
+        onGuide={toggleGuide}
         layout={paletteLayout}
         setLayout={setPaletteLayout}
         onSelectAll={() => pageAction({ action: 'selectAll', files: [] })}
@@ -1523,102 +1490,33 @@ export function NotebookEditor({
       )}
 
       {pageMenu && (
-        <Modal title="Page options" onClose={() => setPageMenu(null)}>
-          <label className="field-label">Paper</label>
-          <div className="menu-list">
-            {(Object.keys(TEMPLATE_LABELS) as PaperTemplate[]).map((t) => (
-              <button
-                key={t}
-                className={pageMenu.template === t ? 'selected' : ''}
-                onClick={() => {
-                  void setPageTemplate(db, pageMenu.id, t).then(() => sync.syncSoon());
-                  setPageMenu(null);
-                }}
-              >
-                {TEMPLATE_LABELS[t]}
-              </button>
-            ))}
-          </div>
-          <label className="field-label">Size</label>
-          <div className="menu-list">
-            <button
-              onClick={() => {
-                setSizingPage(pageMenu);
-                setPageMenu(null);
-              }}
-            >
-              <Icon name="pages" size={18} /> {describeSize(pageMenu)}
-            </button>
-          </div>
-          <div className="menu-list">
-            <button
-              onClick={() => {
-                void addPage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon());
-                setPageMenu(null);
-              }}
-            >
-              Insert page after
-            </button>
-            <button
-              onClick={() => {
-                const page = pageMenu;
-                setPageMenu(null);
-                void loadPage(db, page.id).then((full) => {
-                  if (full) setClip({ kind: 'pages', pages: [full] });
-                  setNotice('Page copied. Paste it from Pages in any notebook.');
-                });
-              }}
-            >
-              Copy page
-            </button>
-            {getClip()?.kind === 'pages' && (
-              <button
-                onClick={() => {
-                  const clip = getClip();
-                  const at = pageIds.indexOf(pageMenu.id) + 1;
-                  setPageMenu(null);
-                  if (clip?.kind === 'pages') {
-                    void pastePages(db, clip.pages, notebook.id, at).then((ids) => {
-                      sync.syncSoon();
-                      setNotice(`Pasted ${ids.length} page${ids.length === 1 ? '' : 's'}`);
-                    });
-                  }
-                }}
-              >
-                Paste page{(() => {
-                  const clip = getClip();
-                  return clip?.kind === 'pages' && clip.pages.length > 1 ? `s (${clip.pages.length})` : '';
-                })()} after this page
-              </button>
-            )}
-            <button
-              onClick={() => {
-                setCopyingPage(pageMenu);
-                setPageMenu(null);
-              }}
-            >
-              Copy page to another notebook…
-            </button>
-            <button
-              onClick={() => {
-                setPageMenu(null);
-                setPagesOpen(true);
-              }}
-            >
-              All pages…
-            </button>
-            <button
-              className="danger-text"
-              disabled={pageIds.length <= 1}
-              onClick={() => {
-                if (confirm('Delete this page?')) void deletePage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon());
-                setPageMenu(null);
-              }}
-            >
-              Delete page
-            </button>
-          </div>
-        </Modal>
+        <PageOptions
+          page={pageMenu}
+          index={pageIds.indexOf(pageMenu.id)}
+          total={pageIds.length}
+          onPaper={(t) => void setPageTemplate(db, pageMenu.id, t).then(() => sync.syncSoon())}
+          onSize={() => setSizingPage(pageMenu)}
+          onInsert={() => void addPage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon())}
+          onCopy={() =>
+            void loadPage(db, pageMenu.id).then((full) => {
+              if (full) setClip({ kind: 'pages', pages: [full] });
+              setNotice('Page copied. Paste it from Pages in any notebook.');
+            })
+          }
+          copied={copiedPages.length}
+          onPaste={() =>
+            void pastePages(db, copiedPages, notebook.id, pageIds.indexOf(pageMenu.id) + 1).then((ids) => {
+              sync.syncSoon();
+              setNotice(`Pasted ${ids.length} page${ids.length === 1 ? '' : 's'}`);
+            })
+          }
+          onCopyTo={() => setCopyingPage(pageMenu)}
+          onAllPages={() => setPagesOpen(true)}
+          onDelete={() => {
+            if (confirm('Delete this page?')) void deletePage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon());
+          }}
+          onClose={() => setPageMenu(null)}
+        />
       )}
     </div>
   );

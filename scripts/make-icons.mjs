@@ -51,7 +51,7 @@ export const IPADS = [
   [1032, 1376], [1024, 1366], [834, 1210], [834, 1194], [820, 1180], [834, 1112], [810, 1080], [768, 1024], [744, 1133],
 ];
 mkdirSync('public/launch', { recursive: true });
-for (const [theme, color] of [['light', '#FFFFFF'], ['dark', '#141A21']]) {
+for (const [theme, color] of [['light', '#FFFFFF'], ['dark', '#111214']]) {
   for (const [w, h] of IPADS) {
     for (const [cw, ch] of [[w, h], [h, w]]) {
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${cw}" height="${ch}"><rect width="100%" height="100%" fill="${color}"/></svg>`;

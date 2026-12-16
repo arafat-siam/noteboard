@@ -78,17 +78,15 @@ export function useEmptySpaceTap(enabled: boolean, scrollerRef: RefObject<HTMLEl
 }
 
 /**
- * Slides the top bar up out of view and then removes it from the layout (so the pages get the
- * room), or brings it back. The bar stays mounted (a recording in its button keeps going). The
- * scroll position is shifted by the bar's height so the page doesn't jump.
+ * Slides the top buttons up out of view, or brings them back. They float over the pages, so the
+ * pages stay where they are. They stay mounted (a recording in progress keeps going).
  */
-export function useSlideAwayBar(hidden: boolean, barRef: RefObject<HTMLElement | null>, scrollerRef: RefObject<HTMLElement | null>) {
+export function useSlideAwayBar(hidden: boolean, barRef: RefObject<HTMLElement | null>) {
   const shownAs = useRef(hidden);
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar || shownAs.current === hidden) return;
     shownAs.current = hidden;
-    const scroller = scrollerRef.current;
     if (hidden) {
       const anim = bar.animate(
         [
@@ -99,20 +97,15 @@ export function useSlideAwayBar(hidden: boolean, barRef: RefObject<HTMLElement |
       );
       // A timer, not onfinish: animations don't advance while the page is in the background.
       const timer = window.setTimeout(() => {
-        const h = bar.offsetHeight;
         bar.style.display = 'none';
         anim.cancel();
-        if (scroller) scroller.scrollTop = Math.max(0, scroller.scrollTop - h);
       }, SLIDE_MS);
       return () => {
         window.clearTimeout(timer);
         anim.cancel();
       };
     }
-    if (bar.style.display === 'none') {
-      bar.style.display = '';
-      if (scroller) scroller.scrollTop += bar.offsetHeight;
-    }
+    bar.style.display = '';
     bar.animate(
       [
         { transform: 'translateY(-100%)', opacity: 0 },
@@ -121,5 +114,5 @@ export function useSlideAwayBar(hidden: boolean, barRef: RefObject<HTMLElement |
       { duration: SLIDE_MS, easing: 'ease-out' },
     );
     return undefined;
-  }, [hidden, barRef, scrollerRef]);
+  }, [hidden, barRef]);
 }

@@ -3,8 +3,11 @@ import type { DashStyle, PenStyle, TextFont } from '../model/types';
 import type { BrushKind } from './brushes';
 import type { ShapeToolKind } from './shapeTool';
 
-export const PEN_COLORS = ['#1c1c1e', '#2f6fde', '#d93025', '#1e8e3e', '#f29900', '#9334e6', '#12a4af', '#8d6e63', '#ffffff'];
+export const PEN_COLORS = ['#1c1c1e', '#2f6fde', '#d93025', '#1e8e3e', '#f29900', '#9334e6', '#12a4af', '#e4719b', '#8d6e63', '#8b9098', '#ffffff'];
+/** One tap away in the toolbar. */
+export const QUICK_PEN_COLORS = PEN_COLORS.slice(0, 3);
 export const HIGHLIGHTER_COLORS = ['#ffe14d', '#7cf29c', '#7cd4ff', '#ff9ad5', '#ffb86b', '#c9a7ff'];
+export const QUICK_HIGHLIGHTER_COLORS = ['#ffe14d', '#7cf29c', '#ff9ad5'];
 export const TAPE_COLORS = ['#f4b400', '#5b8def', '#34a853', '#ea4335', '#a142f4', '#607d8b', '#1c1c1e', '#ff8fb1'];
 export const PEN_SIZE_RANGE = { min: 0.5, max: 16, step: 0.1 };
 export const HIGHLIGHTER_SIZE_RANGE = { min: 6, max: 48, step: 1 };

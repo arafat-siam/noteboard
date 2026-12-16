@@ -4,7 +4,6 @@ import { db } from '../db/db';
 import { moveItems } from '../db/library';
 import type { ID } from '../model/types';
 import { act, useLibrary } from './useLibrary';
-import { FolderGlyph } from './Dialogs';
 import { closeHidden } from '../hidden';
 import { Brand, ChangeHiddenPasscodeDialog } from './HiddenNotes';
 import { AccountButton } from './AccountButton';
@@ -12,7 +11,7 @@ import { readDragIds } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { SettingsDialog } from './SettingsDialog';
 
-export function Sidebar({ route, onNavigate, hidden }: { route: Route; onNavigate: (r: Route) => void; /** Showing the hidden notes. */ hidden: boolean }) {
+export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; onNavigate: (r: Route) => void; onClose: () => void; /** Showing the hidden notes. */ hidden: boolean }) {
   const library = useLibrary();
   const [expanded, setExpanded] = useState<Set<ID>>(new Set());
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -55,31 +54,35 @@ export function Sidebar({ route, onNavigate, hidden }: { route: Route; onNavigat
       .map((f) => {
         const hasChildren = library.folders.some((c) => c.parentId === f.id);
         const open = expanded.has(f.id);
+        const count = library.visible.filter((i) => i.parentId === f.id).length;
         return (
           <div key={f.id}>
             <div
               className={`tree-item ${isActive({ view: 'library', folderId: f.id }) ? 'active' : ''} ${dropTarget === f.id ? 'drop-target' : ''}`}
-              style={{ paddingLeft: 4 + depth * 14 }}
+              style={{ paddingLeft: depth * 16 }}
               {...dropProps(f.id, f.id)}
             >
-              <button
-                className={`disclosure ${hasChildren ? '' : 'hidden'}`}
-                aria-label={open ? 'Collapse' : 'Expand'}
-                onClick={() =>
-                  setExpanded((s) => {
-                    const next = new Set(s);
-                    if (next.has(f.id)) next.delete(f.id);
-                    else next.add(f.id);
-                    return next;
-                  })
-                }
-              >
-                <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
-              </button>
               <button className="tree-label" onClick={() => onNavigate({ view: 'library', folderId: f.id })}>
-                <FolderGlyph color={f.color} size={18} />
-                <span>{f.name}</span>
+                <span className="folder-dot" style={{ background: f.color }} />
+                <span className="nav-label">{f.name}</span>
+                {count > 0 && <span className="count">{count}</span>}
               </button>
+              {hasChildren && (
+                <button
+                  className="disclosure"
+                  aria-label={open ? `Collapse ${f.name}` : `Expand ${f.name}`}
+                  onClick={() =>
+                    setExpanded((s) => {
+                      const next = new Set(s);
+                      if (next.has(f.id)) next.delete(f.id);
+                      else next.add(f.id);
+                      return next;
+                    })
+                  }
+                >
+                  <Icon name={open ? 'chevronDown' : 'chevronRight'} size={16} />
+                </button>
+              )}
             </div>
             {open && tree(f.id, depth + 1)}
           </div>
@@ -90,13 +93,18 @@ export function Sidebar({ route, onNavigate, hidden }: { route: Route; onNavigat
 
   return (
     <aside className="sidebar">
-      <Brand hidden={hidden} />
+      <div className="sidebar-head">
+        <Brand hidden={hidden} />
+        <button className="icon-button" aria-label="Hide the sidebar" onClick={onClose}>
+          <Icon name="sidebar" size={22} />
+        </button>
+      </div>
       <nav className="nav-group" aria-label="Library">
         <div className={`drop-zone ${dropTarget === 'root' ? 'drop-target' : ''}`} {...dropProps('root', null)}>
-          {navItem('library', 'All notebooks', { view: 'library', folderId: null }, counts.notebooks)}
+          {navItem('notebook', 'All notes', { view: 'library', folderId: null }, counts.notebooks)}
         </div>
-        {navItem('clock', 'Recents', { view: 'recents' })}
-        {navItem('star', 'Favorites', { view: 'favorites' }, counts.favorites)}
+        {navItem('clock', 'Recent', { view: 'recents' })}
+        {navItem('star', 'Favourites', { view: 'favorites' }, counts.favorites)}
         {navItem('trash', 'Trash', { view: 'trash' }, library?.trashed.length)}
       </nav>
 
