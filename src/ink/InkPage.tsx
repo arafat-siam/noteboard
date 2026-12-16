@@ -77,6 +77,7 @@ import {
   type TextToolSettings,
 } from "./palette";
 import { templateStyle } from "./templates";
+import { warmInk } from "./warm";
 import type { DashStyle, PenStyle, TextContent } from "../model/types";
 import {
   boxCorners,
@@ -174,6 +175,8 @@ export interface ToolSettings {
   fingerDraws: boolean;
   /** Hold the hovering Pencil still to open the quick tool palette. */
   hoverPalette: boolean;
+  /** Fingers scroll with the iPad's own scrolling (on unless turned off). */
+  systemScroll?: boolean;
   /** Show the hover cursor for pens (on unless turned off; the eraser ring always shows). */
   hoverPreview?: boolean;
   /** Pen type used by the pen tool. */
@@ -321,6 +324,10 @@ const LASER_LIFE_MS = 900;
 const VIEW_MARGIN = 0.3;
 /** Of the 2 × VIEW_MARGIN screens of extra canvas, this much goes ahead of the scrolling. */
 const VIEW_MARGIN_AHEAD = 0.48;
+/** Ink of pages within this many screens is prepared ahead of scrolling there (see warm.ts). */
+const WARM_SCREENS = 4;
+/** When zoomed in, the PDF is redrawn for the new place once scrolling has paused this long. */
+const PDF_SETTLE_MS = 140;
 /** iPad Safari refuses canvases above ~16.7M pixels; stay well under per canvas. */
 const MAX_CANVAS_PIXELS = 10_000_000;
 /**
@@ -431,6 +438,13 @@ export function InkPage({
     task: null,
     generation: 0,
   });
+  /** The part of the PDF page on the PDF canvas, and the part being drawn now. */
+  const pdfShownRef = useRef<CanvasRegion | null>(null);
+  const pdfPendingRef = useRef<CanvasRegion | null>(null);
+  const pdfTimerRef = useRef<number | null>(null);
+  const scrolledAtRef = useRef(0);
+  /** The ink last handed to warm.ts. */
+  const warmedRef = useRef<Stroke[] | null>(null);
   const [pdfMissing, setPdfMissing] = useState(false);
   /** Links inside the imported PDF page (tap with a finger to follow). */
   const [pdfLinkAreas, setPdfLinkAreas] = useState<PdfLinkArea[]>([]);
@@ -491,15 +505,59 @@ export function InkPage({
     };
   }, []);
 
-  /** Draws the visible part of the PDF page; the previous image stays until the new one is ready. */
-  const renderPdf = useCallback(async () => {
-    const doc = pdfDocRef.current;
-    const region = regionRef.current;
+  /** Puts the PDF canvas where its picture belongs at the current zoom. */
+  const placePdf = useCallback(() => {
     const target = pdfCanvasRef.current;
-    if (!doc || !region || !target || !background) return;
+    const shown = pdfShownRef.current;
+    if (!target || !shown) return;
+    target.style.left = `${shown.x * scale}px`;
+    target.style.top = `${shown.y * scale}px`;
+    target.style.width = `${(target.width / shown.k) * scale}px`;
+    target.style.height = `${(target.height / shown.k) * scale}px`;
+  }, [scale]);
+
+  /**
+   * Draws the PDF page behind the ink; the previous picture stays until the new one is ready.
+   * The whole page is drawn once when it fits a canvas at full sharpness, so scrolling never
+   * redraws it. Zoomed in further, only the area around the screen is drawn: scrolling then
+   * waits for a pause (`settle`) as long as the picture still covers what is on screen.
+   */
+  const renderPdf = useCallback(async (settle?: Rect) => {
+    const doc = pdfDocRef.current;
+    const ink = regionRef.current;
+    const target = pdfCanvasRef.current;
+    if (!doc || !ink || !target || !background) return;
+    const region: CanvasRegion =
+      pageWidth * pageHeight * ink.k * ink.k <= MAX_CANVAS_PIXELS
+        ? { x: 0, y: 0, width: pageWidth, height: pageHeight, k: ink.k }
+        : ink;
+    const same = (a: CanvasRegion | null) =>
+      !!a &&
+      a.x === region.x &&
+      a.y === region.y &&
+      a.width === region.width &&
+      a.height === region.height &&
+      Math.abs(a.k - region.k) < 1e-6;
+    if (pdfTimerRef.current != null) clearTimeout(pdfTimerRef.current);
+    pdfTimerRef.current = null;
+    if (pdfPendingRef.current ? same(pdfPendingRef.current) : same(pdfShownRef.current))
+      return;
+    const covers = (a: CanvasRegion | null) =>
+      !!a && !!settle && Math.abs(a.k - region.k) < 1e-6 && contains(a, settle);
+    if (covers(pdfPendingRef.current) || covers(pdfShownRef.current)) {
+      const whenStill = () => {
+        pdfTimerRef.current = null;
+        if (performance.now() - scrolledAtRef.current < PDF_SETTLE_MS)
+          pdfTimerRef.current = window.setTimeout(whenStill, PDF_SETTLE_MS);
+        else void renderPdfRef.current();
+      };
+      pdfTimerRef.current = window.setTimeout(whenStill, PDF_SETTLE_MS);
+      return;
+    }
     const state = pdfRenderRef.current;
     state.task?.cancel();
     const generation = ++state.generation;
+    pdfPendingRef.current = region;
     const pixelWidth = Math.max(1, Math.ceil(region.width * region.k));
     const pixelHeight = Math.max(1, Math.ceil(region.height * region.k));
     try {
@@ -516,15 +574,29 @@ export function InkPage({
       if (generation !== state.generation) return;
       target.width = pixelWidth;
       target.height = pixelHeight;
-      target.style.left = `${region.x * scale}px`;
-      target.style.top = `${region.y * scale}px`;
-      target.style.width = `${(pixelWidth / region.k) * scale}px`;
-      target.style.height = `${(pixelHeight / region.k) * scale}px`;
+      pdfShownRef.current = region;
+      placePdfRef.current();
       target.getContext("2d")!.drawImage(canvas, 0, 0);
+      canvas.width = canvas.height = 0; // Safari frees canvas memory late: let go of it now
     } catch {
       // Cancelled by a newer render, or a broken page: keep whatever is showing.
+    } finally {
+      if (generation === state.generation) pdfPendingRef.current = null;
     }
-  }, [background, scale]);
+  }, [background, pageWidth, pageHeight]);
+  const renderPdfRef = useRef(renderPdf);
+  renderPdfRef.current = renderPdf;
+  const placePdfRef = useRef(placePdf);
+  placePdfRef.current = placePdf;
+  /** Stops drawing the PDF and forgets what is on its canvas. */
+  const dropPdf = useCallback(() => {
+    if (pdfTimerRef.current != null) clearTimeout(pdfTimerRef.current);
+    pdfTimerRef.current = null;
+    pdfRenderRef.current.task?.cancel();
+    pdfRenderRef.current.generation++;
+    pdfPendingRef.current = null;
+    pdfShownRef.current = null;
+  }, []);
 
   /** Sizes the canvases to the visible part of the page (+ margin) at full screen sharpness. */
   const layout = useCallback(
@@ -577,13 +649,25 @@ export function InkPage({
         (c): c is HTMLCanvasElement => !!c,
       );
       if (right <= left || bottom <= top) {
+        // Coming up soon: have its ink ready before it has to be drawn.
+        const away = Math.max(pr.top - sr.bottom, sr.top - pr.bottom);
+        if (
+          away < sr.height * WARM_SCREENS &&
+          warmedRef.current !== strokesRef.current
+        ) {
+          warmedRef.current = strokesRef.current;
+          warmInk(strokesRef.current);
+        }
         // Far from view: free the canvas memory.
         if (regionRef.current) {
-          for (const c of canvases) c.width = c.height = 0;
-          pdfRenderRef.current.task?.cancel();
-          pdfRenderRef.current.generation++;
-          if (pdfCanvasRef.current)
-            pdfCanvasRef.current.width = pdfCanvasRef.current.height = 0;
+          // Their size on the page too: left at an earlier zoom it would stick out past the page
+          // and let the view scroll sideways into nothing.
+          if (pdfCanvasRef.current) canvases.push(pdfCanvasRef.current);
+          for (const c of canvases) {
+            c.width = c.height = 0;
+            c.style.width = c.style.height = "0px";
+          }
+          dropPdf();
           regionRef.current = null;
           paintedRef.current = { region: null, ids: new Set() };
         }
@@ -657,6 +741,8 @@ export function InkPage({
         ) {
           if (live && (live.width !== 0) !== onScreen && !gestureRef.current)
             fitLive(current);
+          // A PDF redraw is waiting for the scroll to pause: check it still covers the screen.
+          if (pdfTimerRef.current != null) void renderPdf(visible);
           return;
         }
       }
@@ -741,9 +827,10 @@ export function InkPage({
         liveCtx?.clearRect(0, 0, pixelWidth, pixelHeight);
         paintInk(true);
       }
-      void renderPdf();
+      placePdf();
+      void renderPdf(force ? undefined : visible);
     },
-    [scroller, scale, dpr, pageWidth, pageHeight, paintInk, renderPdf],
+    [scroller, scale, dpr, pageWidth, pageHeight, paintInk, renderPdf, placePdf, dropPdf],
   );
 
   // Always the layout for the zoom being shown: the editor asks for a relayout from its own
@@ -767,6 +854,7 @@ export function InkPage({
     void getPdf(db, background.fileId).then((doc) => {
       if (!alive) return;
       pdfDocRef.current = doc;
+      dropPdf();
       setPdfMissing(!doc);
       void renderPdf();
       if (doc)
@@ -784,9 +872,9 @@ export function InkPage({
     });
     return () => {
       alive = false;
-      pdfRenderRef.current.task?.cancel();
+      dropPdf();
     };
-  }, [background, renderPdf, pdfAvailable]);
+  }, [background, renderPdf, pdfAvailable, dropPdf]);
 
   // Re-layout when zoom changes (before paint, so nothing flashes) …
   useLayoutEffect(() => {
@@ -798,6 +886,7 @@ export function InkPage({
     if (!scroller) return;
     let raf: number | null = null;
     const onScroll = () => {
+      scrolledAtRef.current = performance.now();
       if (raf == null) {
         raf = requestAnimationFrame(() => {
           raf = null;

@@ -738,6 +738,11 @@ button.link.muted {
   user-select: none;
   -webkit-touch-callout: none;
 }
+/* The iPad may scroll here (see "Fingers" in NotebookEditor): never while the Pencil is near. */
+.pages-scroll[data-pan='system'],
+.pages-scroll[data-pan='system'] .ink-page {
+  touch-action: pan-x pan-y;
+}
 .pages {
   display: flex;
   flex-direction: column;

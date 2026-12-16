@@ -181,12 +181,60 @@ function tapePattern(ctx: CanvasRenderingContext2D, color: string): CanvasPatter
 const pathCache = new Map<string, Path2D>();
 const MAX_CACHE = 20_000;
 
+/** Adds to a cache, dropping the entries unused for longest (never all at once: that froze). */
+function remember<T>(cache: Map<string, T>, id: string, value: T): void {
+  if (cache.size >= MAX_CACHE) {
+    let drop = MAX_CACHE / 20;
+    for (const key of cache.keys()) {
+      if (drop-- <= 0) break;
+      cache.delete(key);
+    }
+  }
+  cache.set(id, value);
+}
+
+/** Same curve as outlineToSvgPath, built directly: writing and re-reading SVG text was most of the cost. */
+function outlineToPath(outline: number[][]): Path2D {
+  const path = new Path2D();
+  const n = outline.length;
+  if (n < 3) return path;
+  let [px, py] = outline[0] as [number, number];
+  let [x, y] = outline[1] as [number, number];
+  path.moveTo((px + x) / 2, (py + y) / 2);
+  for (let i = 1; i <= n; i++) {
+    px = x;
+    py = y;
+    const q = outline[(i + 1) % n]!;
+    x = q[0]!;
+    y = q[1]!;
+    path.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+  }
+  path.closePath();
+  return path;
+}
+
+/** What is filled for a stroke (see strokeSvgPath, which exports use). */
+function strokePath(stroke: Stroke, complete: boolean): Path2D {
+  if (stroke.tool === 'tape' || (stroke.dash && stroke.tool === 'pen')) return new Path2D(strokeSvgPath(stroke, complete));
+  return outlineToPath(strokeOutline(stroke, complete));
+}
+
+/** Works out a stroke's outline ahead of drawing it (see warm.ts). */
+export function prepareStroke(stroke: Stroke): void {
+  if (isBoxItem(stroke)) return;
+  cachedBounds(stroke);
+  cachedPath(stroke);
+}
+
 function cachedPath(stroke: Stroke): Path2D {
   let path = pathCache.get(stroke.id);
-  if (!path) {
-    path = new Path2D(strokeSvgPath(stroke));
-    if (pathCache.size >= MAX_CACHE) pathCache.clear();
+  if (path) {
+    // Most recently used goes last, so eviction takes what has not been on screen for longest.
+    pathCache.delete(stroke.id);
     pathCache.set(stroke.id, path);
+  } else {
+    path = strokePath(stroke, true);
+    remember(pathCache, stroke.id, path);
   }
   return path;
 }
@@ -244,7 +292,7 @@ function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: bool
     drawTextStroke(ctx, stroke);
     return;
   }
-  const path = live ? new Path2D(strokeSvgPath(stroke, false)) : cachedPath(stroke);
+  const path = live ? strokePath(stroke, false) : cachedPath(stroke);
   if (stroke.tool === 'tape') {
     drawTape(ctx, stroke, path);
     return;
@@ -313,8 +361,7 @@ function cachedBounds(stroke: Stroke): [number, number, number, number] {
     }
     const pad = strokeReach(stroke);
     b = [minX - pad, minY - pad, maxX + pad, maxY + pad];
-    if (boundsCache.size >= MAX_CACHE) boundsCache.clear();
-    boundsCache.set(stroke.id, b);
+    remember(boundsCache, stroke.id, b);
   }
   return b;
 }

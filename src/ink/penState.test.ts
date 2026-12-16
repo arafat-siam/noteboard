@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isPalmSized, likelyPalm, moveSlop, notePen, penActiveWithin, shouldRestoreView } from './penState';
+import { isPalmSized, likelyPalm, moveSlop, notePen, penActiveWithin, shouldRestoreView, touchOwner } from './penState';
 
 const touch = (clientX: number, clientY: number, width = 1) => ({ clientX, clientY, width, height: width });
 
@@ -41,5 +41,19 @@ describe('view when the Pencil lands', () => {
     expect(shouldRestoreView({ ...palm, scrolledPx: 300 })).toBe(false);
     expect(shouldRestoreView({ ...palm, ageMs: 4000 })).toBe(false);
     expect(shouldRestoreView({ ...palm, zoomed: true })).toBe(false);
+  });
+});
+
+describe('who handles a touch', () => {
+  const finger = { systemScroll: true, palm: false, suspect: false, onSelection: false, others: 0 };
+  it('lets the iPad scroll only for one plain finger', () => {
+    expect(touchOwner(finger)).toBe('system');
+    expect(touchOwner({ ...finger, systemScroll: false })).toBe('app');
+    expect(touchOwner({ ...finger, others: 1 })).toBe('app');
+  });
+  it('never lets the writing hand or a selection drag scroll natively', () => {
+    expect(touchOwner({ ...finger, suspect: true })).toBe('app');
+    expect(touchOwner({ ...finger, palm: true })).toBe('ignore');
+    expect(touchOwner({ ...finger, onSelection: true })).toBe('page');
   });
 });

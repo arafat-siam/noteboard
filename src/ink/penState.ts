@@ -22,6 +22,8 @@ export const PALM_GUARD_MS = 1500;
 
 /** For this long after writing, a touch next to the last ink may still be the writing hand. */
 const WRITING_HAND_MS = 8000;
+/** A shorter time for choosing our own careful scrolling over the iPad's smoother one. */
+export const CAREFUL_SCROLL_MS = 4000;
 /** Touches wider than this (CSS px) are a palm or the side of the hand, never a fingertip. */
 const PALM_WIDTH = 80;
 
@@ -37,9 +39,9 @@ export function isPalmSized(e: Contact): boolean {
  * beside or below where the Pencil just wrote (a hand rests there, for left and right handers).
  * Only a hint: such a touch can still scroll, it just has to move further first.
  */
-export function likelyPalm(e: Contact): boolean {
+export function likelyPalm(e: Contact, within = WRITING_HAND_MS): boolean {
   if (isPalmSized(e)) return true;
-  if (!lastPenAt || !penActiveWithin(WRITING_HAND_MS)) return false;
+  if (!lastPenAt || !penActiveWithin(within)) return false;
   const dx = Math.abs(e.clientX - lastPenAt.x);
   const dy = e.clientY - lastPenAt.y;
   return dx < 350 && dy > -60 && dy < 400;
@@ -48,6 +50,29 @@ export function likelyPalm(e: Contact): boolean {
 /** How far (CSS px) a touch must move before it scrolls or zooms the page. */
 export function moveSlop(e: Contact): number {
   return likelyPalm(e) ? 36 : 8;
+}
+
+/**
+ * Who handles a touch that just landed on the pages:
+ * - 'system': the iPad scrolls (its own glide and bounce, and no stutter while the app is busy),
+ * - 'app': our own scrolling and pinch zoom,
+ * - 'page': the page itself (a finger moving the selection): no scrolling at all,
+ * - 'ignore': the palm.
+ */
+export type TouchOwner = 'system' | 'app' | 'page' | 'ignore';
+export function touchOwner(t: {
+  /** The page area currently lets the iPad scroll. */
+  systemScroll: boolean;
+  palm: boolean;
+  /** Probably the writing hand: needs our own, more careful start (moveSlop). */
+  suspect: boolean;
+  onSelection: boolean;
+  /** Other touches already handled by the app (a second finger makes a pinch). */
+  others: number;
+}): TouchOwner {
+  if (t.palm) return 'ignore';
+  if (t.onSelection && !t.others) return 'page';
+  return t.systemScroll && !t.suspect && !t.others ? 'system' : 'app';
 }
 
 /** The view when a finger gesture began, and the view now. */

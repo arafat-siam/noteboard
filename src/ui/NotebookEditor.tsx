@@ -22,7 +22,7 @@ import { PageSlot } from './PageSlot';
 import { TEMPLATE_LABELS } from '../ink/templates';
 import { PAGE_WIDTH, newId, type Page, type PaperTemplate, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
-import { isPalmSized, moveSlop, PALM_GUARD_MS, penActiveWithin, shouldRestoreView } from '../ink/penState';
+import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, shouldRestoreView, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
 import { Modal, PromptDialog } from './Dialogs';
@@ -494,8 +494,13 @@ export function NotebookEditor({
   }, [undo, redo, selectTool, selectSlot]);
 
   // ---- Fingers: scroll with momentum, pinch to zoom, two/three-finger tap = undo/redo -------
-  // The page area has `touch-action: none`, so Safari can never turn a Pencil stroke into a
-  // scroll (which cancels or breaks strokes). Finger scrolling is implemented here instead.
+  // One plain finger is scrolled by the iPad itself (`data-pan="system"`), which stays smooth
+  // while the app is busy. Whenever the Pencil hovers, writes or has just lifted, the area goes
+  // back to `touch-action: none`, so Safari can never turn a Pencil stroke into a scroll (which
+  // cancels or breaks strokes); fingers are then scrolled here, with palm protection. Pinches are
+  // always handled here. `touchOwner` decides for each touch.
+  const updatePan = useRef<() => void>(() => {});
+  useEffect(() => updatePan.current(), [settings.fingerDraws, settings.systemScroll]);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   /** Scroll position to apply together with a pinch's new zoom (see the layout effect below). */
@@ -553,6 +558,37 @@ export function NotebookEditor({
     // Where the view was when the current finger gesture began, so a palm that landed just
     // before the Pencil can be undone (it would otherwise zoom or scroll the page).
     let before: { zoom: number; left: number; top: number; at: number } | null = null;
+
+    /** Something other than the iPad handles the touches now on the glass: it must not scroll. */
+    let claimed = false;
+    /** One of them is moving the selection: no scrolling or pinch until it lifts. */
+    let blocked = false;
+    /** The iPad is scrolling with the finger now on the glass. */
+    let systemPanning = false;
+    /** Fingers (not the Pencil) on the glass, and whether a pinch is followed by touch events. */
+    let onGlass = 0;
+    let adopted = false;
+    let panTimer: number | null = null;
+    updatePan.current = () => {
+      if (panTimer != null) clearTimeout(panTimer);
+      panTimer = null;
+      const on = settingsRef.current.systemScroll !== false && !settingsRef.current.fingerDraws;
+      const penNear = penActiveWithin(PALM_GUARD_MS) || hoveredWithin(400);
+      const want = on && !penNear ? 'system' : 'app';
+      if (el.dataset.pan !== want) el.dataset.pan = want;
+      if (on && penNear) panTimer = window.setTimeout(() => updatePan.current(), 300);
+    };
+    updatePan.current();
+    /** The Pencil is here: from now on no touch may start the iPad's scrolling. */
+    const penNear = () => {
+      if (el.dataset.pan !== 'app') el.dataset.pan = 'app';
+      if (panTimer == null) panTimer = window.setTimeout(() => updatePan.current(), 300);
+    };
+    const onSelection = (e: PointerEvent) => {
+      if ((e.target as Element | null)?.closest?.('[data-handle]')) return true;
+      const r = el.querySelector('.selection-box')?.getBoundingClientRect();
+      return !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    };
 
     const stopInertia = () => {
       if (inertia != null) cancelAnimationFrame(inertia);
@@ -628,17 +664,19 @@ export function NotebookEditor({
       // Touching a menu or slider on the page is not a scroll or the palm.
       if (isControl(e.target)) return;
       if (e.pointerType === 'pen') {
+        penNear();
         // The Pencil wins: any finger gesture still going stops. If it was the palm landing just
         // before the Pencil, its small nudge is undone; a finished scroll stays where it is.
         const restore =
           before &&
           shouldRestoreView({
-            touching: fingers.size,
+            touching: Math.max(fingers.size, onGlass),
             ageMs: performance.now() - before.at,
             scrolledPx: Math.hypot(el.scrollLeft - before.left, el.scrollTop - before.top),
             zoomed: Math.abs(zoomRef.current - before.zoom) > 0.001,
           });
         fingers.clear();
+        adopted = false;
         pan = null;
         stopInertia();
         tap = null;
@@ -651,18 +689,34 @@ export function NotebookEditor({
         return;
       }
       // While writing (and for a moment after), touches are the palm: ignore them.
-      if (e.pointerType !== 'touch' || penActiveWithin(PALM_GUARD_MS) || isPalmSized(e)) return;
+      if (e.pointerType !== 'touch') return;
+      const owner = touchOwner({
+        systemScroll: el.dataset.pan === 'system',
+        palm: penActiveWithin(PALM_GUARD_MS) || isPalmSized(e),
+        suspect: likelyPalm(e, CAREFUL_SCROLL_MS),
+        onSelection: !settingsRef.current.fingerDraws && onSelection(e),
+        others: Math.max(fingers.size, onGlass),
+      });
+      // Read by the touchstart that follows this event.
+      if (owner !== 'system') claimed = true;
+      if (owner === 'page') blocked = true;
+      if (owner === 'ignore' || blocked || adopted) return;
       stopInertia();
       slop = fingers.size === 0 ? moveSlop(e) : Math.max(slop, moveSlop(e));
       if (fingers.size === 0) before = { zoom: zoomRef.current, left: el.scrollLeft, top: el.scrollTop, at: performance.now() };
       fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       tap = tap ? { ...tap, fingers: Math.max(tap.fingers, fingers.size) } : { fingers: 1, start: performance.now(), travel: 0 };
-      if (fingers.size === 1) startPan();
-      else if (fingers.size === 2) startPinch();
+      if (fingers.size === 1) {
+        if (owner === 'app') startPan();
+      } else if (fingers.size === 2) startPinch();
     };
 
     const onMove = (e: PointerEvent) => {
-      const prev = fingers.get(e.pointerId);
+      if (e.pointerType === 'pen') penNear();
+      else if (!adopted) moveFinger(e.pointerId, e);
+    };
+    const moveFinger = (id: number, e: Pick<PointerEvent, 'clientX' | 'clientY' | 'width' | 'height'>) => {
+      const prev = fingers.get(id);
       if (!prev) return;
       if (penActiveWithin(0)) {
         fingers.clear();
@@ -670,7 +724,7 @@ export function NotebookEditor({
         return;
       }
       const p = { x: e.clientX, y: e.clientY };
-      fingers.set(e.pointerId, p);
+      fingers.set(id, p);
       if (tap) tap.travel += Math.hypot(p.x - prev.x, p.y - prev.y);
 
       if (pinch && fingers.size >= 2) {
@@ -707,7 +761,12 @@ export function NotebookEditor({
     };
 
     const onUp = (e: PointerEvent) => {
-      if (!fingers.has(e.pointerId)) return;
+      if (adopted || !fingers.has(e.pointerId)) return;
+      if (e.type === 'pointercancel') {
+        // The iPad took this finger over to scroll.
+        systemPanning = true;
+        tap = null;
+      }
       fingers.delete(e.pointerId);
       if (pinch && fingers.size < 2) {
         endPinch();
@@ -754,11 +813,62 @@ export function NotebookEditor({
     const claimTouch = (e: TouchEvent) => {
       const target = e.target as Element | null;
       if (target?.closest?.('button, input, select, textarea, a, label')) return;
-      const stylus = [...e.changedTouches].some((t) => (t as Touch & { touchType?: string }).touchType === 'stylus');
-      if (stylus || target instanceof HTMLCanvasElement) e.preventDefault();
+      const stylus = [...e.changedTouches].some(isStylus);
+      if (stylus && e.type === 'touchstart' && !e.cancelable) holdStill();
+      if ((stylus || claimed || target instanceof HTMLCanvasElement) && e.cancelable) e.preventDefault();
     };
-    el.addEventListener('touchstart', claimTouch, { passive: false });
-    el.addEventListener('touchmove', claimTouch, { passive: false });
+    const isStylus = (t: Touch) => (t as Touch & { touchType?: string }).touchType === 'stylus';
+    const fingerTouches = (e: TouchEvent) => [...e.touches].filter((t) => !isStylus(t));
+    /**
+     * The Pencil landed while the page was still gliding: Safari then no longer asks before
+     * scrolling with it. Scrolling is switched off until the Pencil lifts, so it still only writes.
+     */
+    let held = false;
+    const holdStill = () => {
+      held = true;
+      el.style.overflow = 'hidden';
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      claimTouch(e);
+      const touches = fingerTouches(e);
+      onGlass = touches.length;
+      adoptPinch(touches);
+    };
+    /**
+     * Two fingers while the iPad is already scrolling: their pointer events have ended, so the
+     * pinch is followed through touch events instead.
+     */
+    const adoptPinch = (touches: Touch[]) => {
+      if (touches.length !== 2 || !systemPanning || adopted || blocked || penActiveWithin(PALM_GUARD_MS)) return;
+      fingers.clear();
+      for (const t of touches) fingers.set(t.identifier, { x: t.clientX, y: t.clientY });
+      adopted = claimed = true;
+      pan = tap = null;
+      slop = 8;
+      startPinch();
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      claimTouch(e);
+      if (!adopted) adoptPinch(fingerTouches(e));
+      if (!adopted) return;
+      for (const t of [...e.changedTouches]) moveFinger(t.identifier, { clientX: t.clientX, clientY: t.clientY, width: 1, height: 1 });
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      onGlass = fingerTouches(e).length;
+      if (adopted && onGlass < 2) {
+        if (pinch) endPinch();
+        fingers.clear();
+      }
+      if (onGlass === 0) adopted = claimed = blocked = systemPanning = false;
+      if (held && ![...e.touches].some(isStylus)) {
+        held = false;
+        el.style.overflow = '';
+      }
+    };
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    el.addEventListener('touchcancel', onTouchEnd);
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
@@ -770,8 +880,12 @@ export function NotebookEditor({
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
-      el.removeEventListener('touchstart', claimTouch);
-      el.removeEventListener('touchmove', claimTouch);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      if (panTimer != null) clearTimeout(panTimer);
+      el.style.overflow = '';
     };
   }, [undo, redo, scrollEl]);
 
@@ -1039,6 +1153,12 @@ export function NotebookEditor({
               <MenuItem icon="image" label="Invert PDF pages at night" checked={!!notebook.invertPdf} onClick={() => setPageLook({ invertPdf: notebook.invertPdf ? undefined : true })} />
               <MenuSeparator />
               <MenuLabel>Apple Pencil</MenuLabel>
+              <MenuItem
+                icon="tablet"
+                label="Use iPad scrolling"
+                checked={settings.systemScroll !== false}
+                onClick={() => update({ systemScroll: settings.systemScroll === false })}
+              />
               <MenuItem icon="pen" label="Hover palette" checked={settings.hoverPalette} onClick={() => update({ hoverPalette: !settings.hoverPalette })} />
               <MenuItem
                 icon="info"
