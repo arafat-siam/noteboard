@@ -2,10 +2,14 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// Production is served from https://arafat-siam.github.io/noteboard/ ; a design preview build
-// (NOTEBOARD_BASE=/noteboard/preview/) from https://arafat-siam.github.io/noteboard/preview/
+const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
+
+// The same build runs on two hosts (docs/HOSTING.md):
+// - GitHub Pages: https://arafat-siam.github.io/noteboard/ (a design preview build,
+//   NOTEBOARD_BASE=/noteboard/preview/, at https://arafat-siam.github.io/noteboard/preview/)
+// - Vercel (sets VERCEL=1 while building): served from the root of its address.
 export default defineConfig(({ command }) => ({
-  base: (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.NOTEBOARD_BASE || (command === 'build' ? '/noteboard/' : '/'),
+  base: env.NOTEBOARD_BASE || (command !== 'build' || env.VERCEL ? '/' : '/noteboard/'),
   plugins: [
     react(),
     VitePWA({

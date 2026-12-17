@@ -9,7 +9,7 @@ The owner has no iPad/web development background — Claude does all development
 - Dexie (IndexedDB) + `dexie-react-hooks` for the local database
 - `perfect-freehand` (ink outlines), `pdf-lib` (PDF export, lazy-loaded)
 - Vitest + `fake-indexeddb` for tests
-- Hosted on GitHub Pages at https://arafat-siam.github.io/noteboard/ (deployed by CI on every push to main)
+- Hosted on GitHub Pages at https://arafat-siam.github.io/noteboard/ (deployed by CI on every push to main) and on Vercel (served from `/`: `VERCEL=1` picks the base in vite.config.ts; `vercel.json`, only main/redesign build via `scripts/vercel-ignore.sh`). Each address is a separate app on the iPad; notes move between them only through Drive. See docs/HOSTING.md.
 - The earlier native Swift version is archived on the `native-swift` branch — don't touch it unless asked.
 
 ## Layout

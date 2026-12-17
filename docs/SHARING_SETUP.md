@@ -17,7 +17,7 @@ so we lock it to your website and to Google Drive only. It costs nothing.
 2. **+ Create credentials** → **API key**. A key appears (starts with `AIza…`). Click **Edit API key**
    (or the key's name in the list).
 3. **Name**: `Noteboard shared links`.
-4. **Application restrictions** → **Websites** → **Add** → `https://arafat-siam.github.io/*`
+4. **Application restrictions** → **Websites** → **Add** → `https://arafat-siam.github.io/*` (and `https://noteboard.vercel.app/*` if you also use Vercel, see docs/HOSTING.md)
    → **Done**.
 5. **API restrictions** → **Restrict key** → tick **Google Drive API** → **OK**.
 6. **Save**. Copy the key.

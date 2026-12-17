@@ -29,6 +29,7 @@ This takes about 10 minutes and costs nothing. You only do it once.
 4. **Authorized redirect URIs** → Add URI:
    - `https://arafat-siam.github.io/noteboard/`
    - `http://localhost:5173/`
+   - Also hosting on Vercel? Add its address in both lists too (see docs/HOSTING.md).
 5. Click **Create**. Copy the **Client ID** (looks like `1234…apps.googleusercontent.com`).
    You do **not** need the client secret.
 
