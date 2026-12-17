@@ -5,7 +5,7 @@ The same code runs on two hosts. Each push to `main` updates both:
 | Host | Address | Works with a private repo? |
 |---|---|---|
 | GitHub Pages | https://arafat-siam.github.io/noteboard/ | Only with GitHub Pro (paid) |
-| Vercel (free Hobby plan) | https://noteboard.vercel.app/ (or whatever name Vercel gives the project) | Yes |
+| Vercel (free Hobby plan) | https://mynoteboard.vercel.app/ | Yes |
 
 Nothing in the code has to change to switch. The build picks its own path: `/noteboard/` on
 GitHub Pages, `/` on Vercel (`vite.config.ts`). You only choose which address you open on the iPad.
@@ -28,8 +28,8 @@ GitHub Pages, `/` on Vercel (`vite.config.ts`). You only choose which address yo
    - If it isn't listed: click **Adjust GitHub App Permissions** (or **Install**), choose
      **Only select repositories** → `noteboard` → **Save**, then return to Vercel.
 6. Click **Import** next to `noteboard`.
-7. **Project Name**: `noteboard`. That name gives the address `noteboard.vercel.app`. If the name
-   is taken, Vercel will use a different address; use that address everywhere below.
+7. **Project Name**: `mynoteboard` (gives the address `mynoteboard.vercel.app`). If a name is
+   taken, Vercel uses a different address; use that address everywhere below.
 8. **Framework Preset** should say **Vite**. Leave Build and Output settings as they are;
    `vercel.json` in the repo sets them.
 9. Open **Environment Variables** and add both values. Copy them from
@@ -47,8 +47,8 @@ Without this, Google sign-in fails on the Vercel address.
 
 1. Open https://console.cloud.google.com/auth/clients (check the project at the top is your Noteboard project).
 2. Click your client (**Noteboard web**).
-3. **Authorized JavaScript origins** → **Add URI** → `https://noteboard.vercel.app`
-4. **Authorized redirect URIs** → **Add URI** → `https://noteboard.vercel.app/` (with the slash at the end)
+3. **Authorized JavaScript origins** → **Add URI** → `https://mynoteboard.vercel.app`
+4. **Authorized redirect URIs** → **Add URI** → `https://mynoteboard.vercel.app/` (with the slash at the end)
 5. Click **Save**. It can take a few minutes to start working.
 
 Keep the `github.io` entries. That way both addresses keep working and you can switch back anytime.
@@ -56,10 +56,10 @@ Keep the `github.io` entries. That way both addresses keep working and you can s
 ### 1c. Allow the new address for share links (only if you use sharing)
 1. Open https://console.cloud.google.com/apis/credentials
 2. Click your API key → **Application restrictions** → **Websites** → **Add** →
-   `https://noteboard.vercel.app/*` → **Done** → **Save**.
+   `https://mynoteboard.vercel.app/*` → **Done** → **Save**.
 
 ### 1d. Check it
-Open https://noteboard.vercel.app/ in Safari on the iPad. You should see an empty library with
+Open https://mynoteboard.vercel.app/ in Safari on the iPad. You should see an empty library with
 **Connect Google Drive**. Don't add it to the Home Screen yet; follow section 2 first.
 
 ---
@@ -100,6 +100,7 @@ Do this only after section 2 is done on every device.
 1. https://github.com/arafat-siam/noteboard/settings → scroll to **Danger Zone** →
    **Change repository visibility** → **Make private**.
 2. On the free GitHub plan, the `github.io` address then stops working. Vercel keeps working.
+   CI notices the repo is private and skips the GitHub Pages deploy, so pushes don't fail.
 3. To switch back to GitHub Pages later: make the repo public again (or get GitHub Pro), then
    check that https://github.com/arafat-siam/noteboard/settings/pages still shows
    **Source: GitHub Actions**, push any change, and follow section 2 towards the `github.io` address.
@@ -110,6 +111,31 @@ What else changes with a private repo:
   `wrapper/` changes) counts 10× per minute.
 - Build errors on GitHub need a login to read. Claude reads them with the `gh` command after a
   one-time `gh auth login` on your PC.
+
+---
+
+## 4. Publishing the Google sign-in (optional)
+
+While the Google app is in **Testing**, only the test users you listed can sign in. Publishing
+lets anyone with a Google account sign in. The public pages Google asks for are part of the site:
+- Home page: https://mynoteboard.vercel.app/about.html
+- Privacy policy: https://mynoteboard.vercel.app/privacy.html
+
+Noteboard asks only for `drive.file`, which Google counts as a non-sensitive permission, so no
+security review is needed. The steps are:
+
+1. **Prove you own the address.** Open https://search.google.com/search-console → **Add
+   property** → **URL prefix** → `https://mynoteboard.vercel.app/` → **Continue**. Choose
+   **HTML tag**, copy the `<meta name="google-site-verification" …>` line and give it to Claude,
+   who adds it to the site. After the deploy, click **Verify**. Use the same Google account that
+   owns the Google Cloud project.
+2. **Branding** (https://console.cloud.google.com/auth/branding): app name `Noteboard`, support
+   email, logo (optional; a logo means Google checks the branding before showing it), Application
+   home page and privacy policy links (above), **Authorized domains** → `mynoteboard.vercel.app`,
+   developer contact email → **Save**.
+3. **Audience** (https://console.cloud.google.com/auth/audience) → **Publish app** → **Confirm**.
+4. If the Branding page offers **Verify branding**, use it; Google then checks the name, logo
+   and pages (usually a few days). Sign-in works for everyone meanwhile.
 
 ---
 

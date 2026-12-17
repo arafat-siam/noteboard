@@ -54,7 +54,7 @@ jobs:
       # It's rebuilt whenever main is published. It shares the app's notes on the device, so it
       # must not change how notes are stored.
       - name: Build design preview
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !github.event.repository.private
         run: |
           if git rev-parse --verify --quiet origin/redesign >/dev/null; then
             git worktree add ../redesign origin/redesign
@@ -69,17 +69,18 @@ jobs:
 
       # The Noteboard Shell app, downloadable at https://arafat-siam.github.io/noteboard/NoteboardShell.swiftpm.zip
       - name: Package shell app
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !github.event.repository.private
         run: cd wrapper && zip -qr ../dist/NoteboardShell.swiftpm.zip NoteboardShell.swiftpm
 
       - uses: actions/upload-pages-artifact@v3
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !github.event.repository.private
         with:
           path: dist
 
   deploy:
-    # Publishes the app to https://arafat-siam.github.io/noteboard/
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # Publishes the app to https://arafat-siam.github.io/noteboard/ (only while the repo is public:
+    # free GitHub Pages needs a public repo; Vercel serves it otherwise, see docs/HOSTING.md)
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !github.event.repository.private
     needs: check
     runs-on: ubuntu-latest
     permissions:

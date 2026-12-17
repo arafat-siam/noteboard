@@ -113,7 +113,8 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 - Templates: Cornell / music / isometric are line templates (`templateLines`) drawn as SVG on screen and as lines in exports. Monthly planner (`src/ink/planner.ts`): locked text boxes/lines with page links.
 - Study: notebook `bookmarks` (merged like recordings, `deletedBookmarkIds`), Contents panel, flashcards over tape (`setTapeRevealed`).
 - Whiteboard pages: `page.grows`; ink near the right/bottom edge grows the page (merge keeps the larger size). Presentation mode: bars hidden, laser in hand.
-- CI annotations (`scripts/ci-run.sh`) are how build errors are read without GitHub login — keep using it for new CI steps.
+- CI annotations (`scripts/ci-run.sh`) are how build errors are read without GitHub login (only while the repo is public) — keep using it for new CI steps. The Pages deploy steps are skipped when the repo is private.
+- Public pages for Google's OAuth branding: `public/about.html` (home page) and `public/privacy.html` (+ `pages.css`). Keep the privacy policy true to what the app does: update it whenever the app starts sending data anywhere new or asks for another Google scope.
 
 ## Subagents (.claude/agents)
 | Agent | Use for |
