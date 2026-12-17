@@ -52,6 +52,16 @@ function start(): void {
   // Opened inside the Noteboard Shell's sign-in sheet: pass Google's answer back to the app.
   if (bounceToShellApp()) return;
 
+  // "Sign in with Google" on the home page (about.html) opens #/signin: go straight to Google,
+  // which returns to the app. Without Google set up, offline or already signed in, just open the app.
+  if (location.hash === '#/signin') {
+    history.replaceState(null, '', location.pathname + location.search);
+    if (isConfigured() && !getToken() && navigator.onLine) {
+      signIn();
+      return;
+    }
+  }
+
   const redirect = handleRedirect();
 
   // Google tokens last an hour and there is no backend to refresh them, so on launch we
