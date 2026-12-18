@@ -150,6 +150,20 @@ export function NotebookGlyph({ color, size = 32 }: { color: string; size?: numb
   );
 }
 
+/** A monthly planner in lists: a calendar sheet with its month. */
+export function PlannerGlyph({ color, month, size = 32 }: { color: string; month: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="planner-glyph">
+      <rect x="3" y="3" width="18" height="18" rx="3.4" fill="#fff" />
+      <path d="M3 8.4V6.4A3.4 3.4 0 0 1 6.4 3h11.2A3.4 3.4 0 0 1 21 6.4v2z" fill={color} />
+      <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="3.15" fill="none" stroke="#14161c" strokeOpacity="0.2" strokeWidth="0.5" />
+      <text x="12" y="17.2" textAnchor="middle" fontSize="7" fontWeight="700" fill="#1b1c1f">
+        {[...month].slice(0, 3).join('')}
+      </text>
+    </svg>
+  );
+}
+
 export function FolderGlyph({ color, size = 18 }: { color: string; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="folder-glyph">

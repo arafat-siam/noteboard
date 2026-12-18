@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { NoteboardDB } from '../db/db';
 import { loadPage } from '../db/pages';
-import { createMonthPlanner } from './planner';
+import { createMonthPlanner, plannerMonth } from './planner';
 
 describe('monthly planner', () => {
   it('makes a month page whose day numbers link to day pages that link back', async () => {
@@ -12,6 +12,8 @@ describe('monthly planner', () => {
     const month = (await loadPage(db, nb.pageIds[0]!))!;
     const links = month.strokes.filter((s) => s.link?.kind === 'page').map((s) => (s.link as { pageId: string }).pageId);
     expect(links).toEqual(nb.pageIds.slice(1));
+    expect(await plannerMonth(db, nb.pageIds[0]!)).toMatch(/^Feb/);
+    expect(await plannerMonth(db, nb.pageIds[1]!)).toBeNull();
     const day = (await loadPage(db, nb.pageIds[5]!))!;
     expect(day.strokes.some((s) => s.link?.kind === 'page' && s.link.pageId === nb.pageIds[0])).toBe(true);
     // Planner furniture is locked so it can't be moved or erased by accident.

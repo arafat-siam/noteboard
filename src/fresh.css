@@ -1484,7 +1484,7 @@ button.paper-choice:hover:not(:disabled) {
 /* List rows: one icon size for folders and notebooks, centred on the text */
 .tile.list .tile-main { min-height: 62px; padding-left: 4px; }
 .tile.list .tile-art { flex: none; width: 40px; height: 40px; }
-.tile.list :is(.folder-glyph, .notebook-glyph) { display: block; }
+.tile.list :is(.folder-glyph, .notebook-glyph, .planner-glyph) { display: block; }
 .tile.list .tile-text { padding: 0; }
 .doc-locked { width: 100%; }
 

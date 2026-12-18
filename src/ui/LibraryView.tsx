@@ -20,7 +20,7 @@ import {
 import { notebookPages } from '../db/pages';
 import { exportNotebookPdf, safeFilename, shareOrDownload } from '../export/exporters';
 import { COVER_COLORS, FOLDER_COLORS, type ID, type LibraryItem, type Notebook } from '../model/types';
-import { ColorRow, FolderGlyph, Modal, MoveDialog, NotebookGlyph, PromptDialog } from './Dialogs';
+import { ColorRow, FolderGlyph, Modal, MoveDialog, NotebookGlyph, PlannerGlyph, PromptDialog } from './Dialogs';
 import { NewNotebookDialog } from './NewNotebookDialog';
 import { act, pathOf, useLibrary, type LibraryState } from './useLibrary';
 import { importPdf } from '../pdf/pdf';
@@ -31,7 +31,7 @@ import { readDragIds, writeDragIds } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { MenuButton, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { searchText, type TextMatch } from '../search/textIndex';
-import { createMonthPlanner } from '../ink/planner';
+import { createMonthPlanner, plannerMonth } from '../ink/planner';
 import { onIndexChange } from '../search/indexer';
 import { NotebookLockDialog, UnlockNotebook } from './NotebookLockDialogs';
 import { ShareDialog } from './ShareDialog';
@@ -689,7 +689,7 @@ function Tile(props: {
               <span className="folder-front" />
             </div>
           ) : props.layout === 'list' ? (
-            <NotebookGlyph color={item.coverColor} size={34} />
+            <NotebookListIcon notebook={item} />
           ) : (
             <NotebookCover notebook={item} size={props.size} />
           )}
@@ -804,6 +804,12 @@ function NotebookCover({ notebook, size }: { notebook: Notebook; size: number })
       )}
     </div>
   );
+}
+
+function NotebookListIcon({ notebook }: { notebook: Notebook }) {
+  const first = notebook.lock ? undefined : notebook.pageIds[0];
+  const month = useLiveQuery(async () => (first ? await plannerMonth(db, first) : null), [first]);
+  return month ? <PlannerGlyph color={notebook.coverColor} month={month} size={34} /> : <NotebookGlyph color={notebook.coverColor} size={34} />;
 }
 
 function ItemMenu(props: {

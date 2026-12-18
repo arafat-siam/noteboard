@@ -7,6 +7,7 @@
 import { createNotebookFromPages } from '../db/library';
 import { applyStrokeChange } from '../db/pages';
 import type { NoteboardDB } from '../db/db';
+import { isPlannerLayout } from './selection';
 import { paddingFor } from './text';
 import { newId, PAGE_HEIGHT, PAGE_WIDTH, type ID, type Notebook, type Stroke, type StrokeLink } from '../model/types';
 
@@ -138,6 +139,14 @@ export function dayPage(date: Date, monthPageId: ID): Stroke[] {
   label(x, notes, 'Notes');
   out.push(...writingLines(x, RIGHT, notes + 24, end, 34));
   return out;
+}
+
+/** The month on a planner's first page ("May"), or null when the page is not a planner's. */
+export async function plannerMonth(db: NoteboardDB, pageId: ID): Promise<string | null> {
+  const printed = await db.strokes.where('pageId').equals(pageId).filter((s) => s.tool === 'text' && !!s.locked && isPlannerLayout(s)).toArray();
+  // The month is the first thing drawn; only the overview has a link for every day.
+  if (printed.filter((s) => s.link?.kind === 'page').length < 28) return null;
+  return printed.reduce((a, b) => (b.createdAt < a.createdAt ? b : a)).text?.content ?? null;
 }
 
 /** Creates the planner notebook for a month. */
