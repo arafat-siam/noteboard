@@ -7,9 +7,12 @@ const env = (globalThis as { process?: { env: Record<string, string | undefined>
 // The same build runs on two hosts (docs/HOSTING.md):
 // - GitHub Pages: https://arafat-siam.github.io/noteboard/ (a design preview build,
 //   NOTEBOARD_BASE=/noteboard/preview/, at https://arafat-siam.github.io/noteboard/preview/)
-// - Vercel (sets VERCEL=1 while building): served from the root of its address.
+// - Vercel (sets VERCEL=1 while building): the app at /app/ (built into dist/app), and the home
+//   page and privacy policy from site/ at the root (vercel.json).
 export default defineConfig(({ command }) => ({
-  base: env.NOTEBOARD_BASE || (command !== 'build' || env.VERCEL ? '/' : '/noteboard/'),
+  base: env.NOTEBOARD_BASE || (command !== 'build' ? '/' : env.VERCEL ? '/app/' : '/noteboard/'),
+  // Sign-in through the access server (api/) once it is set up in Vercel (docs/HOSTING.md).
+  define: { 'import.meta.env.VITE_ACCESS_SERVER': JSON.stringify(env.VERCEL && env.ADMIN_EMAIL ? '1' : '') },
   plugins: [
     react(),
     VitePWA({

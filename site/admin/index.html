@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Access requests – Noteboard</title>
+  <link rel="icon" type="image/svg+xml" href="/app/icon.svg" />
+  <link rel="stylesheet" href="/pages.css" />
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/app/"><img src="/app/icon.svg" alt="" width="32" height="32" />Noteboard</a>
+    <a class="button quiet" href="/app/">Open Noteboard</a>
+  </header>
+  <main class="page">
+    <h1>Access requests</h1>
+    <!-- The list comes from /api/admin, which answers the owner only. -->
+    <p class="muted" id="message" role="status">Loading…</p>
+    <p class="actions" id="signin" hidden><a class="button" href="/api/login">Sign in with Google</a></p>
+    <div id="lists" hidden>
+      <section class="group"><h2 id="waiting-title"></h2><div id="waiting"></div></section>
+      <section class="group"><h2 id="approved-title"></h2><div id="approved"></div></section>
+      <form class="add" id="add">
+        <input type="email" name="email" placeholder="Approve an e-mail address" aria-label="E-mail address to approve" required />
+        <button class="button quiet">Add</button>
+      </form>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var $ = function (id) { return document.getElementById(id); };
+      function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+      function say(text) { $('message').textContent = text; $('message').hidden = !text; }
+
+      // Everything people typed is shown as plain text (textContent), never as HTML.
+      function person(p) {
+        var row = el('div', 'person'), who = el('div');
+        who.append(el('div', 'name', p.name || p.email));
+        if (p.name) who.append(el('div', 'small', p.email));
+        if (p.reason) who.append(el('div', 'small', p.reason));
+        var buttons = el('div', 'buttons');
+        if (p.status === 'waiting') {
+          var ok = el('button', 'button', 'Approve');
+          ok.onclick = function () { send('approve', p.email, ok); };
+          buttons.append(ok);
+        }
+        var no = el('button', 'button quiet', p.status === 'waiting' ? 'Decline' : 'Remove');
+        no.onclick = function () {
+          var text = p.status === 'waiting' ? 'Decline the request of ' + p.email + '?' : 'Remove access for ' + p.email + '? Syncing stops within an hour. The notes on their device and in their Google Drive remain.';
+          if (confirm(text)) send('remove', p.email, no);
+        };
+        buttons.append(no);
+        row.append(who, buttons);
+        return row;
+      }
+
+      function show(people) {
+        ['waiting', 'approved'].forEach(function (status) {
+          var list = people.filter(function (p) { return p.status === status; });
+          $(status + '-title').textContent = (status === 'waiting' ? 'Waiting' : 'Approved') + ' (' + list.length + ')';
+          $(status).replaceChildren.apply($(status), list.length ? list.map(person) : [el('p', 'empty', status === 'waiting' ? 'No requests.' : 'Nobody yet.')]);
+        });
+        $('lists').hidden = false;
+        say('');
+      }
+
+      async function call(init) {
+        try {
+          var res = await fetch('/api/admin', init), body = await res.json();
+          if (res.ok) { show(body.people); return true; }
+          $('signin').hidden = res.status !== 401 && res.status !== 403;
+          say({ 401: 'Sign in with the owner’s Google account.', 403: 'This Google account is not the owner of Noteboard.' }[res.status] || 'The list is not available. Check the setup in Vercel, or try again.');
+        } catch (e) { say('No connection. Please try again.'); }
+        return false;
+      }
+
+      async function send(action, email, button) {
+        button.disabled = true;
+        var ok = await call({ method: 'POST', body: JSON.stringify({ action: action, email: email }) });
+        button.disabled = false;
+        return ok;
+      }
+
+      $('add').onsubmit = async function (e) {
+        e.preventDefault();
+        if (await send('approve', e.target.email.value.trim(), e.submitter || {})) e.target.reset();
+      };
+      call();
+    })();
+  </script>
+</body>
+</html>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getToken } from './auth';
+import { ensureToken } from './auth';
 import { DriveClient, type DriveAbout } from './drive';
 
 /** The Google account and storage figures, remembered on this device so they show offline too. */
@@ -36,10 +36,10 @@ export function useAccount(): { account: AccountInfo | null; loading: boolean; r
   const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(async (withUsage = false) => {
-    const token = getToken();
-    if (!token) return;
     setLoading(true);
     try {
+      const token = await ensureToken();
+      if (!token) return;
       const drive = new DriveClient(token);
       const [about, appUsed] = await Promise.all([drive.about(), withUsage ? drive.appUsage() : Promise.resolve(null)]);
       const next: AccountInfo = { ...about, appUsed: appUsed ?? read()?.appUsed ?? null, checkedAt: Date.now() };

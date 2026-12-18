@@ -1,6 +1,6 @@
 # Noteboard
 
-Handwriting note-taking **PWA** for iPad + Apple Pencil (GoodNotes/Drawboard class), installed from Safari via "Add to Home Screen". No App Store, no backend: data lives in IndexedDB on the device and syncs to the user's own **Google Drive**. Differentiators: precise ink and first-class folder organization.
+Handwriting note-taking **PWA** for iPad + Apple Pencil (GoodNotes/Drawboard class), installed from Safari via "Add to Home Screen". No App Store, no backend for notes: data lives in IndexedDB on the device and syncs to the user's own **Google Drive**. Differentiators: precise ink and first-class folder organization.
 
 The owner has no iPad/web development background — Claude does all development. Explain any manual step (GitHub settings, Google Cloud console, iPad) click by click.
 
@@ -9,7 +9,7 @@ The owner has no iPad/web development background — Claude does all development
 - Dexie (IndexedDB) + `dexie-react-hooks` for the local database
 - `perfect-freehand` (ink outlines), `pdf-lib` (PDF export, lazy-loaded)
 - Vitest + `fake-indexeddb` for tests
-- Hosted on GitHub Pages at https://arafat-siam.github.io/noteboard/ (deployed by CI on every push to main) and on Vercel (served from `/`: `VERCEL=1` picks the base in vite.config.ts; `vercel.json`, only main/redesign build via `scripts/vercel-ignore.sh`). Each address is a separate app on the iPad; notes move between them only through Drive. See docs/HOSTING.md.
+- Hosted on GitHub Pages at https://arafat-siam.github.io/noteboard/ (deployed by CI on every push to main) and on Vercel (app at `/app/`, home page/admin/privacy policy from `site/` at the root: `VERCEL=1` picks the base in vite.config.ts; `vercel.json`, only main/redesign build via `scripts/vercel-ignore.sh`). Each address is a separate app on the iPad; notes move between them only through Drive. See docs/HOSTING.md.
 - The earlier native Swift version is archived on the `native-swift` branch — don't touch it unless asked.
 
 ## Layout
@@ -18,6 +18,8 @@ src/model/types.ts      Data model (Folder, Notebook, Page, Stroke) — ink in p
 src/db/                 Dexie schema, library ops (folders/trash/move), page ops (+ tests)
 src/ink/                InkPage (Pencil input + canvas), render, shapes (recognition), geometry, templates
 src/sync/               Google auth (redirect token flow), Drive REST client, merge rules, SyncEngine
+api/[action].ts         Access server on Vercel: access requests, approval, Google sign-in, token renewal
+site/                   Home page, /admin/, privacy policy, and sw.js that retires the old root service worker
 src/hidden/             Hidden notes: encryption, vault, in-memory session, sync
 src/export/             PDF / PNG / JSON backup export & import, share sheet
 src/pdf/pdf.ts          PDF import (pdf.js, lazy-loaded), page background rendering per visible region
@@ -71,6 +73,9 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 - Local layout: each stroke is its own row in the Dexie `strokes` table (v3); `pages` rows hold no ink. Read/write whole pages with `loadPage` / `writePage` / `applyStrokeChange` in `src/db/pages.ts` (never `db.pages` for ink). Open pages apply own edits in memory via `onLocalEdit` and re-read only on outside changes (sync) — re-reading full pages after every line caused the hover-ghost freeze. Drive files still hold whole pages.
 - Storage: ink is stored at 0.01 page units / 0.001 pressure (`src/sync/compact.ts`, applied in `applyStrokeChange` and before upload); Drive data files are gzip JSON, and `readJson` still reads old plain-JSON files.
 - "Keep on this iPad only" (`src/sync/localOnly.ts`) is per device (meta `localOnlyIds`, covers folder contents): never pushed, excluded from library.json, existing Drive copies trashed via a removal queue. `src/sync/engine.test.ts` runs the real engine against a fake Drive with two devices — extend it for sync changes.
+- Access server (`api/[action].ts`, tested in `src/sync/access.test.ts`; docs/HOSTING.md section 5): on when `ADMIN_EMAIL` is set at build time on Vercel (`ACCESS_SERVER` in auth.ts); otherwise the old browser token flow. Get tokens for long work with `ensureToken()`. People are in Upstash Redis; the Google refresh token is only in an encrypted cookie. Never lock anyone out of notes on their device, also when access is removed.
+- Sync must come to an end: `quickCheck` keeps `listing` current from the changes feed (the folder is listed at launch and every 15 min); files it does not know that disappear are ignored (search's temporary OCR documents); rows that never upload (local-only, deleted) do not count as waiting; every Drive request has a time limit. "Syncing" shows only when there is work.
+- Google accounts: `checkAccount` compares `about().email` with meta `driveAccount`. Another account = state `account-changed`, nothing is sent until the user agrees (`useThisAccount` → `forgetDrive` marks everything as not uploaded). Drive ids are never reused across accounts; a 404 on update makes the file anew.
 - Google scope is `drive.file` only. No secrets in the repo (the OAuth client ID is public by design).
 - Text boxes are strokes with `tool: 'text'` (4 corners like pictures + `text` content/format, laid out in `src/ink/text.ts` and mapped onto the corners), so move/resize/rotate/undo/sync work unchanged. Editing replaces the stroke (new id). The editor's textarea is always in the DOM and focused synchronously in the pointer handler, otherwise iPad Safari won't open the keyboard. The eraser skips text and pictures.
 - Shapes tool (`src/ink/shapeTool.ts`) makes plain pen strokes (dense outline points, `brush: 'fineliner'`). `dash` ('dashed' | 'dotted') and `arrowStart/arrowEnd` are drawn from the centre line as filled M/L/Z paths, shared by screen and PDF export.
@@ -114,7 +119,7 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 - Study: notebook `bookmarks` (merged like recordings, `deletedBookmarkIds`), Contents panel, flashcards over tape (`setTapeRevealed`).
 - Whiteboard pages: `page.grows`; ink near the right/bottom edge grows the page (merge keeps the larger size). Presentation mode: bars hidden, laser in hand.
 - CI annotations (`scripts/ci-run.sh`) are how build errors are read without GitHub login (only while the repo is public) — keep using it for new CI steps. The Pages deploy steps are skipped when the repo is private.
-- Public pages for Google's OAuth branding: `public/about.html` (home page) and `public/privacy.html` (+ `pages.css`). Keep the privacy policy true to what the app does: update it whenever the app starts sending data anywhere new or asks for another Google scope.
+- Public pages for Google's OAuth branding: `site/index.html` (home page) and `site/privacy.html` (+ `pages.css`), Vercel only. Keep the privacy policy true to what the app does: update it whenever the app starts sending data anywhere new or asks for another Google scope.
 
 ## Subagents (.claude/agents)
 | Agent | Use for |

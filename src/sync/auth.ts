@@ -1,8 +1,11 @@
 import { GOOGLE_CLIENT_ID } from '../config';
 
 /**
- * Google sign-in without a backend: OAuth 2.0 token flow with a full-page redirect.
- * A redirect (rather than a popup) works reliably inside an installed iPad home-screen app.
+ * Google sign-in with a full-page redirect (rather than a popup), which works reliably inside an
+ * installed iPad home-screen app. Two ways, chosen when the site is built:
+ * - With the access server (Vercel, api/[action].ts): only approved people get in, and the
+ *   server renews the one-hour Drive token from an encrypted cookie, without leaving the app.
+ * - Without it (GitHub Pages, development): OAuth 2.0 token flow, straight from the browser.
  *
  * Scope `drive.file` only lets Noteboard see files it created itself — never the rest of
  * the user's Drive.
@@ -11,6 +14,12 @@ const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const TOKEN_KEY = 'noteboard.google.token';
 const STATE_KEY = 'noteboard.google.state';
 const CONNECTED_KEY = 'noteboard.google.connected';
+/** '1' while the access server holds a sign-in for this device. */
+const SESSION_KEY = 'noteboard.google.session';
+const ADMIN_KEY = 'noteboard.accessRequests';
+const ACCOUNT_KEY = 'noteboard.account';
+
+export const ACCESS_SERVER = import.meta.env.VITE_ACCESS_SERVER === '1';
 
 interface StoredToken {
   accessToken: string;
@@ -22,7 +31,7 @@ function redirectUri(): string {
 }
 
 export function isConfigured(): boolean {
-  return GOOGLE_CLIENT_ID.length > 0;
+  return ACCESS_SERVER || GOOGLE_CLIENT_ID.length > 0;
 }
 
 /** The user connected Google Drive on this device at some point (and hasn't disconnected). */
@@ -42,11 +51,68 @@ export function getToken(): string | null {
   }
 }
 
+/** The access server can renew the token without the user (see ensureToken). */
+export function hasSession(): boolean {
+  return ACCESS_SERVER && localStorage.getItem(SESSION_KEY) === '1';
+}
+
+/** How many people wait for access; null unless the owner is signed in. */
+export function accessRequests(): number | null {
+  const value = ACCESS_SERVER ? localStorage.getItem(ADMIN_KEY) : null;
+  return value === null ? null : Number(value);
+}
+
+/** Renewed this long before it runs out, so a long sync does not lose its token halfway. */
+const RENEW_BEFORE_MS = 10 * 60_000;
+let renewing: Promise<string | null> | null = null;
+
+/**
+ * The Drive token, renewed through the access server when needed. null = the user has to sign in.
+ * Throws when the server cannot be reached (try again later).
+ */
+async function renew(): Promise<string | null> {
+  const res = await fetch('/api/token', { method: 'POST', signal: AbortSignal.timeout(20_000) });
+  if (res.status === 401 || res.status === 403) {
+    // Signed out, or access was withdrawn. The notes on this device stay usable.
+    localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(ADMIN_KEY);
+    return null;
+  }
+  if (!res.ok) throw new Error('The sign-in service did not answer. Noteboard will try again.');
+  const body = (await res.json()) as { accessToken: string; expiresIn: number; waiting?: number };
+  // Signed out meanwhile.
+  if (!hasSession()) return null;
+  localStorage.setItem(TOKEN_KEY, JSON.stringify({ accessToken: body.accessToken, expiresAt: Date.now() + body.expiresIn * 1000 } satisfies StoredToken));
+  if (body.waiting === undefined) localStorage.removeItem(ADMIN_KEY);
+  else localStorage.setItem(ADMIN_KEY, String(body.waiting));
+  return body.accessToken;
+}
+
+export async function ensureToken(): Promise<string | null> {
+  const current = getToken();
+  if (!hasSession() || !navigator.onLine) return current;
+  if (current) {
+    const { expiresAt } = JSON.parse(localStorage.getItem(TOKEN_KEY)!) as StoredToken;
+    if (expiresAt - RENEW_BEFORE_MS > Date.now()) return current;
+  }
+  renewing ??= renew().finally(() => (renewing = null));
+  // A token that still works is good enough when the server cannot be reached.
+  return renewing.catch((error: unknown) => {
+    if (current) return current;
+    throw error;
+  });
+}
+
 /**
  * Sends the browser to Google. `silent` skips the consent screen when the user already
  * agreed before (Google still shows the account picker if it can't tell who is signed in).
  */
 export function signIn(silent = false): void {
+  if (ACCESS_SERVER) {
+    location.assign('/api/login');
+    return;
+  }
   // Inside the Noteboard Shell app, Google runs in the system sign-in sheet; the "shell." prefix
   // tells the page that opens there to hand the result back to the app (bounceToShellApp).
   const state = (window.noteboardShell ? SHELL_STATE_PREFIX : '') + crypto.randomUUID();
@@ -81,9 +147,11 @@ export function bounceToShellApp(): boolean {
 
 export function signOut(): void {
   const token = getToken();
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(CONNECTED_KEY);
-  if (token) {
+  for (const key of [TOKEN_KEY, CONNECTED_KEY, SESSION_KEY, ADMIN_KEY, ACCOUNT_KEY]) localStorage.removeItem(key);
+  if (ACCESS_SERVER) {
+    // Only this device: cancelling the sign-in at Google would sign out the other devices too.
+    void fetch('/api/logout', { method: 'POST', keepalive: true }).catch(() => undefined);
+  } else if (token) {
     void fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(
       () => undefined,
     );
@@ -98,6 +166,13 @@ export type RedirectResult = 'none' | 'signed-in' | 'needs-interaction' | 'error
 
 /** Call once at startup: picks up the token Google appended to the URL after sign-in. */
 export function handleRedirect(): RedirectResult {
+  if (ACCESS_SERVER && location.hash === '#signed-in') {
+    history.replaceState(null, '', location.pathname + location.search);
+    for (const key of [TOKEN_KEY, ADMIN_KEY, ACCOUNT_KEY]) localStorage.removeItem(key);
+    localStorage.setItem(SESSION_KEY, '1');
+    localStorage.setItem(CONNECTED_KEY, '1');
+    return 'signed-in';
+  }
   if (!location.hash.includes('access_token') && !location.hash.includes('error=')) return 'none';
   const params = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, '', location.pathname + location.search);

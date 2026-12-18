@@ -221,3 +221,17 @@ describe('flattened items sync', () => {
     }
   });
 });
+
+describe('two devices with different copies from the same moment', () => {
+  it('choose the same one, so they do not upload to each other for ever', () => {
+    const a = [folder({ name: 'A', updatedAt: 5 })];
+    const b = [folder({ name: 'B', updatedAt: 5 })];
+    expect(mergeLibrary(a, b).merged).toEqual(mergeLibrary(b, a).merged);
+  });
+
+  it('the order in which fields were written is not a change', () => {
+    const a = folder({});
+    const b = Object.fromEntries(Object.entries(a).reverse()) as unknown as Folder;
+    expect(mergeLibrary([a], [b])).toMatchObject({ localChanged: false, remoteChanged: false });
+  });
+});

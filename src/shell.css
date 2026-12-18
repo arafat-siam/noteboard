@@ -275,6 +275,10 @@
   text-align: left;
   color: var(--text);
 }
+a.menu-row {
+  color: inherit;
+  text-decoration: none;
+}
 .menu-row .icon {
   color: var(--muted);
 }

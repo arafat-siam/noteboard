@@ -63,7 +63,9 @@ export function mergeLibrary(local: LibraryItem[], remote: LibraryItem[]): Libra
       localChanged = true;
       continue;
     }
-    let winner: LibraryItem = l.updatedAt >= r.updatedAt ? l : r;
+    // Same time on both: pick by content, so that both devices choose the same copy. (When each
+    // kept its own, they uploaded the library to each other without end.)
+    let winner: LibraryItem = l.updatedAt === r.updatedAt ? (canonical(l) >= canonical(r) ? l : r) : l.updatedAt > r.updatedAt ? l : r;
     if (winner.kind === 'notebook' && l.kind === 'notebook' && r.kind === 'notebook') {
       const loser = winner === l ? r : l;
       // Pages added on either device are kept; pages deleted on either device stay deleted.
@@ -109,6 +111,14 @@ export function mergeLibrary(local: LibraryItem[], remote: LibraryItem[]): Libra
 }
 
 function sameItem(a: LibraryItem, b: LibraryItem): boolean {
-  const strip = (i: LibraryItem) => (i.kind === 'notebook' ? { ...i, lastOpenedAt: null } : i);
-  return JSON.stringify(strip(a)) === JSON.stringify(strip(b));
+  return canonical(a) === canonical(b);
+}
+
+/** The item as text, whatever order its fields were written in; without what is kept per device. */
+function canonical(item: LibraryItem): string {
+  return JSON.stringify(item.kind === 'notebook' ? { ...item, lastOpenedAt: null } : item, (_key, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value,
+  );
 }

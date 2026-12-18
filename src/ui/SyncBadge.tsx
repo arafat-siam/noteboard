@@ -73,8 +73,10 @@ export function SyncBadge({ compact = false }: { compact?: boolean }) {
           <Icon name="warning" size={16} /> Sign in to keep syncing
         </button>
       );
+    case 'account-changed':
+      return connected('warn', <Icon name="warning" size={16} />, compact ? 'Other account' : 'Another Google account', undefined, 'Open the account panel in the library to choose what happens with these notes.');
     case 'syncing':
-      return connected('', <Icon name="sync" size={16} className="spin" />, 'Syncing');
+      return connected('', <Icon name="sync" size={16} className="spin" />, status.total ? `Syncing ${status.done} of ${status.total}` : 'Syncing');
     case 'paused':
       return connected(
         'warn',

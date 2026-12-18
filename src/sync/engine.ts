@@ -1,6 +1,6 @@
 import type { NoteboardDB } from '../db/db';
 import type { LibraryItem, Page } from '../model/types';
-import { DriveAuthError, DriveClient, type DriveFile } from './drive';
+import { DriveAuthError, DriveClient, DriveError, type DriveFile } from './drive';
 import { mergeLibrary, mergePage, samePageContent } from './merge';
 import { EMPTY_PRESETS, mergePresets, readPresets, writePresets, type PresetState } from '../ink/presets';
 import { compactPage } from './compact';
@@ -8,7 +8,7 @@ import { loadPage, writePage, removePages } from '../db/pages';
 import { clearRemovalQueue, expandLocalOnly, getLocalOnlyRoots, takeRemovalQueue } from './localOnly';
 import { hiddenChangesWaiting, syncHidden } from '../hidden/sync';
 import { filesInUse, GONE_FILES, HIDDEN_HERE, isHiddenTombstone, rescuePages, rescueUnsynced } from '../hidden/transfer';
-import { forgetToken, getToken, isConfigured, wasConnected } from './auth';
+import { ensureToken, forgetToken, getToken, hasSession, isConfigured, wasConnected } from './auth';
 
 /**
  * Google Drive is Noteboard's database. Layout inside the visible "Noteboard" Drive folder:
@@ -27,7 +27,9 @@ export type SyncStatus =
   | { state: 'idle'; lastSyncedAt: number | null }
   /** The user paused automatic syncing ("Sync now" still works). */
   | { state: 'paused'; lastSyncedAt: number | null }
-  | { state: 'syncing' }
+  | { state: 'syncing'; done?: number; total?: number }
+  /** Signed in with another Google account than the one these notes are in: waits for the user. */
+  | { state: 'account-changed'; email: string; previous: string | null }
   | { state: 'offline'; lastSyncedAt: number | null }
   | { state: 'error'; message: string; lastSyncedAt: number | null };
 
@@ -69,8 +71,16 @@ const CHANGES_TOKEN = 'driveChangesToken';
 /** Even when the changes feed says nothing changed, list the folder this often. */
 const FULL_SYNC_EVERY_MS = 15 * 60_000;
 /** Files transferred at the same time. */
-const PARALLEL = 4;
+const PARALLEL = 6;
 const PERIODIC_SYNC_MS = 60_000;
+/** The Google account (e-mail) the bookkeeping below belongs to. */
+const DRIVE_ACCOUNT = 'driveAccount';
+
+class AccountChangedError extends Error {
+  constructor(readonly email: string, readonly previous: string | null) {
+    super('Signed in with another Google account.');
+  }
+}
 
 export class SyncEngine {
   private status: SyncStatus;
@@ -85,6 +95,10 @@ export class SyncEngine {
   private paused = readPaused();
   /** When the last complete sync finished (a full one is still done every so often). */
   private lastFullSync = 0;
+  /** What is in the Noteboard folder: listed once, then kept up to date from the changes feed. */
+  private listing: Map<string, DriveFile> | null = null;
+  /** The sign-in whose Google account was already checked. */
+  private checkedToken: string | null = null;
 
   constructor(private readonly db: NoteboardDB) {
     this.status = this.restingStatus();
@@ -107,7 +121,7 @@ export class SyncEngine {
 
   private restingStatus(): SyncStatus {
     if (!isConfigured()) return { state: 'not-configured' };
-    if (!getToken()) return wasConnected() ? { state: 'needs-sign-in' } : { state: 'signed-out' };
+    if (!getToken() && !hasSession()) return wasConnected() ? { state: 'needs-sign-in' } : { state: 'signed-out' };
     if (this.paused) return { state: 'paused', lastSyncedAt: this.lastSyncedAt };
     if (!navigator.onLine) return { state: 'offline', lastSyncedAt: this.lastSyncedAt };
     return { state: 'idle', lastSyncedAt: this.lastSyncedAt };
@@ -116,13 +130,18 @@ export class SyncEngine {
   /** Starts background syncing: on launch, after edits, periodically, and when coming back online. */
   start(): () => void {
     const onOnline = () => this.syncSoon(0);
-    const onVisible = () => document.visibilityState === 'visible' && this.syncSoon(0);
+    // The token is renewed even while syncing is paused, as sharing and search use it too.
+    const tick = () => {
+      void ensureToken().catch(() => undefined);
+      this.syncSoon(0);
+    };
+    const onVisible = () => document.visibilityState === 'visible' && tick();
     const onHidden = () => document.visibilityState === 'hidden' && !this.paused && void this.syncNow();
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisible);
     document.addEventListener('visibilitychange', onHidden);
-    const interval = setInterval(() => this.syncSoon(0), PERIODIC_SYNC_MS);
-    this.syncSoon(0);
+    const interval = setInterval(tick, PERIODIC_SYNC_MS);
+    tick();
     return () => {
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisible);
@@ -180,8 +199,7 @@ export class SyncEngine {
       this.again = true;
       return this.running;
     }
-    const token = getToken();
-    if (!isConfigured() || !token) {
+    if (!isConfigured() || (!getToken() && !hasSession())) {
       this.set(this.restingStatus());
       return;
     }
@@ -189,16 +207,22 @@ export class SyncEngine {
       this.set({ state: 'offline', lastSyncedAt: this.lastSyncedAt });
       return;
     }
-    this.set({ state: 'syncing' });
-    this.running = this.run(new DriveClient(token))
-      .then(() => {
-        this.lastSyncedAt = Date.now();
+    // The regular check for news stays quiet: "Syncing" shows only when there is something to do.
+    if (manual || !this.lastSyncedAt) this.set({ state: 'syncing' });
+    this.running = ensureToken()
+      .then(async (token) => {
+        if (token) {
+          await this.run(new DriveClient(token));
+          this.lastSyncedAt = Date.now();
+        }
         this.set(this.restingStatus());
       })
       .catch((error: unknown) => {
         if (error instanceof DriveAuthError) {
           forgetToken();
           this.set({ state: 'needs-sign-in' });
+        } else if (error instanceof AccountChangedError) {
+          this.set({ state: 'account-changed', email: error.email, previous: error.previous });
         } else if (!navigator.onLine || error instanceof TypeError) {
           this.set({ state: 'offline', lastSyncedAt: this.lastSyncedAt });
         } else {
@@ -238,8 +262,18 @@ export class SyncEngine {
   /** Anything on this device waiting to go up to Drive? */
   private async hasLocalChanges(): Promise<boolean> {
     const db = this.db;
-    if ((await db.pages.where('dirty').equals(1).count()) > 0) return true;
-    if ((await db.files.where('uploaded').equals(0).count()) > 0) return true;
+    // Pages that never go to Drive (kept on this iPad, or of deleted notebooks) do not count:
+    // they stay marked as changed, and made every check a full sync.
+    const items = await db.items.toArray();
+    const localOnly = expandLocalOnly(items, await getLocalOnlyRoots(db));
+    const deleted = new Set(items.filter((i) => i.deleted).map((i) => i.id));
+    const waits = (p: { notebookId: string }) => !localOnly.has(p.notebookId) && !deleted.has(p.notebookId);
+    if ((await db.pages.where('dirty').equals(1).filter(waits).count()) > 0) return true;
+    const newFiles = (await db.files.where('uploaded').equals(0).primaryKeys()) as string[];
+    if (newFiles.length) {
+      const keep = await this.filesOf(localOnly);
+      if (newFiles.some((id) => !keep.has(id))) return true;
+    }
     if (((await db.getMeta<string[]>('driveRemovalQueue')) ?? []).length > 0) return true;
     if (await hiddenChangesWaiting(db)) return true;
     const rev = (await db.getMeta<number>('libraryRev')) ?? 0;
@@ -259,25 +293,41 @@ export class SyncEngine {
     if (!token) return { unchanged: false, next: await drive.startPageToken().catch(() => null) };
     try {
       const { files, removed, next } = await drive.changesSince(token);
-      let foreign = removed > 0;
+      // Files this device still knows about. Others that disappeared do not matter: they are ones
+      // it deleted itself, or the temporary documents search makes to read handwriting (which
+      // used to start a full sync each time, which started the search again, without end).
+      const known = files.length || removed.length ? new Set((await db.sync.toArray()).map((r) => r.fileId)) : new Set<string>();
+      let foreign = removed.some((id) => id === rootId || known.has(id));
+      for (const id of removed) this.listing?.delete(id);
+      if (removed.includes(rootId)) this.listing = null;
       for (const f of files) {
-        if (foreign) break;
         if (f.id === rootId) {
-          if (f.trashed) foreign = true;
+          if (f.trashed) {
+            foreign = true;
+            this.listing = null;
+          }
           continue;
         }
         if (!f.parents?.includes(rootId)) continue;
+        if (f.trashed) {
+          this.listing?.delete(f.id);
+          if (known.has(f.id)) foreign = true;
+          continue;
+        }
+        this.listing?.set(f.id, { id: f.id, name: f.name, modifiedTime: f.modifiedTime, appProperties: f.appProperties });
         const key = f.name.startsWith(FILE_PREFIX) && f.appProperties?.fileId ? `${FILE_PREFIX}${f.appProperties.fileId}` : f.name;
         const seen = await db.sync.get(key);
-        if (!seen || seen.remoteModified !== f.modifiedTime || f.trashed) foreign = true;
+        if (!seen || seen.remoteModified !== f.modifiedTime) foreign = true;
       }
       if (!foreign && fresh && !(await this.hasLocalChanges())) {
         await db.setMeta(CHANGES_TOKEN, next);
         return { unchanged: true, next };
       }
+      if (!fresh) this.listing = null;
       return { unchanged: false, next };
     } catch {
       // Token expired or the changes feed isn't available: do a full sync and start over.
+      this.listing = null;
       return { unchanged: false, next: await drive.startPageToken().catch(() => null) };
     }
   }
@@ -296,49 +346,171 @@ export class SyncEngine {
 
   private async run(drive: DriveClient): Promise<void> {
     const db = this.db;
-    let rootId = await db.getMeta<string>('driveRootId');
-    if (!rootId) {
-      rootId = await drive.ensureRootFolder();
-      await db.setMeta('driveRootId', rootId);
-    }
+    await this.checkAccount(drive);
+    const rootId = await this.rootFolder(drive);
 
     const check = await this.quickCheck(drive, rootId);
     if (check.unchanged) return;
+    this.set({ state: 'syncing' });
     await this.fullSync(drive, rootId);
     // Only after a complete sync: the next check starts from here.
     if (check.next) await db.setMeta(CHANGES_TOKEN, check.next);
     this.lastFullSync = Date.now();
   }
 
-  private async fullSync(drive: DriveClient, rootId: string): Promise<void> {
-    const db = this.db;
-    let remoteFiles: DriveFile[];
-    let libraryForcePush = false;
-    try {
-      remoteFiles = await drive.listFolder(rootId);
-    } catch (error) {
-      // The folder may have been deleted by the user; recreate it on the next run.
-      await db.setMeta('driveRootId', undefined);
-      throw error;
+  private async rootFolder(drive: DriveClient): Promise<string> {
+    let rootId = await this.db.getMeta<string>('driveRootId');
+    if (!rootId) {
+      rootId = await drive.ensureRootFolder();
+      await this.db.setMeta('driveRootId', rootId);
     }
+    return rootId;
+  }
+
+  /** PDFs, pictures and the like used on the pages of these notebooks. */
+  private async filesOf(notebooks: ReadonlySet<string>): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!notebooks.size) return out;
+    const pages = await this.db.pages.where('notebookId').anyOf([...notebooks]).toArray();
+    for (const p of pages) if (p.background) out.add(p.background.fileId);
+    if (pages.length) {
+      const ink = await this.db.strokes.where('pageId').anyOf(pages.map((p) => p.id)).toArray();
+      for (const s of ink) if (s.image) out.add(s.image.fileId);
+    }
+    return out;
+  }
+
+  /**
+   * File ids, the folder and the "already uploaded" marks belong to one Google account. With
+   * another account they lead nowhere (error 404), and notes marked as uploaded would silently
+   * be missing there. So every new sign-in is checked, and notes never move to another account
+   * unless the user agrees (`useThisAccount`).
+   */
+  private async checkAccount(drive: DriveClient): Promise<void> {
+    const token = getToken();
+    if (token && token === this.checkedToken) return;
+    const db = this.db;
+    const { email } = await drive.about();
+    const previous = (await db.getMeta<string>(DRIVE_ACCOUNT)) ?? null;
+    let changed = previous !== null && previous !== email;
+    if (previous === null) {
+      // Synced before accounts were remembered: see whether the known files are in this Drive.
+      const rows = await db.sync.toArray();
+      if (rows.length) {
+        const rootId = await this.rootFolder(drive);
+        const here = new Set(
+          (await drive.listFolder(rootId).catch((error: unknown) => {
+            if (error instanceof DriveError && error.status === 404) return [];
+            throw error;
+          })).map((f) => f.id),
+        );
+        const missing = rows.filter((r) => !here.has(r.fileId));
+        changed = missing.length === rows.length;
+        if (!changed && missing.length) await this.uploadAgain(missing.map((r) => r.key));
+      }
+    }
+    if (changed) {
+      const empty = (await db.items.filter((i) => !i.deleted).count()) === 0 && (await db.vault.count()) === 0;
+      if (!empty) throw new AccountChangedError(email, previous);
+      await this.forgetDrive();
+    }
+    await db.setMeta(DRIVE_ACCOUNT, email);
+    this.checkedToken = token;
+  }
+
+  /** The user chose to keep the notes on this device in the Google account now signed in. */
+  async useThisAccount(): Promise<void> {
+    const status = this.status;
+    if (status.state !== 'account-changed') return;
+    await this.forgetDrive();
+    await this.db.setMeta(DRIVE_ACCOUNT, status.email);
+    await this.syncNow(true);
+  }
+
+  /** Starts over with Drive: everything on this device counts as not uploaded yet. */
+  private async forgetDrive(): Promise<void> {
+    const db = this.db;
+    this.listing = null;
+    this.lastFullSync = 0;
+    await db.transaction('rw', [db.sync, db.meta, db.pages, db.files, db.vault], async () => {
+      await db.sync.clear();
+      await db.meta.bulkDelete(['driveRootId', CHANGES_TOKEN, 'libraryPushedRev', 'driveRemovalQueue']);
+      await db.pages.toCollection().modify({ dirty: 1 });
+      await db.files.toCollection().modify({ uploaded: 0 });
+      await db.vault.filter((r) => !!r.removed).delete();
+      await db.vault.toCollection().modify((r) => {
+        r.dirty = 1;
+        r.v++;
+      });
+    });
+  }
+
+  /** These files are not in Drive (any more): upload them again from this device. */
+  private async uploadAgain(keys: string[]): Promise<void> {
+    const db = this.db;
+    await db.transaction('rw', [db.sync, db.meta, db.pages, db.files, db.vault], async () => {
+      for (const key of keys) {
+        await db.sync.delete(key);
+        if (key === LIBRARY_FILE) await db.meta.delete('libraryPushedRev');
+        else if (key.startsWith(PAGE_PREFIX)) await db.pages.update(key.slice(PAGE_PREFIX.length, -'.json'.length), { dirty: 1 });
+        else if (key.startsWith(FILE_PREFIX)) await db.files.update(key.slice(FILE_PREFIX.length), { uploaded: 0 });
+        else if (key.startsWith('data_')) {
+          await db.vault.where('id').equals(key.slice('data_'.length, -'.bin'.length)).modify((r) => {
+            r.dirty = 1;
+            r.v++;
+          });
+        }
+      }
+    });
+  }
+
+  /** Replaces a Drive file, or makes it anew when it is gone (deleted in Drive, for example). */
+  private async save(drive: DriveClient, known: string | undefined, rootId: string, name: string, data: unknown, properties: Record<string, string>): Promise<DriveFile> {
+    if (known) {
+      try {
+        return await drive.updateJson(known, data);
+      } catch (error) {
+        if (!(error instanceof DriveError && error.status === 404)) throw error;
+      }
+    }
+    return drive.createJson(rootId, name, data, properties);
+  }
+
+  private async fullSync(drive: DriveClient, folderId: string): Promise<void> {
+    const db = this.db;
+    let rootId = folderId;
+    let libraryForcePush = false;
+    if (!this.listing) {
+      let list: DriveFile[];
+      try {
+        list = await drive.listFolder(rootId);
+      } catch (error) {
+        if (!(error instanceof DriveError && error.status === 404)) throw error;
+        list = [];
+      }
+      // The user deleted the Noteboard folder in Drive: make it again, with everything in it.
+      if (!list.length && (await db.sync.count()) > 0) {
+        await this.forgetDrive();
+        rootId = await this.rootFolder(drive);
+        list = await drive.listFolder(rootId);
+      }
+      this.listing = new Map(list.map((f) => [f.id, f]));
+    }
+    const remoteFiles = [...this.listing.values()];
+    let total = 0;
+    let done = 0;
+    const expect = (count: number) => void (total += count);
+    const step = () => {
+      done++;
+      if (total > 3) this.set({ state: 'syncing', done, total });
+    };
     const remoteByName = new Map(remoteFiles.map((f) => [f.name, f]));
 
     // "Keep on this iPad only": these items (and everything inside them) never leave this device.
     const localOnly = expandLocalOnly(await db.items.toArray(), await getLocalOnlyRoots(db));
     const shared = (i: LibraryItem) => !localOnly.has(i.id);
-    const localOnlyNotebooks = [...localOnly];
-    const localOnlyFiles = new Set<string>();
-    if (localOnlyNotebooks.length) {
-      const pages = await db.pages.where('notebookId').anyOf(localOnlyNotebooks).toArray();
-      for (const p of pages) {
-        if (p.background) localOnlyFiles.add(p.background.fileId);
-      }
-      // Pictures placed on those pages stay on this iPad too.
-      if (pages.length) {
-        const ink = await db.strokes.where('pageId').anyOf(pages.map((p) => p.id)).toArray();
-        for (const s of ink) if (s.image) localOnlyFiles.add(s.image.fileId);
-      }
-    }
+    // Pictures and PDFs placed on those pages stay on this iPad too.
+    const localOnlyFiles = await this.filesOf(localOnly);
 
     // Items just marked "this iPad only": take their pages and PDFs out of Google Drive.
     const removal = await takeRemovalQueue(db);
@@ -426,6 +598,7 @@ export class SyncEngine {
       const seen = await db.sync.get(file.name);
       if (seen?.remoteModified !== file.modifiedTime) toPull.push(file);
     }
+    expect(toPull.length);
     await this.pool(toPull, PARALLEL, async (file) => {
       await this.pauseWhileBusy();
       const remote = await drive.downloadJson<Page>(file.id);
@@ -439,6 +612,7 @@ export class SyncEngine {
         await writePage(db, { ...merged, dirty: samePageContent(merged, remote) ? 0 : 1 });
       });
       await db.sync.put({ key: file.name, fileId: file.id, remoteModified: file.modifiedTime });
+      step();
     });
 
     // 3. Push the library if it changed locally (revision counter guards against edits mid-upload).
@@ -448,9 +622,7 @@ export class SyncEngine {
       await this.pauseWhileBusy();
       const data: LibraryFile = { format: 1, items: (await db.items.toArray()).filter(shared), presets: await readPresets(db), goneFiles: (await db.getMeta<string[]>(GONE_FILES)) ?? [] };
       const known = await db.sync.get(LIBRARY_FILE);
-      const saved = known
-        ? await drive.updateJson(known.fileId, data)
-        : await drive.createJson(rootId, LIBRARY_FILE, data, { kind: 'library' });
+      const saved = await this.save(drive, known?.fileId, rootId, LIBRARY_FILE, data, { kind: 'library' });
       await db.sync.put({ key: LIBRARY_FILE, fileId: saved.id, remoteModified: saved.modifiedTime });
       await db.setMeta('libraryPushedRev', rev);
     }
@@ -469,8 +641,13 @@ export class SyncEngine {
       await db.files.delete(id);
       localFiles.delete(id);
     }
-    for (const file of await db.files.where('uploaded').equals(0).toArray()) {
-      if (localOnlyFiles.has(file.id)) continue;
+    // By id, so that large files are in memory only while they are sent.
+    const toSend = ((await db.files.where('uploaded').equals(0).primaryKeys()) as string[]).filter((id) => !localOnlyFiles.has(id));
+    expect(toSend.length);
+    await this.pool(toSend, 3, async (id) => {
+      await this.pauseWhileBusy();
+      const file = await db.files.get(id);
+      if (!file) return;
       const saved = await drive.createBinary(rootId, `${FILE_PREFIX}${file.id}${extensionFor(file.mime)}`, file.data, file.mime, {
         kind: 'file',
         fileId: file.id,
@@ -478,10 +655,16 @@ export class SyncEngine {
       });
       await db.sync.put({ key: `${FILE_PREFIX}${file.id}`, fileId: saved.id, remoteModified: saved.modifiedTime });
       await db.files.update(file.id, { uploaded: 1 });
-    }
-    for (const remote of remoteFiles) {
-      const fileId = remote.appProperties?.fileId;
-      if (!remote.name.startsWith(FILE_PREFIX) || !fileId || localFiles.has(fileId) || gone.has(fileId)) continue;
+      step();
+    });
+    const toFetch = remoteFiles.filter((f) => {
+      const fileId = f.appProperties?.fileId;
+      return f.name.startsWith(FILE_PREFIX) && fileId && !localFiles.has(fileId) && !gone.has(fileId);
+    });
+    expect(toFetch.length);
+    await this.pool(toFetch, 3, async (remote) => {
+      await this.pauseWhileBusy();
+      const fileId = remote.appProperties!.fileId!;
       const data = await drive.downloadBlob(remote.id);
       await db.files.put({
         id: fileId,
@@ -493,12 +676,14 @@ export class SyncEngine {
         uploaded: 1,
       });
       await db.sync.put({ key: `${FILE_PREFIX}${fileId}`, fileId: remote.id, remoteModified: remote.modifiedTime });
-    }
+      step();
+    });
 
     // 4. Push dirty pages.
     const dirty = (await db.pages.where('dirty').equals(1).toArray()).filter(
       (record) => !deletedNotebooks.has(record.notebookId) && !localOnly.has(record.notebookId),
     );
+    expect(dirty.length);
     await this.pool(dirty, PARALLEL, async (record) => {
       await this.pauseWhileBusy();
       const page = await loadPage(db, record.id);
@@ -507,9 +692,7 @@ export class SyncEngine {
       const known = await db.sync.get(name);
       // Older pages get compacted on their next upload.
       const upload: Page = { ...compactPage(page), dirty: 0 };
-      const saved = known
-        ? await drive.updateJson(known.fileId, upload)
-        : await drive.createJson(rootId, name, upload, { kind: 'page', notebookId: page.notebookId });
+      const saved = await this.save(drive, known?.fileId, rootId, name, upload, { kind: 'page', notebookId: page.notebookId });
       await db.sync.put({ key: name, fileId: saved.id, remoteModified: saved.modifiedTime });
       // Only mark clean if nothing was written to the page while it uploaded.
       await db.pages
@@ -518,6 +701,7 @@ export class SyncEngine {
         .modify((p) => {
           if (p.updatedAt === page.updatedAt) p.dirty = 0;
         });
+      step();
     });
   }
 }

@@ -35,14 +35,37 @@ export async function downloadPublic(fileId: string, apiKey: string): Promise<Ui
   return new Uint8Array(await res.arrayBuffer());
 }
 
+/** Longest wait for an answer. iPadOS can suspend a request for good, which left "Syncing" on forever. */
+const TIMEOUT_MS = 45_000;
+const DOWNLOAD_TIMEOUT_MS = 4 * 60_000;
+
+/** fetch with a time limit that covers the whole answer, not only its first bytes. */
+async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), ms);
+  try {
+    const res = await fetch(url, { ...init, signal: abort.signal });
+    const body = await res.arrayBuffer();
+    return new Response(body.byteLength ? body : null, { status: res.status, headers: res.headers });
+  } catch (error) {
+    if (abort.signal.aborted) throw new DriveError('Google Drive did not answer in time. Noteboard will try again.', 408);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class DriveClient {
   constructor(private readonly token: string) {}
 
   private async request(url: string, init: RequestInit = {}, attempt = 0): Promise<Response> {
-    const response = await fetch(url, {
-      ...init,
-      headers: { Authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
-    });
+    // Uploads get more time the bigger they are (assuming a slow 50 KB/s).
+    const extra = init.body instanceof Blob ? init.body.size / 50 : 0;
+    const response = await fetchWithin(
+      url,
+      { ...init, headers: { Authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) } },
+      url.includes('alt=media') ? DOWNLOAD_TIMEOUT_MS : TIMEOUT_MS + extra,
+    );
     if (response.status === 401) throw new DriveAuthError('Google sign-in expired.');
     // Rate limits and transient server errors: back off and retry.
     if ((response.status === 429 || response.status >= 500 || response.status === 403) && attempt < 4) {
@@ -164,9 +187,9 @@ export class DriveClient {
    * bookmark to use next time. One small request when nothing changed, instead of listing the
    * whole Noteboard folder.
    */
-  async changesSince(token: string): Promise<{ files: (DriveFile & { parents?: string[]; trashed?: boolean })[]; removed: number; next: string }> {
+  async changesSince(token: string): Promise<{ files: (DriveFile & { parents?: string[]; trashed?: boolean })[]; removed: string[]; next: string }> {
     const files: (DriveFile & { parents?: string[]; trashed?: boolean })[] = [];
-    let removed = 0;
+    const removed: string[] = [];
     let pageToken: string | undefined = token;
     let next = token;
     while (pageToken) {
@@ -183,7 +206,7 @@ export class DriveClient {
         changes: { fileId: string; removed?: boolean; file?: DriveFile & { parents?: string[]; trashed?: boolean } }[];
       };
       for (const c of body.changes ?? []) {
-        if (c.removed || !c.file) removed++;
+        if (c.removed || !c.file) removed.push(c.fileId);
         else files.push(c.file);
       }
       pageToken = body.nextPageToken;

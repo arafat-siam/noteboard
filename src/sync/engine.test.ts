@@ -30,6 +30,7 @@ let files: Map<string, FakeFile>;
 /** Drive's changes feed: ids of files in the order they changed. */
 let changeLog: string[] = [];
 let folderLists = 0;
+let account = 'a@example.com';
 let clock = 0;
 const stamp = () => new Date(1_700_000_000_000 + ++clock * 1000).toISOString();
 const meta = (f: FakeFile) => ({ id: f.id, name: f.name, modifiedTime: f.modifiedTime, appProperties: f.appProperties });
@@ -53,11 +54,13 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
   const url = new URL(String(input));
   const method = init.method ?? 'GET';
   const path = url.pathname;
+  if (path === '/drive/v3/about') return json({ user: { emailAddress: account } });
   if (path === '/drive/v3/changes/startPageToken') return json({ startPageToken: String(changeLog.length) });
   if (path === '/drive/v3/changes') {
     const from = Number(url.searchParams.get('pageToken'));
     const changes = changeLog.slice(from).map((fileId) => {
-      const f = files.get(fileId)!;
+      const f = files.get(fileId);
+      if (!f) return { fileId, removed: true };
       return { fileId, file: { ...meta(f), parents: f.parents, trashed: f.trashed } };
     });
     return json({ changes, newStartPageToken: String(changeLog.length) });
@@ -71,11 +74,14 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
   }
   if (method === 'DELETE') {
     const fileId = path.split('/').pop()!;
+    changeLog.push(fileId);
     return files.delete(fileId) ? new Response(null, { status: 204 }) : new Response('not found', { status: 404 });
   }
   if (path.endsWith('/files') && method === 'GET') {
     const q = url.searchParams.get('q') ?? '';
     if (q.includes('in parents')) folderLists++;
+    const folder = q.match(/'([^']+)' in parents/)?.[1];
+    if (folder && !files.has(folder)) return new Response('File not found', { status: 404 });
     let list = [...files.values()].filter((f) => !f.trashed);
     if (q.includes('noteboardRoot')) list = list.filter((f) => f.appProperties.noteboardRoot === '1');
     const parent = q.match(/'([^']+)' in parents/)?.[1];
@@ -127,6 +133,7 @@ beforeEach(async () => {
   files = new Map();
   changeLog = [];
   folderLists = 0;
+  account = 'a@example.com';
   vi.stubGlobal('fetch', fakeFetch);
   (await import('./auth.testing')).setToken();
   vi.stubGlobal('navigator', { onLine: true });
@@ -659,5 +666,164 @@ describe('hidden notes', () => {
     vi.stubGlobal('fetch', fakeFetch);
     await syncDevice(a);
     expect(await readableInDrive()).not.toMatch(SECRETS);
+  });
+});
+
+/** Signs this device in with another Google account, which has a Drive of its own. */
+async function switchAccount(email: string): Promise<{ files: Map<string, FakeFile>; changeLog: string[] }> {
+  const old = { files, changeLog };
+  files = new Map();
+  changeLog = [];
+  account = email;
+  localStorage.setItem('noteboard.google.token', JSON.stringify({ accessToken: `token-${email}`, expiresAt: Date.now() + 3_600_000 }));
+  return old;
+}
+
+describe('another Google account', () => {
+  it('asks first, then uploads every note there without error 404', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'Physics', null);
+    await applyStrokeChange(db, nb.pageIds[0]!, [stroke('s1')], []);
+    await db.files.put({ id: 'pdf1', name: 'x.pdf', mime: 'application/pdf', size: 1, data: new Blob(['x']), createdAt: 1, uploaded: 0 });
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
+
+    const old = await switchAccount('b@example.com');
+    await engine.syncNow();
+    expect(engine.current).toEqual({ state: 'account-changed', email: 'b@example.com', previous: 'a@example.com' });
+    expect(files.size).toBe(0); // nothing sent unasked
+
+    await engine.useThisAccount();
+    expect(engine.current.state).toBe('idle');
+    expect(old.files.size).toBe(4); // folder, library, page, PDF: untouched
+    expect(files.size).toBe(4);
+
+    const other = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    await syncDevice(other);
+    expect((await loadPage(other, nb.pageIds[0]!))?.strokes.map((s) => s.id)).toEqual(['s1']);
+    expect(await other.files.get('pdf1')).toBeTruthy();
+  });
+
+  it('repairs a device that switched accounts before accounts were remembered', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    await createNotebook(db, 'Physics', null);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    await db.meta.delete('driveAccount');
+    await switchAccount('b@example.com');
+    await engine.syncNow();
+    expect(engine.current).toMatchObject({ state: 'account-changed', previous: null });
+    await engine.useThisAccount();
+    expect(engine.current.state).toBe('idle');
+    expect([...files.values()].some((f) => f.name.startsWith('page_'))).toBe(true);
+  });
+
+  it('a device without notes just switches', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    await switchAccount('b@example.com');
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
+  });
+
+  it('signing in again with the same account uploads nothing again', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    await createNotebook(db, 'Physics', null);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    const before = changeLog.length;
+    localStorage.setItem('noteboard.google.token', JSON.stringify({ accessToken: 'newer', expiresAt: Date.now() + 3_600_000 }));
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
+    expect(changeLog.length).toBe(before);
+  });
+
+  it('makes the Noteboard folder again, with every note, when it was deleted in Drive', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'Physics', null);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    for (const id of [...files.keys()]) {
+      files.delete(id);
+      changeLog.push(id);
+    }
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
+    expect([...files.values()].some((f) => f.appProperties.notebookId === nb.id)).toBe(true);
+  });
+});
+
+describe('syncing comes to an end', () => {
+  const states = (engine: SyncEngine) => {
+    const seen: string[] = [];
+    engine.subscribe((s) => seen.push(s.state));
+    seen.length = 0;
+    return seen;
+  };
+
+  it('the temporary documents of handwriting search do not start a full sync', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    await createNotebook(db, 'Physics', null);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    changeLog.push('temporary-document'); // made and deleted: the feed reports it as removed
+    const seen = states(engine);
+    folderLists = 0;
+    await engine.syncNow();
+    expect(folderLists).toBe(0);
+    expect(seen).not.toContain('syncing');
+  });
+
+  it('pages kept on this iPad only do not count as waiting', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'Diary', null);
+    await setLocalOnly(db, nb.id, true);
+    await applyStrokeChange(db, nb.pageIds[0]!, [stroke('s1')], []);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    await engine.syncNow();
+    const seen = states(engine);
+    await engine.syncNow();
+    expect(seen).not.toContain('syncing');
+  });
+
+  it('an edit is uploaded without listing the whole folder again', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'Physics', null);
+    const engine = new SyncEngine(db);
+    await engine.syncNow();
+    folderLists = 0;
+    await applyStrokeChange(db, nb.pageIds[0]!, [stroke('s1')], []);
+    await engine.syncNow();
+    expect(folderLists).toBe(0);
+    const other = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    await syncDevice(other);
+    expect((await loadPage(other, nb.pageIds[0]!))?.strokes.length).toBe(1);
+    // And what the other device writes arrives here through the changes feed alone.
+    await applyStrokeChange(other, nb.pageIds[0]!, [stroke('s2')], []);
+    await syncDevice(other);
+    folderLists = 0;
+    await engine.syncNow();
+    expect(folderLists).toBe(0);
+    expect((await loadPage(db, nb.pageIds[0]!))?.strokes.length).toBe(2);
+  });
+
+  it('gives up on a request that is never answered, and recovers', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    await createNotebook(db, 'Physics', null);
+    const engine = new SyncEngine(db);
+    vi.stubGlobal('fetch', (_: unknown, init: RequestInit) =>
+      new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const running = engine.syncNow();
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+    await running;
+    expect(engine.current.state).toBe('error');
+    vi.stubGlobal('fetch', fakeFetch);
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
   });
 });

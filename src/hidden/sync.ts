@@ -1,5 +1,5 @@
 import type { NoteboardDB } from '../db/db';
-import type { DriveClient, DriveFile } from '../sync/drive';
+import { DriveError, type DriveClient, type DriveFile } from '../sync/drive';
 import { parseHeader } from './crypto';
 import { isKeyRow, keyRowId } from './vault';
 
@@ -80,9 +80,14 @@ export async function syncHidden(db: NoteboardDB, drive: DriveClient, rootId: st
     const name = nameOf(row.id);
     const known = await db.sync.get(name);
     const body = new Blob([row.data as BlobPart], { type: 'application/octet-stream' });
+    const create = () => drive.createBinary(rootId, name, body, 'application/octet-stream', { kind: 'data' });
     const saved = known
-      ? await drive.updateBinary(known.fileId, body)
-      : await drive.createBinary(rootId, name, body, 'application/octet-stream', { kind: 'data' });
+      ? await drive.updateBinary(known.fileId, body).catch((error: unknown) => {
+          // Gone in Drive: make it again.
+          if (error instanceof DriveError && error.status === 404) return create();
+          throw error;
+        })
+      : await create();
     await db.sync.put({ key: name, fileId: saved.id, remoteModified: saved.modifiedTime });
     await db.vault
       .where('id')

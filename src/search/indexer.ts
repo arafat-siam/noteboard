@@ -51,7 +51,8 @@ async function run(): Promise<void> {
     const localOnly = expandLocalOnly(items, await getLocalOnlyRoots(db));
     const notebooks = new Map(indexable(items, localOnly).map((x) => [x.notebook.id, x]));
     const token = getToken();
-    const drive = token && navigator.onLine ? new DriveClient(token) : null;
+    // Not before the user agreed to use another Google account for these notes.
+    const drive = token && navigator.onLine && sync.current.state !== 'account-changed' ? new DriveClient(token) : null;
     const language = recognitionLanguage();
     for (const { pageId, notebookId } of await pagesToIndex()) {
       const entry = notebooks.get(notebookId);

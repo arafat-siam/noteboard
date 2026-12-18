@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { AppLock } from './security/AppLock';
 import { ShareViewer } from './ui/ShareViewer';
-import { bounceToShellApp, getToken, handleRedirect, isConfigured, signIn, wasConnected } from './sync/auth';
+import { ACCESS_SERVER, bounceToShellApp, getToken, handleRedirect, isConfigured, signIn, wasConnected } from './sync/auth';
 import './pencil/bridge';
 import './styles.css';
 import './palette.css';
@@ -12,6 +12,8 @@ import './design.css';
 import './shell.css';
 import './fresh.css';
 import { applyTheme } from './ui/theme';
+import { mainDb } from './db/db';
+import { pinLock } from './security/pin';
 
 applyTheme();
 
@@ -68,6 +70,7 @@ function start(): void {
   // quietly renew through Google (once per session, only when online).
   const SILENT_KEY = 'noteboard.silentSignInTried';
   const shouldRenew =
+    !ACCESS_SERVER &&
     redirect === 'none' &&
     isConfigured() &&
     wasConnected() &&
@@ -81,6 +84,19 @@ function start(): void {
     return;
   }
 
+  // With the access server, the app is for approved people: a device that was never signed in and
+  // holds no notes goes to the home page. Whoever has notes here always gets to them.
+  if (ACCESS_SERVER && !wasConnected() && !pinLock.hasPin()) {
+    void mainDb.items.count().then(
+      (notes) => (notes ? open() : location.replace('/?welcome')),
+      () => open(),
+    );
+    return;
+  }
+  open();
+}
+
+function open(): void {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <AppLock>

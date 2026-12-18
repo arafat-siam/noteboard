@@ -1,0 +1,147 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { handle, personKey } from '../../api/[action]';
+
+/** The access server against a stand-in Google and database. */
+const SITE = 'https://notes.example';
+const OWNER = 'owner@gmail.com';
+let people: Map<string, string>;
+let counters: Map<string, number>;
+let revoked: string[];
+let googleUser: string;
+let googleFails = false;
+
+const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+async function fakeFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(input);
+  if (url.host === 'db.example') {
+    const [command, key, field, value] = JSON.parse(String(init.body)) as string[];
+    switch (command) {
+      case 'HGET': return answer({ result: people.get(field!) ?? null });
+      case 'HSET': people.set(field!, value!); return answer({ result: 1 });
+      case 'HDEL': people.delete(field!); return answer({ result: 1 });
+      case 'HVALS': return answer({ result: [...people.values()] });
+      case 'HLEN': return answer({ result: people.size });
+      case 'INCR': counters.set(key!, (counters.get(key!) ?? 0) + 1); return answer({ result: counters.get(key!) });
+      case 'EXPIRE': return answer({ result: 1 });
+    }
+  }
+  if (url.pathname === '/token') {
+    if (googleFails) return answer({ error: 'invalid_grant' }, 400);
+    return answer({ access_token: 'access', refresh_token: 'refresh', expires_in: 3600, scope: 'https://www.googleapis.com/auth/drive.file' });
+  }
+  if (url.pathname === '/revoke') {
+    revoked.push(String(init.body));
+    return answer({});
+  }
+  if (url.pathname === '/drive/v3/about') return answer({ user: { emailAddress: googleUser } });
+  throw new Error(`unexpected ${input}`);
+}
+
+const call = (method: string, path: string, { cookie = '', body, origin = SITE }: { cookie?: string; body?: unknown; origin?: string | null } = {}) =>
+  handle(
+    new Request(`${SITE}/api/${path}`, {
+      method,
+      headers: { ...(cookie ? { cookie } : {}), ...(origin && method === 'POST' ? { origin } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+  );
+
+const cookieOf = (res: Response, name: string) =>
+  res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`))?.split(';')[0] ?? '';
+
+/** The whole way through Google; returns where it ends and the session cookie. */
+async function signIn(email: string) {
+  googleUser = email;
+  const start = await call('GET', 'login');
+  const state = new URL(start.headers.get('location')!).searchParams.get('state');
+  const end = await call('GET', `callback?code=c&state=${state}`, { cookie: cookieOf(start, 'nb_state') });
+  return { to: end.headers.get('location'), cookie: cookieOf(end, 'nb_session') };
+}
+
+beforeEach(() => {
+  people = new Map();
+  counters = new Map();
+  revoked = [];
+  googleFails = false;
+  vi.stubGlobal('fetch', fakeFetch);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  for (const [k, v] of Object.entries({ VITE_GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'test-only', ADMIN_EMAIL: OWNER, KV_REST_API_URL: 'https://db.example', KV_REST_API_TOKEN: 'test-only' })) vi.stubEnv(k, v);
+});
+
+describe('access server', () => {
+  it('request, approval, sign-in, renewal, removal', async () => {
+    const person = { name: 'Ann', email: 'Ann.Lee@gmail.com', reason: 'Lectures' };
+    expect((await signIn('annlee@gmail.com')).to).toBe('/?status=unknown');
+    expect((await call('POST', 'request', { body: person })).status).toBe(200);
+    expect(await signIn('annlee@gmail.com')).toMatchObject({ to: '/?status=waiting', cookie: 'nb_session=' });
+    expect(revoked).toHaveLength(2);
+
+    const owner = await signIn(OWNER);
+    expect(owner.to).toBe('/app/#signed-in');
+    expect(await (await call('POST', 'token', { cookie: owner.cookie })).json()).toEqual({ accessToken: 'access', expiresIn: 3600, waiting: 1 });
+    const list = await (await call('POST', 'admin', { cookie: owner.cookie, body: { action: 'approve', email: person.email } })).json();
+    expect(list.people).toMatchObject([{ name: 'Ann', status: 'approved' }]);
+
+    const ann = await signIn('annlee@gmail.com');
+    expect(ann.to).toBe('/app/#signed-in');
+    expect(await (await call('POST', 'token', { cookie: ann.cookie })).json()).toEqual({ accessToken: 'access', expiresIn: 3600 });
+    expect((await call('GET', 'admin', { cookie: ann.cookie })).status).toBe(403);
+
+    await call('POST', 'admin', { cookie: owner.cookie, body: { action: 'remove', email: person.email } });
+    const refused = await call('POST', 'token', { cookie: ann.cookie });
+    expect(refused.status).toBe(403);
+    expect(cookieOf(refused, 'nb_session')).toBe('nb_session=');
+  });
+
+  it('the Google key in the cookie cannot be read or forged', async () => {
+    const { cookie } = await signIn(OWNER);
+    expect(cookie).not.toContain('refresh');
+    expect(atob(cookie.split('=')[1]!.replace(/-/g, '+').replace(/_/g, '/'))).not.toContain('refresh');
+    const forged = cookie.slice(0, -3) + (cookie.endsWith('AAA') ? 'BBB' : 'AAA');
+    expect((await call('GET', 'admin', { cookie: forged })).status).toBe(401);
+    expect((await call('GET', 'admin')).status).toBe(401);
+  });
+
+  it('refuses a sign-in answer it did not ask for, and other websites', async () => {
+    googleUser = OWNER;
+    expect((await call('GET', 'callback?code=c&state=x', { cookie: 'nb_state=y' })).headers.get('location')).toBe('/?status=failed');
+    expect((await call('GET', 'callback?code=c&state=')).headers.get('location')).toBe('/?status=failed');
+    const { cookie } = await signIn(OWNER);
+    for (const origin of ['https://evil.example', null]) expect((await call('POST', 'token', { cookie, origin })).status).toBe(403);
+  });
+
+  it('signs out when Google no longer accepts the key, but not when the database is down', async () => {
+    const { cookie } = await signIn(OWNER);
+    googleFails = true;
+    expect((await call('POST', 'token', { cookie })).status).toBe(401);
+    googleFails = false;
+    vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+    const down = await call('POST', 'token', { cookie });
+    expect(down.status).toBeGreaterThanOrEqual(500);
+    expect(cookieOf(down, 'nb_session')).toBe('');
+  });
+
+  it('checks requests and limits how many one address can send', async () => {
+    expect((await call('POST', 'request', { body: { name: 'X', email: 'no' } })).status).toBe(400);
+    await call('POST', 'request', { body: { name: 'Bot', email: 'bot@x.com', website: 'spam' } });
+    expect(people.size).toBe(0);
+    for (let i = 0; i < 8; i++) await call('POST', 'request', { body: { name: 'X', email: `p${i}@x.com` } });
+    expect(people.size).toBe(5);
+    // Asking again does not undo an approval.
+    people.set('p0@x.com', JSON.stringify({ email: 'p0@x.com', status: 'approved' }));
+    counters.clear();
+    await call('POST', 'request', { body: { name: 'X', email: 'p0@x.com' } });
+    expect(people.get('p0@x.com')).toContain('approved');
+  });
+
+  it('says so when it is not set up yet', async () => {
+    vi.stubEnv('KV_REST_API_URL', '');
+    expect(await (await call('POST', 'request', { body: { name: 'X', email: 'x@x.com' } })).json()).toEqual({ error: 'not-set-up' });
+  });
+
+  it('knows one Gmail address in all its spellings', () => {
+    expect(personKey('John.Doe+notes@GoogleMail.com')).toBe('johndoe@gmail.com');
+    expect(personKey('john.doe@work.com')).toBe('john.doe@work.com');
+  });
+});

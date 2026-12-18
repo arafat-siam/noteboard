@@ -4,7 +4,7 @@ import { db } from '../db/db';
 import { lockNow } from '../security/AppLock';
 import { pinLock } from '../security/pin';
 import { forgetAccount, formatBytes, useAccount } from '../sync/account';
-import { signIn, signOut } from '../sync/auth';
+import { accessRequests, signIn, signOut } from '../sync/auth';
 import type { SyncStatus } from '../sync/engine';
 import { sync, useSyncStatus } from '../sync/instance';
 import { Icon, type IconName } from './Icon';
@@ -23,6 +23,7 @@ export function syncTone(status: SyncStatus): SyncTone {
       return 'waiting';
     case 'error':
     case 'needs-sign-in':
+    case 'account-changed':
       return 'alert';
     default:
       return 'off';
@@ -47,7 +48,7 @@ export function syncSentence(status: SyncStatus, waiting: number): string {
     case 'idle':
       return `Synced ${ago(status.lastSyncedAt)}.`;
     case 'syncing':
-      return 'Syncing with Google Drive.';
+      return status.total ? `Syncing ${status.done} of ${status.total}.` : 'Syncing with Google Drive.';
     case 'paused':
       return `Automatic sync is paused.${pending}`;
     case 'offline':
@@ -56,6 +57,8 @@ export function syncSentence(status: SyncStatus, waiting: number): string {
       return `Sync failed. ${status.message}`;
     case 'needs-sign-in':
       return 'Google sign-in has expired. Sign in to resume syncing.';
+    case 'account-changed':
+      return `You are signed in as ${status.email}. The notes on this iPad are from ${status.previous ?? 'another Google account'}. Nothing is synced until you choose.`;
     case 'signed-out':
       return 'Not connected. Notes are saved on this iPad only.';
     case 'not-configured':
@@ -117,6 +120,7 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const name = connected ? account?.name || 'Google account' : 'Not signed in';
+  const requests = accessRequests();
   const usedShare = account?.driveLimit ? Math.min(1, account.driveUsed / account.driveLimit) : 0;
   const appShare = account?.driveLimit && account.appUsed !== null ? Math.min(1, account.appUsed / account.driveLimit) : 0;
 
@@ -137,7 +141,17 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
               <Icon name={tone === 'ok' ? 'cloudCheck' : tone === 'alert' ? 'warning' : tone === 'off' ? 'cloudOff' : 'sync'} size={18} className={tone === 'busy' ? 'spin' : undefined} />
               <span>{syncSentence(status, waiting)}</span>
             </div>
-            {connected && status.state !== 'needs-sign-in' && (
+            {status.state === 'account-changed' && (
+              <button
+                className="primary account-signin"
+                onClick={() => {
+                  if (confirm(`Add the notes on this iPad to the Google Drive of ${status.email}?\n\nThey are combined with the notes already there. The copies in the previous account remain as they are.`)) void sync.useThisAccount();
+                }}
+              >
+                <Icon name="cloud" size={16} /> Add notes to this account
+              </button>
+            )}
+            {connected && status.state !== 'needs-sign-in' && status.state !== 'account-changed' && (
               <div className="account-actions">
                 <button className="secondary" disabled={status.state === 'syncing'} onClick={() => void sync.syncNow(true)}>
                   <Icon name="sync" size={16} /> Sync now
@@ -186,6 +200,11 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
             >
               <Icon name="settings" size={18} /> Settings
             </button>
+            {requests !== null && (
+              <a className="menu-row" href="/admin/">
+                <Icon name="user" size={18} /> Access requests{requests ? ` (${requests})` : ''}
+              </a>
+            )}
             {pinLock.hasPin() && (
               <button className="menu-row" onClick={lockNow}>
                 <Icon name="lock" size={18} /> Lock Noteboard

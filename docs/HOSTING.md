@@ -5,10 +5,10 @@ The same code runs on two hosts. Each push to `main` updates both:
 | Host | Address | Works with a private repo? |
 |---|---|---|
 | GitHub Pages | https://arafat-siam.github.io/noteboard/ | Only with GitHub Pro (paid) |
-| Vercel (free Hobby plan) | https://mynoteboard.vercel.app/ | Yes |
+| Vercel (free Hobby plan) | https://mynoteboard.vercel.app/ (home page), https://mynoteboard.vercel.app/app/ (the app) | Yes |
 
 Nothing in the code has to change to switch. The build picks its own path: `/noteboard/` on
-GitHub Pages, `/` on Vercel (`vite.config.ts`). You only choose which address you open on the iPad.
+GitHub Pages, `/app/` on Vercel (`vite.config.ts`). Approving people (section 5) works on Vercel only. You only choose which address you open on the iPad.
 
 > **Important: the two addresses are two separate apps on the iPad.** Safari keeps the notes of
 > each website address apart. Notes move from one to the other **only through Google Drive**.
@@ -48,7 +48,8 @@ Without this, Google sign-in fails on the Vercel address.
 1. Open https://console.cloud.google.com/auth/clients (check the project at the top is your Noteboard project).
 2. Click your client (**Noteboard web**).
 3. **Authorized JavaScript origins** → **Add URI** → `https://mynoteboard.vercel.app`
-4. **Authorized redirect URIs** → **Add URI** → `https://mynoteboard.vercel.app/` (with the slash at the end)
+4. **Authorized redirect URIs** → **Add URI** → `https://mynoteboard.vercel.app/app/` (with the slash at the end),
+   and once more → `https://mynoteboard.vercel.app/api/callback` (no slash at the end)
 5. Click **Save**. It can take a few minutes to start working.
 
 Keep the `github.io` entries. That way both addresses keep working and you can switch back anytime.
@@ -59,7 +60,7 @@ Keep the `github.io` entries. That way both addresses keep working and you can s
    `https://mynoteboard.vercel.app/*` → **Done** → **Save**.
 
 ### 1d. Check it
-Open https://mynoteboard.vercel.app/ in Safari on the iPad. You should see an empty library with
+Open https://mynoteboard.vercel.app/app/ in Safari on the iPad. You should see an empty library with
 **Connect Google Drive**. Don't add it to the Home Screen yet; follow section 2 first.
 
 ---
@@ -117,8 +118,9 @@ What else changes with a private repo:
 ## 4. Publishing the Google sign-in (optional)
 
 While the Google app is in **Testing**, only the test users you listed can sign in. Publishing
-lets anyone with a Google account sign in. The public pages Google asks for are part of the site:
-- Home page: https://mynoteboard.vercel.app/about.html
+removes that limit. With section 5 set up, only people you approve get in all the same; without it,
+anyone with a Google account can sign in. The public pages Google asks for are part of the site:
+- Home page: https://mynoteboard.vercel.app/
 - Privacy policy: https://mynoteboard.vercel.app/privacy.html
 
 Noteboard asks only for `drive.file`, which Google counts as a non-sensitive permission, so no
@@ -136,6 +138,37 @@ security review is needed. The steps are:
 3. **Audience** (https://console.cloud.google.com/auth/audience) → **Publish app** → **Confirm**.
 4. If the Branding page offers **Verify branding**, use it; Google then checks the name, logo
    and pages (usually a few days). Sign-in works for everyone meanwhile.
+
+---
+
+## 5. Approving who may use Noteboard
+
+People ask on the home page; you approve them at https://mynoteboard.vercel.app/admin/ (also in the
+app: account button > **Access requests**). Everything here is free. Until all steps are done, sign-in
+keeps working the old way and requests are closed.
+
+1. **Google return address:** add `https://mynoteboard.vercel.app/api/callback` as in step 1b.
+2. **Client secret:** on the same Google page (your client **Noteboard web**), under **Client
+   secrets**, copy the secret. If it is hidden, click **Add secret** and copy the new one.
+   This one is a real password: paste it only into Vercel, never into a chat or a file.
+3. **Vercel** > project > **Settings** > **Environment Variables**, for **Production**:
+   - `GOOGLE_CLIENT_SECRET` = the secret (type **Secret**)
+   - `ADMIN_EMAIL` = your own Gmail address (type **Config**)
+4. **Database for the list of people:** Vercel > project > **Storage** > **Create Database** >
+   **Upstash** > **Redis** > the **Free** plan > connect it to this project, and leave the prefix for the
+   variables as it is. It adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` by itself.
+5. **Deployments** > **...** on the top row > **Redeploy**.
+6. Open the app and sign in once more with your own account. Do the same on each device.
+7. Publish the Google app (section 4). In **Testing**, Google ends every sign-in after 7 days and
+   lets in only the test users.
+
+How it works: `api/[action].ts` is the whole server. It signs approved people in, and gives the app a
+new one-hour Drive token when needed. The long-lived Google key is only in an encrypted cookie on
+each device. Notes never pass through it. Changing the client secret signs everyone out once.
+
+Removing somebody stops their sync within an hour. The notes on their device and in their own Drive
+stay theirs. The app's code runs in the browser, so this is a door, not a vault: a skilled person could
+get around it, but would only reach their own Drive.
 
 ---
 
