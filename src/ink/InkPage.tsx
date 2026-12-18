@@ -138,6 +138,7 @@ import {
   flipStrokes,
   guideTargets,
   isSelectable,
+  isPlannerLayout,
   isUnlockable,
   kindOf,
   regroup,
@@ -2519,6 +2520,16 @@ export function InkPage({
         const tape = tapeAt(press.at);
         const hit = strokeAt(press.at);
         const locked = unlockableAt(press.at, hit);
+        // A day of the planner: tapping its square opens it.
+        const day =
+          !tape && !hit && !locked && !lockedPick && !selection
+            ? page.strokes.find((s) => s.link && isPlannerLayout(s) && rectContains(strokeBounds(s), press.at))
+            : undefined;
+        if (day) {
+          noteTapHandled();
+          followLink(day.link!);
+          return;
+        }
         if (tape || hit || locked || lockedPick) noteTapHandled();
         if (lockedPick) setLockedPick(null);
         if (
@@ -4287,6 +4298,19 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
       {page.strokes.map((s) => {
         if (!s.link || hiddenRef.current.has(s.id)) return null;
         const b = strokeBounds(s);
+        if (isPlannerLayout(s)) {
+          // The printed date is the link itself. Only its first line, so the Pencil can write below.
+          const day = b.height > 60;
+          return (
+            <button
+              key={`link-${s.id}`}
+              className="planner-link"
+              style={{ left: b.x * scale, top: b.y * scale, width: (day ? 40 : b.width) * scale, height: (day ? 34 : b.height) * scale }}
+              aria-label={`Open ${s.text?.content ?? "page"}`}
+              onClick={() => followLink(s.link!)}
+            />
+          );
+        }
         return (
           <button
             key={`link-${s.id}`}

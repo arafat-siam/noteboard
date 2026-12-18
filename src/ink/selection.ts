@@ -10,7 +10,7 @@ import { strokeBounds, translateStroke, unionRects, type Point, type Rect } from
 export const isSelectable = (s: Stroke) => !s.locked;
 
 /** The printed lines and labels of planner pages: locked, and made with tiny createdAt numbers. */
-const isPlannerLayout = (s: Stroke) => s.createdAt < 1e6;
+export const isPlannerLayout = (s: Stroke) => s.createdAt < 1e6;
 
 /** Locked items that a tap or the lasso can pick, to unlock them (long-press for planner layout). */
 export const isUnlockable = (s: Stroke) => !!s.locked && !s.flat && !isPlannerLayout(s);

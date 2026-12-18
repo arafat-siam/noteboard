@@ -1498,3 +1498,18 @@ button.paper-choice:hover:not(:disabled) {
 .tree-level li { position: relative; padding-left: 14px; }
 .tree-level li::before { content: ''; position: absolute; left: 0; top: 0; width: 12px; height: 22px; border: solid var(--line, rgba(128, 130, 140, 0.45)); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 7px; }
 .tree-level li:not(:last-child)::after { content: ''; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1.5px solid var(--line, rgba(128, 130, 140, 0.45)); }
+
+/* New monthly planner: choose a month */
+.month-picker { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
+.month-year { display: flex; align-items: center; justify-content: space-between; }
+.month-year b { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.month-year button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--fill); color: var(--text); }
+.month-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.month-grid button { min-height: 48px; padding: 0; border-radius: 14px; background: var(--fill); color: var(--text); font-size: 15px; font-weight: 500; }
+.month-grid button.now { box-shadow: inset 0 0 0 1.5px var(--outline); }
+.month-grid button.on { background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: none; }
+
+/* Links: planner dates are links without a badge; badges stay round */
+.planner-link { position: absolute; z-index: 3; min-height: 0; padding: 0; border: none; border-radius: 8px; background: none; pointer-events: auto; }
+.planner-link:active { background: var(--fill-strong); }
+.link-badge { min-height: 0; }

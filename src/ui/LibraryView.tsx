@@ -501,12 +501,12 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
       {plannerOpen && (
         <PlannerDialog
           onClose={() => setPlannerOpen(false)}
-          onCreate={(year, month) =>
-            void act(async () => {
+          onCreate={async (year, month) => {
+            await act(async () => {
               const nb = await createMonthPlanner(db, year, month, folderId);
               onOpenNotebook(nb.id);
-            })
-          }
+            });
+          }}
         />
       )}
 
@@ -916,27 +916,53 @@ function relativeTime(time: number): string {
   return new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
-/** Choose the month for a new linked planner. */
-function PlannerDialog(props: { onClose: () => void; onCreate: (year: number, month: number) => void }) {
+/** Choose the month for a new linked planner (Safari's own month field does not fit the app). */
+function PlannerDialog(props: { onClose: () => void; onCreate: (year: number, month: number) => Promise<void> }) {
   const now = new Date();
-  const [value, setValue] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
-  const [y, m] = value.split('-').map(Number) as [number, number];
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth());
+  const [busy, setBusy] = useState(false);
+  const days = new Date(year, month + 1, 0).getDate();
   return (
-    <Modal title="New monthly planner" onClose={props.onClose}>
-      <p className="settings-hint">A month overview with one page per day. Tap a date to open its page; each day page links back to the month.</p>
-      <label className="field-label" htmlFor="planner-month">Month</label>
-      <input id="planner-month" className="text-input" type="month" value={value} onChange={(e) => e.target.value && setValue(e.target.value)} />
+    <Modal title="New monthly planner" onClose={busy ? () => undefined : props.onClose}>
+      <div className="month-picker">
+        <div className="month-year">
+          <button aria-label="Previous year" onClick={() => setYear(year - 1)}>
+            <Icon name="chevronLeft" size={20} />
+          </button>
+          <b aria-live="polite">{year}</b>
+          <button aria-label="Next year" onClick={() => setYear(year + 1)}>
+            <Icon name="chevronRight" size={20} />
+          </button>
+        </div>
+        <div className="month-grid">
+          {Array.from({ length: 12 }, (_, i) => (
+            <button
+              key={i}
+              className={`${i === month ? 'on' : ''} ${i === now.getMonth() && year === now.getFullYear() ? 'now' : ''}`}
+              aria-pressed={i === month}
+              aria-label={new Date(year, i, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+              onClick={() => setMonth(i)}
+            >
+              {new Date(year, i, 1).toLocaleDateString(undefined, { month: 'short' })}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="settings-hint">A month overview and {days} day pages. Tap a date to open its page.</p>
       <div className="modal-actions">
-        <button onClick={props.onClose}>Cancel</button>
+        <button onClick={props.onClose} disabled={busy}>
+          Cancel
+        </button>
         <button
           className="primary"
-          disabled={!y || !m}
+          disabled={busy}
           onClick={() => {
-            props.onCreate(y, m - 1);
-            props.onClose();
+            setBusy(true);
+            void props.onCreate(year, month).finally(props.onClose);
           }}
         >
-          Create planner
+          {busy ? 'Creating…' : 'Create planner'}
         </button>
       </div>
     </Modal>
