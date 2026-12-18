@@ -51,9 +51,10 @@ const cookieOf = (res: Response, name: string) =>
   res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`))?.split(';')[0] ?? '';
 
 /** The whole way through Google; returns where it ends and the session cookie. */
-async function signIn(email: string) {
+async function signIn(email: string, as = OWNER, to = '') {
   googleUser = email;
-  const start = await call('GET', 'login');
+  const checked = await call('POST', 'check', { body: { email: as } });
+  const start = await call('GET', `login${to}`, { cookie: cookieOf(checked, 'nb_email') });
   const state = new URL(start.headers.get('location')!).searchParams.get('state');
   const end = await call('GET', `callback?code=c&state=${state}`, { cookie: cookieOf(start, 'nb_state') });
   return { to: end.headers.get('location'), cookie: cookieOf(end, 'nb_session') };
@@ -70,6 +71,34 @@ beforeEach(() => {
 });
 
 describe('access server', () => {
+  it('checks the address before Google, and fills it in there', async () => {
+    const ask = async (email: string) => call('POST', 'check', { body: { email } });
+    const unknown = await ask('ann@x.com');
+    expect(await unknown.json()).toEqual({ access: 'unknown' });
+    expect(cookieOf(unknown, 'nb_email')).toBe('');
+    await call('POST', 'request', { body: { name: 'Ann', email: 'ann@x.com' } });
+    expect(await (await ask('ann@x.com')).json()).toEqual({ access: 'waiting' });
+
+    people.set('ann@x.com', JSON.stringify({ email: 'ann@x.com', status: 'approved' }));
+    const approved = await ask('Ann@x.com');
+    expect(await approved.json()).toEqual({ access: 'approved' });
+    const hint = { cookie: cookieOf(approved, 'nb_email') };
+    const google = new URL((await call('GET', 'login', hint)).headers.get('location')!);
+    expect([google.host, google.searchParams.get('login_hint')]).toEqual(['accounts.google.com', 'ann@x.com']);
+
+    // Without a checked address, or one that was removed since: back to the home page.
+    expect((await call('GET', 'login')).headers.get('location')).toBe('/?signin');
+    people.clear();
+    expect((await call('GET', 'login', hint)).headers.get('location')).toBe('/?status=unknown');
+    for (let i = 0; i < 30; i++) await ask('a@x.com');
+    expect((await ask('a@x.com')).status).toBe(429);
+  });
+
+  it('the owner signing in on the admin page comes back to it', async () => {
+    expect((await signIn(OWNER, OWNER, '?to=admin')).to).toBe('/admin/#signed-in');
+    expect((await signIn('stranger@x.com', OWNER, '?to=admin')).to).toBe('/?status=unknown');
+  });
+
   it('request, approval, sign-in, renewal, removal', async () => {
     const person = { name: 'Ann', email: 'Ann.Lee@gmail.com', reason: 'Lectures' };
     expect((await signIn('annlee@gmail.com')).to).toBe('/?status=unknown');

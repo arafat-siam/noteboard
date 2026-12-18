@@ -17,7 +17,7 @@
     <h1>Access requests</h1>
     <!-- The list comes from /api/admin, which answers the owner only. -->
     <p class="muted" id="message" role="status">Loading…</p>
-    <p class="actions" id="signin" hidden><a class="button" href="/api/login">Sign in with Google</a></p>
+    <p class="actions" id="signin" hidden><a class="button" href="/api/login?to=admin">Sign in with Google</a></p>
     <div id="lists" hidden>
       <section class="group"><h2 id="waiting-title"></h2><div id="waiting"></div></section>
       <section class="group"><h2 id="approved-title"></h2><div id="approved"></div></section>
@@ -86,6 +86,13 @@
         e.preventDefault();
         if (await send('approve', e.target.email.value.trim(), e.submitter || {})) e.target.reset();
       };
+      // Back from Google: the app on this device is signed in too (same keys as src/sync/auth.ts).
+      if (location.hash === '#signed-in') {
+        history.replaceState(null, '', location.pathname);
+        ['noteboard.google.token', 'noteboard.account'].forEach(function (k) { localStorage.removeItem(k); });
+        localStorage.setItem('noteboard.google.session', '1');
+        localStorage.setItem('noteboard.google.connected', '1');
+      }
       call();
     })();
   </script>

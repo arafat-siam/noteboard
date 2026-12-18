@@ -143,6 +143,12 @@ security review is needed. The steps are:
 
 ## 5. Approving who may use Noteboard
 
+Visitors type their e-mail address on the home page. Approved people go on to Google; others get the
+request form. After Google the address is checked again, because anyone can type any address.
+
+The pictures on the home page show the real app with made-up notes. To take them again after the app's
+look changes: `npm run dev`, then `node scripts/home-pictures/take.mjs`.
+
 People ask on the home page; you approve them at https://mynoteboard.vercel.app/admin/ (also in the
 app: account button > **Access requests**). Everything here is free. Until all steps are done, sign-in
 keeps working the old way and requests are closed.

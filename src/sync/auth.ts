@@ -149,6 +149,7 @@ export function signOut(): void {
   const token = getToken();
   for (const key of [TOKEN_KEY, CONNECTED_KEY, SESSION_KEY, ADMIN_KEY, ACCOUNT_KEY]) localStorage.removeItem(key);
   if (ACCESS_SERVER) {
+    localStorage.removeItem('noteboard.email'); // filled in on the home page
     // Only this device: cancelling the sign-in at Google would sign out the other devices too.
     void fetch('/api/logout', { method: 'POST', keepalive: true }).catch(() => undefined);
   } else if (token) {

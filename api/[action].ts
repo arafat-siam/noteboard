@@ -1,6 +1,8 @@
 /**
  * Noteboard's access server (Vercel Functions, one file). It does two things:
  * - Decides who may sign in: people ask on the home page, the owner approves them on /admin/.
+ *   An e-mail address is checked before Google is involved (`check`), and again afterwards, as
+ *   only Google can say who somebody is.
  * - Signs approved people in with Google and renews their one-hour Drive token.
  *
  * It never sees notes: those go directly between the device and Google Drive. A person's
@@ -29,9 +31,12 @@ const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const PEOPLE = 'noteboard:people';
 const SESSION_COOKIE = 'nb_session';
 const STATE_COOKIE = 'nb_state';
+/** The address somebody was let through with: filled in at Google, and used to sign in again. */
+const EMAIL_COOKIE = 'nb_email';
 const YEAR = 365 * 24 * 3600;
 const MAX_WAITING = 500;
 const REQUESTS_PER_HOUR = 5;
+const CHECKS_PER_HOUR = 30;
 
 const env = (name: string) => process.env[name]?.trim() ?? '';
 
@@ -122,7 +127,18 @@ async function getPerson(email: string): Promise<Person | null> {
 
 const putPerson = (person: Person) => redis('HSET', PEOPLE, personKey(person.email), JSON.stringify(person));
 const everyone = async () => (await redis<string[]>('HVALS', PEOPLE)).map((row) => JSON.parse(row) as Person);
-const isApproved = async (email: string) => isOwner(email) || (await getPerson(email))?.status === 'approved';
+type Access = 'approved' | 'waiting' | 'unknown';
+const accessOf = async (email: string): Promise<Access> => (isOwner(email) ? 'approved' : ((await getPerson(email))?.status ?? 'unknown'));
+const isApproved = async (email: string) => (await accessOf(email)) === 'approved';
+
+/** Counts what one internet address does in an hour. */
+async function within(request: Request, what: string, limit: number): Promise<boolean> {
+  const ip = (request.headers.get('x-forwarded-for') ?? 'unknown').split(',')[0]!.trim();
+  const key = `noteboard:${what}:${ip}`;
+  const count = await redis<number>('INCR', key);
+  if (count === 1) await redis('EXPIRE', key, 3600);
+  return count <= limit;
+}
 
 // ---- Google ----
 
@@ -147,17 +163,36 @@ const callbackUrl = (request: Request) => `${siteOrigin(request)}/api/callback`;
 
 // ---- Actions ----
 
+/** The first step of signing in: may this address come in? Nobody goes to Google for nothing. */
+async function check(request: Request): Promise<Response> {
+  const { email } = await readBody(request);
+  if (typeof email !== 'string' || !validEmail(email.trim())) return json({ error: 'invalid' }, 400);
+  // This tells whether an address is approved, so one visitor can ask only so often.
+  if (!(await within(request, 'checks', CHECKS_PER_HOUR))) return json({ error: 'too-many' }, 429);
+  const access = await accessOf(email);
+  return json({ access }, 200, access === 'approved' ? { 'Set-Cookie': cookie(EMAIL_COOKIE, encodeURIComponent(email.trim().toLowerCase()), YEAR) } : {});
+}
+
+/** Where to go after signing in is kept next to the state: "<state>.admin" = the owner's page. */
 async function login(request: Request): Promise<Response> {
   required('GOOGLE_CLIENT_SECRET');
-  const state = crypto.randomUUID();
+  const admin = new URL(request.url).searchParams.get('to') === 'admin';
+  const email = decodeURIComponent(readCookie(request, EMAIL_COOKIE) ?? '');
+  if (!admin) {
+    if (!email) return redirect('/?signin');
+    const access = await accessOf(email);
+    if (access !== 'approved') return redirect(`/?status=${access}`, [cookie(EMAIL_COOKIE, '', 0)]);
+  }
+  const state = `${crypto.randomUUID()}${admin ? '.admin' : ''}`;
   const params = new URLSearchParams({
     client_id: required('VITE_GOOGLE_CLIENT_ID'),
     redirect_uri: callbackUrl(request),
     response_type: 'code',
     scope: SCOPE,
     access_type: 'offline',
-    // Always ask which account; "consent" makes Google hand out a long-lived key each time.
-    prompt: 'select_account consent',
+    // "consent" makes Google hand out a long-lived key each time.
+    prompt: email ? 'consent' : 'select_account consent',
+    ...(email ? { login_hint: email } : {}),
     state,
   });
   return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params}`, [cookie(STATE_COOKIE, state, 600)]);
@@ -185,13 +220,18 @@ async function callback(request: Request): Promise<Response> {
   const email = about.ok ? ((await about.json()) as { user?: { emailAddress?: string } }).user?.emailAddress : undefined;
   if (!email) return redirect('/?status=failed', [clear]);
 
-  if (!(await isApproved(email))) {
-    const waiting = (await getPerson(email))?.status === 'waiting';
+  // Somebody may have typed one address and signed in with another.
+  const access = await accessOf(email);
+  if (access !== 'approved') {
     await revoke(tokens.refresh_token);
-    return redirect(waiting ? '/?status=waiting' : '/?status=unknown', [clear, cookie(SESSION_COOKIE, '', 0)]);
+    return redirect(`/?status=${access}`, [clear, cookie(SESSION_COOKIE, '', 0), cookie(EMAIL_COOKIE, '', 0)]);
   }
   const session = await seal({ email, refreshToken: tokens.refresh_token });
-  return redirect('/app/#signed-in', [clear, cookie(SESSION_COOKIE, session, YEAR)]);
+  return redirect(state.endsWith('.admin') ? '/admin/#signed-in' : '/app/#signed-in', [
+    clear,
+    cookie(SESSION_COOKIE, session, YEAR),
+    cookie(EMAIL_COOKIE, encodeURIComponent(email), YEAR),
+  ]);
 }
 
 /** A fresh one-hour Drive token for the app. */
@@ -224,13 +264,8 @@ async function requestAccess(request: Request): Promise<Response> {
   const [email, name, reason] = [text('email', 201), text('name', 80), text('reason', 500)];
   if (!name || !validEmail(email)) return json({ error: 'invalid' }, 400);
 
-  const ip = (request.headers.get('x-forwarded-for') ?? 'unknown').split(',')[0]!.trim();
-  const hour = `noteboard:requests:${ip}`;
-  const count = await redis<number>('INCR', hour);
-  if (count === 1) await redis('EXPIRE', hour, 3600);
-  if (count > REQUESTS_PER_HOUR) return json({ error: 'too-many' }, 429);
+  if (!(await within(request, 'requests', REQUESTS_PER_HOUR))) return json({ error: 'too-many' }, 429);
 
-  // The answer is the same for known addresses, so nobody can find out who uses Noteboard.
   if (!isOwner(email) && !(await getPerson(email))) {
     if ((await redis<number>('HLEN', PEOPLE)) >= MAX_WAITING) return json({ error: 'full' }, 503);
     await putPerson({ email: email.toLowerCase(), name, reason, status: 'waiting', at: Date.now() });
@@ -256,6 +291,13 @@ async function admin(request: Request): Promise<Response> {
   return json({ owner: session.email, people: (await everyone()).sort((a, b) => b.at - a.at) });
 }
 
+/** Forgets the address too, so the next sign-in can use another account. */
+async function logout(): Promise<Response> {
+  const res = json({ ok: true });
+  for (const name of [SESSION_COOKIE, EMAIL_COOKIE]) res.headers.append('Set-Cookie', cookie(name, '', 0));
+  return res;
+}
+
 async function readBody(request: Request): Promise<Record<string, unknown>> {
   const text = await request.text();
   if (text.length > 5_000) return {};
@@ -268,10 +310,11 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
 }
 
 const ROUTES: Record<string, (request: Request) => Promise<Response>> = {
+  'POST check': check,
   'GET login': login,
   'GET callback': callback,
   'POST token': token,
-  'POST logout': async () => json({ ok: true }, 200, { 'Set-Cookie': cookie(SESSION_COOKIE, '', 0) }),
+  'POST logout': logout,
   'POST request': requestAccess,
   'GET admin': admin,
   'POST admin': admin,
