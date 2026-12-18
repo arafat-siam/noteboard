@@ -1480,3 +1480,21 @@ button.paper-choice:hover:not(:disabled) {
 .access-save button { justify-content: center; }
 .modal-actions { flex-wrap: wrap; }
 .modal-actions button { white-space: nowrap; }
+
+/* List rows: one icon size for folders and notebooks, centred on the text */
+.tile.list .tile-main { min-height: 62px; padding-left: 4px; }
+.tile.list .tile-art { flex: none; width: 40px; height: 40px; }
+.tile.list :is(.folder-glyph, .notebook-glyph) { display: block; }
+.tile.list .tile-text { padding: 0; }
+.doc-locked { width: 100%; }
+
+/* Move: the folder tree. Lines join each folder to the one it is in. */
+.tree-picker { display: block; max-height: 52vh; margin: 0 -8px; }
+.tree-row { min-height: 44px; gap: 10px; padding: 0 12px 0 10px; border-radius: 12px; color: var(--text); font-size: 15px; font-weight: 500; }
+.tree-row .icon, .tree-row .folder-glyph { flex: none; }
+.tree-row.selected { background: var(--fill-strong); color: var(--text); font-weight: 600; }
+.tree-here { flex: none; color: var(--muted); font-size: 13px; font-weight: 400; }
+.tree-level { margin: 0 0 0 20px; padding: 0; list-style: none; }
+.tree-level li { position: relative; padding-left: 14px; }
+.tree-level li::before { content: ''; position: absolute; left: 0; top: 0; width: 12px; height: 22px; border: solid var(--line, rgba(128, 130, 140, 0.45)); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 7px; }
+.tree-level li:not(:last-child)::after { content: ''; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1.5px solid var(--line, rgba(128, 130, 140, 0.45)); }

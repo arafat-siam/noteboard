@@ -20,7 +20,7 @@ import {
 import { notebookPages } from '../db/pages';
 import { exportNotebookPdf, safeFilename, shareOrDownload } from '../export/exporters';
 import { COVER_COLORS, FOLDER_COLORS, type ID, type LibraryItem, type Notebook } from '../model/types';
-import { ColorRow, FolderGlyph, Modal, MoveDialog, PromptDialog } from './Dialogs';
+import { ColorRow, FolderGlyph, Modal, MoveDialog, NotebookGlyph, PromptDialog } from './Dialogs';
 import { NewNotebookDialog } from './NewNotebookDialog';
 import { act, pathOf, useLibrary, type LibraryState } from './useLibrary';
 import { importPdf } from '../pdf/pdf';
@@ -680,7 +680,7 @@ function Tile(props: {
         aria-label={`Open ${item.name}`}
       >
         <div className="tile-art">
-          {item.kind === 'folder' && props.layout === 'chip' ? (
+          {item.kind === 'folder' && props.layout !== 'grid' ? (
             <FolderGlyph color={item.color} size={32} />
           ) : item.kind === 'folder' ? (
             <div className="folder-art" style={{ ['--folder' as string]: item.color }}>
@@ -688,8 +688,10 @@ function Tile(props: {
               <span className="folder-paper" />
               <span className="folder-front" />
             </div>
+          ) : props.layout === 'list' ? (
+            <NotebookGlyph color={item.coverColor} size={34} />
           ) : (
-            <NotebookCover notebook={item} size={props.layout === 'grid' ? props.size : 34} />
+            <NotebookCover notebook={item} size={props.size} />
           )}
           {props.selecting && (
             <span className={`check ${props.selected ? 'on' : ''}`}>{props.selected && <Icon name="check" size={14} />}</span>

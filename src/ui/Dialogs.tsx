@@ -81,48 +81,72 @@ export function MoveDialog(props: {
   onClose: () => void;
 }) {
   const { library, movingIds } = props;
-  const [target, setTarget] = useState<ID | null>(null);
+  // Where the items are now (undefined: in different folders).
+  const parents = new Set(movingIds.map((id) => library.byId.get(id)?.parentId ?? null));
+  const current = parents.size === 1 ? [...parents][0]! : undefined;
+  const [target, setTarget] = useState<ID | null | undefined>(current);
   const blocked = (id: ID) => movingIds.some((m) => isWithin(library.byId, id, m));
 
-  const renderLevel = (parentId: ID | null, depth: number): ReactNode =>
-    library.folders
+  const row = (id: ID | null, name: string, icon: ReactNode) => (
+    <button className={`tree-row ${target === id ? 'selected' : ''}`} aria-pressed={target === id} disabled={id !== null && blocked(id)} onClick={() => setTarget(id)}>
+      {icon}
+      <span className="nav-label">{name}</span>
+      {current === id && <span className="tree-here">Here now</span>}
+      {target === id && target !== current && <Icon name="check" size={18} />}
+    </button>
+  );
+
+  /** The folders inside a folder, joined to it by lines. */
+  const renderLevel = (parentId: ID | null): ReactNode => {
+    const folders = library.folders
       .filter((f) => f.parentId === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
-      .map((f) => (
-        <div key={f.id}>
-          <button
-            className={`tree-row ${target === f.id ? 'selected' : ''}`}
-            style={{ paddingLeft: 12 + depth * 18 }}
-            disabled={blocked(f.id)}
-            onClick={() => setTarget(f.id)}
-          >
-            <FolderGlyph color={f.color} /> {f.name}
-          </button>
-          {renderLevel(f.id, depth + 1)}
-        </div>
-      ));
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return (
+      folders.length > 0 && (
+        <ul className="tree-level">
+          {folders.map((f) => (
+            <li key={f.id}>
+              {row(f.id, f.name, <FolderGlyph color={f.color} size={22} />)}
+              {renderLevel(f.id)}
+            </li>
+          ))}
+        </ul>
+      )
+    );
+  };
 
   return (
     <Modal title={`Move ${movingIds.length} item${movingIds.length === 1 ? '' : 's'}`} onClose={props.onClose}>
       <div className="tree-picker">
-        <button className={`tree-row ${target === null ? 'selected' : ''}`} onClick={() => setTarget(null)}>
-          <Icon name="library" size={18} /> Library
-        </button>
-        {renderLevel(null, 1)}
+        {row(null, 'All notes', <Icon name="notebook" size={22} />)}
+        {renderLevel(null)}
       </div>
       <div className="modal-actions">
         <button onClick={props.onClose}>Cancel</button>
         <button
           className="primary"
+          disabled={target === undefined || target === current}
           onClick={() => {
+            if (target === undefined) return;
             props.onMove(target);
             props.onClose();
           }}
         >
-          Move Here
+          Move here
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** A notebook as a small icon in its colour, for lists (a page drawn this small is only noise). */
+export function NotebookGlyph({ color, size = 32 }: { color: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="notebook-glyph">
+      <rect x="4.5" y="2.5" width="15" height="19" rx="2.6" fill={color} />
+      <path d="M7.1 2.5h1.2v19H7.1a2.6 2.6 0 0 1-2.6-2.6V5.1a2.6 2.6 0 0 1 2.6-2.6z" fill="#000" opacity="0.24" />
+      <path d="M11.2 7.2h5.3M11.2 10.2h3.4" stroke="#fff" strokeWidth="1.4" strokeLinecap="round" opacity="0.92" />
+    </svg>
   );
 }
 
