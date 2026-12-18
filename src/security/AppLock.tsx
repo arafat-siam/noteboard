@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { mainDb as db } from '../db/db';
+import { allLibraries } from '../db/libraries';
+import Dexie from 'dexie';
 import { signOut, wasConnected } from '../sync/auth';
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, isValidPin, pinLock } from './pin';
 import { Icon } from '../ui/Icon';
@@ -12,12 +14,13 @@ export function lockNow(): void {
   window.dispatchEvent(new Event(LOCK_EVENT));
 }
 
-/** Forgot-PIN escape hatch: wipes this device's copy. Notes in Google Drive are untouched. */
+/** Forgot-PIN escape hatch: wipes this device's copy, of every account. Notes in Google Drive are untouched. */
 export async function resetThisDevice(): Promise<void> {
   signOut();
   pinLock.clear();
   db.close();
   await db.delete();
+  for (const name of allLibraries()) await Dexie.delete(name);
   for (const key of Object.keys(localStorage)) if (key.startsWith('noteboard.')) localStorage.removeItem(key);
   sessionStorage.clear();
   location.reload();

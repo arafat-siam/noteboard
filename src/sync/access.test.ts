@@ -118,9 +118,16 @@ describe('access server', () => {
     expect((await call('GET', 'admin', { cookie: ann.cookie })).status).toBe(403);
 
     await call('POST', 'admin', { cookie: owner.cookie, body: { action: 'remove', email: person.email } });
-    const refused = await call('POST', 'token', { cookie: ann.cookie });
-    expect(refused.status).toBe(403);
-    expect(cookieOf(refused, 'nb_session')).toBe('nb_session=');
+    for (const path of ['access', 'token']) {
+      revoked = [];
+      const refused = await call('POST', path, { cookie: ann.cookie });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: 'not-approved' });
+      expect(cookieOf(refused, 'nb_session')).toBe('nb_session=');
+      expect(revoked).toHaveLength(1); // the Drive token in the app stops working at once
+    }
+    expect((await call('POST', 'access', { cookie: owner.cookie })).status).toBe(200);
+    expect((await call('POST', 'access')).status).toBe(401);
   });
 
   it('the Google key in the cookie cannot be read or forged', async () => {

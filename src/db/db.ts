@@ -1,5 +1,6 @@
 import Dexie, { type DexieOptions, type Table } from 'dexie';
 import type { LibraryItem, Page, Stroke, StoredFile } from '../model/types';
+import { activeLibrary } from './libraries';
 
 export interface MetaRow {
   key: string;
@@ -145,8 +146,8 @@ export class NoteboardDB extends Dexie {
   }
 }
 
-/** The notes on this device. */
-export const mainDb = new NoteboardDB();
+/** The notes on this device (of the Google account in use, see libraries.ts). */
+export const mainDb = new NoteboardDB(activeLibrary());
 
 /**
  * The library on screen: the normal notes, or the hidden ones while they are open (a separate

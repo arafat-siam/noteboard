@@ -2,7 +2,7 @@ import type { PDFPage, RGB } from 'pdf-lib';
 import { db as defaultDb, type NoteboardDB } from '../db/db';
 import { loadPage, withStrokes, writePage } from '../db/pages';
 import { getPdf, renderPdfRegion } from '../pdf/pdf';
-import type { LibraryItem, Notebook, Page, PaperTemplate, Stroke } from '../model/types';
+import type { LibraryItem, Notebook, Page, PaperTemplate, StoredFile, Stroke } from '../model/types';
 import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, strokeSvgPath } from '../ink/render';
 import { arrowPath } from '../ink/shapeTool';
 import { drawTextStroke } from '../ink/text';
@@ -13,6 +13,7 @@ import { strokeBounds } from '../ink/geometry';
 import { imageCorners, preloadImages } from '../ink/images';
 import { mergeLibrary, mergePage } from '../sync/merge';
 import { markLibraryChanged } from '../db/library';
+import { restoreHidden } from '../hidden/sync';
 
 /** Page units (CSS px at 96 dpi) to PDF points (72 dpi). */
 const PT = 72 / 96;
@@ -293,23 +294,56 @@ interface Backup {
   exportedAt: string;
   items: LibraryItem[];
   pages: Page[];
+  /** Imported PDFs, pictures and recordings: their bytes follow the first line, in this order. */
+  files?: Omit<StoredFile, 'data' | 'uploaded'>[];
+  /** Encrypted records (src/hidden), after the files. They stay encrypted. */
+  data?: { id: string; size: number }[];
 }
 
+/**
+ * Everything on this device in one file. The first line is JSON; files follow as they are, so a
+ * library full of PDFs never has to fit in memory as text. Older backups are only that first line.
+ */
 export async function exportBackup(db: NoteboardDB): Promise<Blob> {
+  const files = await db.files.toArray();
+  const records = (await db.vault.filter((r) => !r.removed).toArray()).flatMap((r) => [r.data, ...r.incoming].map((data) => ({ id: r.id, data })));
   const backup: Backup = {
     app: 'noteboard',
     format: 1,
     exportedAt: new Date().toISOString(),
     items: await db.items.toArray(),
     pages: await withStrokes(db, await db.pages.toArray()),
+    files: files.map(({ id, name, mime, data, createdAt }) => ({ id, name, mime, size: data.size, createdAt })),
+    data: records.map((r) => ({ id: r.id, size: r.data.byteLength })),
   };
-  return new Blob([JSON.stringify(backup)], { type: 'application/json' });
+  return new Blob([JSON.stringify(backup), '\n', ...files.map((f) => f.data), ...records.map((r) => r.data as BlobPart)], { type: 'application/json' });
+}
+
+async function firstLineEnd(file: Blob): Promise<number> {
+  const STEP = 1 << 20;
+  for (let from = 0; from < file.size; from += STEP) {
+    const i = new Uint8Array(await file.slice(from, from + STEP).arrayBuffer()).indexOf(10);
+    if (i >= 0) return from + i;
+  }
+  return file.size;
 }
 
 /** Merges a backup into the library (never overwrites newer local work or loses ink). */
 export async function importBackup(db: NoteboardDB, file: Blob): Promise<number> {
-  const backup = JSON.parse(await file.text()) as Backup;
+  const end = await firstLineEnd(file);
+  const backup = JSON.parse(await file.slice(0, end).text()) as Backup;
   if (backup.app !== 'noteboard' || !Array.isArray(backup.items)) throw new Error('This is not a Noteboard backup.');
+  let at = end + 1;
+  const next = (size: number) => file.slice(at, (at += size));
+  const total = [...(backup.files ?? []), ...(backup.data ?? [])].reduce((sum, f) => sum + f.size, 0);
+  if (total && at + total !== file.size) throw new Error('This backup is not complete.');
+  // Files first: no page may point at one that is missing.
+  for (const f of backup.files ?? []) {
+    const bytes = next(f.size);
+    if (await db.files.get(f.id)) continue;
+    await db.files.put({ ...f, data: new Blob([await bytes.arrayBuffer()], { type: f.mime }), uploaded: 0 });
+  }
+  for (const r of backup.data ?? []) await restoreHidden(db, r.id, new Uint8Array(await next(r.size).arrayBuffer()));
   await db.transaction('rw', db.items, db.pages, db.strokes, db.meta, async () => {
     const { merged } = mergeLibrary(await db.items.toArray(), backup.items);
     await db.items.bulkPut(merged);

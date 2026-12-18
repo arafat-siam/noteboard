@@ -62,6 +62,27 @@ export function accessRequests(): number | null {
   return value === null ? null : Number(value);
 }
 
+/**
+ * Whether this person may use Noteboard: `at` = when the access server last said yes, `removed`
+ * = it said no. Looked after by access.ts. Signing in again starts afresh.
+ */
+export const ACCESS_KEY = 'noteboard.access';
+export const ACCESS_EVENT = 'noteboard-access';
+
+export function noteAccess(approved: boolean): void {
+  localStorage.setItem(ACCESS_KEY, JSON.stringify({ at: Date.now(), removed: !approved }));
+  if (!approved) for (const key of [SESSION_KEY, TOKEN_KEY, ADMIN_KEY]) localStorage.removeItem(key);
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(ACCESS_EVENT));
+}
+
+/** Reads a refusal of the access server. */
+export async function refused(res: Response): Promise<void> {
+  const { error } = (await res.json().catch(() => ({}))) as { error?: string };
+  if (error === 'not-approved') noteAccess(false);
+  // Signed out. The notes on this device stay usable for a while (access.ts).
+  else if (error === 'signed-out') for (const key of [SESSION_KEY, TOKEN_KEY, ADMIN_KEY]) localStorage.removeItem(key);
+}
+
 /** Renewed this long before it runs out, so a long sync does not lose its token halfway. */
 const RENEW_BEFORE_MS = 10 * 60_000;
 let renewing: Promise<string | null> | null = null;
@@ -73,16 +94,14 @@ let renewing: Promise<string | null> | null = null;
 async function renew(): Promise<string | null> {
   const res = await fetch('/api/token', { method: 'POST', signal: AbortSignal.timeout(20_000) });
   if (res.status === 401 || res.status === 403) {
-    // Signed out, or access was withdrawn. The notes on this device stay usable.
-    localStorage.removeItem(SESSION_KEY);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ADMIN_KEY);
+    await refused(res);
     return null;
   }
   if (!res.ok) throw new Error('The sign-in service did not answer. Noteboard will try again.');
   const body = (await res.json()) as { accessToken: string; expiresIn: number; waiting?: number };
   // Signed out meanwhile.
   if (!hasSession()) return null;
+  noteAccess(true);
   localStorage.setItem(TOKEN_KEY, JSON.stringify({ accessToken: body.accessToken, expiresAt: Date.now() + body.expiresIn * 1000 } satisfies StoredToken));
   if (body.waiting === undefined) localStorage.removeItem(ADMIN_KEY);
   else localStorage.setItem(ADMIN_KEY, String(body.waiting));
@@ -170,6 +189,7 @@ export function handleRedirect(): RedirectResult {
   if (ACCESS_SERVER && location.hash === '#signed-in') {
     history.replaceState(null, '', location.pathname + location.search);
     for (const key of [TOKEN_KEY, ADMIN_KEY, ACCOUNT_KEY]) localStorage.removeItem(key);
+    noteAccess(true);
     localStorage.setItem(SESSION_KEY, '1');
     localStorage.setItem(CONNECTED_KEY, '1');
     return 'signed-in';

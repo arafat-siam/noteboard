@@ -143,7 +143,7 @@ security review is needed. The steps are:
 
 ## 5. Approving who may use Noteboard
 
-Visitors type their e-mail address on the home page. Approved people go on to Google; others get the
+Visitors choose **Request access** or **Sign in** on the home page and type their e-mail address. Approved people go on to Google; others get the
 request form. After Google the address is checked again, because anyone can type any address.
 
 The pictures on the home page show the real app with made-up notes. To take them again after the app's
@@ -172,8 +172,11 @@ How it works: `api/[action].ts` is the whole server. It signs approved people in
 new one-hour Drive token when needed. The long-lived Google key is only in an encrypted cookie on
 each device. Notes never pass through it. Changing the client secret signs everyone out once.
 
-Removing somebody stops their sync within an hour. The notes on their device and in their own Drive
-stay theirs. The app's code runs in the browser, so this is a door, not a vault: a skilled person could
+**Removing somebody:** Noteboard asks the server "still approved?" when it is opened or returned to
+(at most every 5 minutes) and every 15 minutes in use. This never involves Google. After a "no", sync
+stops and the app shows only "Your access has been removed", with buttons to save a copy of the notes.
+Nothing is deleted: approve the person again, and after signing in everything is back. Without an
+answer (offline, or a server problem) the app goes on for 7 days. The app's code runs in the browser, so this is a door, not a vault: a skilled person could
 get around it, but would only reach their own Drive.
 
 ---

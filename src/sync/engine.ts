@@ -29,7 +29,7 @@ export type SyncStatus =
   | { state: 'paused'; lastSyncedAt: number | null }
   | { state: 'syncing'; done?: number; total?: number }
   /** Signed in with another Google account than the one these notes are in: waits for the user. */
-  | { state: 'account-changed'; email: string; previous: string | null }
+  | { state: 'account-changed'; email: string; previous: string | null; /** That account has its own library on this device. */ kept?: true }
   | { state: 'offline'; lastSyncedAt: number | null }
   | { state: 'error'; message: string; lastSyncedAt: number | null };
 
@@ -74,12 +74,59 @@ const FULL_SYNC_EVERY_MS = 15 * 60_000;
 const PARALLEL = 6;
 const PERIODIC_SYNC_MS = 60_000;
 /** The Google account (e-mail) the bookkeeping below belongs to. */
-const DRIVE_ACCOUNT = 'driveAccount';
+export const DRIVE_ACCOUNT = 'driveAccount';
 
 class AccountChangedError extends Error {
-  constructor(readonly email: string, readonly previous: string | null) {
+  constructor(readonly email: string, readonly previous: string | null, readonly kept: boolean) {
     super('Signed in with another Google account.');
   }
+}
+
+/** PDFs, pictures and recordings of these notebooks. */
+async function filesOf(db: NoteboardDB, notebooks: ReadonlySet<string>): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!notebooks.size) return out;
+  const pages = await db.pages.where('notebookId').anyOf([...notebooks]).toArray();
+  for (const p of pages) if (p.background) out.add(p.background.fileId);
+  if (pages.length) {
+    const ink = await db.strokes.where('pageId').anyOf(pages.map((p) => p.id)).toArray();
+    for (const s of ink) if (s.image) out.add(s.image.fileId);
+  }
+  for (const item of await db.items.bulkGet([...notebooks])) {
+    if (item?.kind === 'notebook') for (const r of item.recordings ?? []) out.add(r.fileId);
+  }
+  return out;
+}
+
+/** Where the notes on this device are, so nobody loses the ones that are nowhere else. */
+export interface NotesWhere {
+  /** Pages that are in Google Drive as well. */
+  safe: number;
+  /** Pages (also hidden ones) and files not uploaded yet. */
+  waiting: number;
+  /** Pages of notebooks marked "Keep on this iPad only". */
+  localOnly: number;
+  /** Other changes not uploaded yet: names, folders, settings. */
+  changes: boolean;
+}
+
+export async function whereNotesAre(db: NoteboardDB): Promise<NotesWhere> {
+  const items = await db.items.toArray();
+  const localOnly = expandLocalOnly(items, await getLocalOnlyRoots(db));
+  const notebooks = new Set(items.filter((i) => !i.deleted).map((i) => i.id));
+  const out: NotesWhere = { safe: 0, waiting: 0, localOnly: 0, changes: false };
+  await db.pages.each((p) => {
+    if (!notebooks.has(p.notebookId)) return;
+    if (localOnly.has(p.notebookId)) out.localOnly++;
+    else if (p.dirty) out.waiting++;
+    else out.safe++;
+  });
+  const keep = await filesOf(db, localOnly);
+  const files = (await db.files.where('uploaded').equals(0).primaryKeys()) as string[];
+  out.waiting += files.filter((id) => !keep.has(id)).length;
+  out.waiting += await db.vault.where('dirty').equals(1).filter((r) => !r.removed).count();
+  out.changes = items.length > 0 && ((await db.getMeta<number>('libraryRev')) ?? 0) !== (await db.getMeta<number>('libraryPushedRev'));
+  return out;
 }
 
 export class SyncEngine {
@@ -100,7 +147,8 @@ export class SyncEngine {
   /** The sign-in whose Google account was already checked. */
   private checkedToken: string | null = null;
 
-  constructor(private readonly db: NoteboardDB) {
+  /** `keptElsewhere`: this account's notes are in another library on this device (db/libraries.ts). */
+  constructor(private readonly db: NoteboardDB, private readonly keptElsewhere: (email: string) => boolean = () => false) {
     this.status = this.restingStatus();
   }
 
@@ -222,7 +270,7 @@ export class SyncEngine {
           forgetToken();
           this.set({ state: 'needs-sign-in' });
         } else if (error instanceof AccountChangedError) {
-          this.set({ state: 'account-changed', email: error.email, previous: error.previous });
+          this.set({ state: 'account-changed', email: error.email, previous: error.previous, ...(error.kept ? { kept: true as const } : {}) });
         } else if (!navigator.onLine || error instanceof TypeError) {
           this.set({ state: 'offline', lastSyncedAt: this.lastSyncedAt });
         } else {
@@ -271,7 +319,7 @@ export class SyncEngine {
     if ((await db.pages.where('dirty').equals(1).filter(waits).count()) > 0) return true;
     const newFiles = (await db.files.where('uploaded').equals(0).primaryKeys()) as string[];
     if (newFiles.length) {
-      const keep = await this.filesOf(localOnly);
+      const keep = await filesOf(this.db, localOnly);
       if (newFiles.some((id) => !keep.has(id))) return true;
     }
     if (((await db.getMeta<string[]>('driveRemovalQueue')) ?? []).length > 0) return true;
@@ -367,19 +415,6 @@ export class SyncEngine {
     return rootId;
   }
 
-  /** PDFs, pictures and the like used on the pages of these notebooks. */
-  private async filesOf(notebooks: ReadonlySet<string>): Promise<Set<string>> {
-    const out = new Set<string>();
-    if (!notebooks.size) return out;
-    const pages = await this.db.pages.where('notebookId').anyOf([...notebooks]).toArray();
-    for (const p of pages) if (p.background) out.add(p.background.fileId);
-    if (pages.length) {
-      const ink = await this.db.strokes.where('pageId').anyOf(pages.map((p) => p.id)).toArray();
-      for (const s of ink) if (s.image) out.add(s.image.fileId);
-    }
-    return out;
-  }
-
   /**
    * File ids, the folder and the "already uploaded" marks belong to one Google account. With
    * another account they lead nowhere (error 404), and notes marked as uploaded would silently
@@ -392,6 +427,7 @@ export class SyncEngine {
     const db = this.db;
     const { email } = await drive.about();
     const previous = (await db.getMeta<string>(DRIVE_ACCOUNT)) ?? null;
+    if (previous !== email && this.keptElsewhere(email)) throw new AccountChangedError(email, previous, true);
     let changed = previous !== null && previous !== email;
     if (previous === null) {
       // Synced before accounts were remembered: see whether the known files are in this Drive.
@@ -411,7 +447,7 @@ export class SyncEngine {
     }
     if (changed) {
       const empty = (await db.items.filter((i) => !i.deleted).count()) === 0 && (await db.vault.count()) === 0;
-      if (!empty) throw new AccountChangedError(email, previous);
+      if (!empty) throw new AccountChangedError(email, previous, false);
       await this.forgetDrive();
     }
     await db.setMeta(DRIVE_ACCOUNT, email);
@@ -510,7 +546,7 @@ export class SyncEngine {
     const localOnly = expandLocalOnly(await db.items.toArray(), await getLocalOnlyRoots(db));
     const shared = (i: LibraryItem) => !localOnly.has(i.id);
     // Pictures and PDFs placed on those pages stay on this iPad too.
-    const localOnlyFiles = await this.filesOf(localOnly);
+    const localOnlyFiles = await filesOf(this.db, localOnly);
 
     // Items just marked "this iPad only": take their pages and PDFs out of Google Drive.
     const removal = await takeRemovalQueue(db);
@@ -528,6 +564,21 @@ export class SyncEngine {
       await clearRemovalQueue(db, removal);
       // The library list is re-uploaded below without them.
       libraryForcePush = true;
+    }
+
+    // Recordings of notebooks kept on this iPad used to be uploaded by mistake: take them out.
+    const voices = new Set(
+      (await db.items.bulkGet([...localOnly])).flatMap((i) => (i?.kind === 'notebook' ? (i.recordings ?? []).map((r) => r.fileId) : [])),
+    );
+    const stray = remoteFiles.filter((f) => f.name.startsWith(FILE_PREFIX) && voices.has(f.appProperties?.fileId ?? ''));
+    if (stray.length) {
+      const shared = await filesInUse(db, voices, localOnly);
+      for (const file of stray) {
+        const id = file.appProperties!.fileId!;
+        if (shared.has(id) || !(await db.sync.get(`${FILE_PREFIX}${id}`))) continue;
+        await drive.trash(file.id);
+        await db.sync.delete(`${FILE_PREFIX}${id}`);
+      }
     }
 
     // 0. Hidden notes, first: the readable copies in Drive are only removed (below) once the

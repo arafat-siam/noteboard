@@ -47,7 +47,7 @@
         }
         var no = el('button', 'button quiet', p.status === 'waiting' ? 'Decline' : 'Remove');
         no.onclick = function () {
-          var text = p.status === 'waiting' ? 'Decline the request of ' + p.email + '?' : 'Remove access for ' + p.email + '? Syncing stops within an hour. The notes on their device and in their Google Drive remain.';
+          var text = p.status === 'waiting' ? 'Decline the request of ' + p.email + '?' : 'Remove access for ' + p.email + '? Noteboard closes for them when they next open it, or within about 15 minutes of use. They can still save a copy of their notes, and nothing is deleted.';
           if (confirm(text)) send('remove', p.email, no);
         };
         buttons.append(no);
@@ -89,7 +89,7 @@
       // Back from Google: the app on this device is signed in too (same keys as src/sync/auth.ts).
       if (location.hash === '#signed-in') {
         history.replaceState(null, '', location.pathname);
-        ['noteboard.google.token', 'noteboard.account'].forEach(function (k) { localStorage.removeItem(k); });
+        ['noteboard.google.token', 'noteboard.account', 'noteboard.access'].forEach(function (k) { localStorage.removeItem(k); });
         localStorage.setItem('noteboard.google.session', '1');
         localStorage.setItem('noteboard.google.connected', '1');
       }

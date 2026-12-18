@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NoteboardDB } from '../db/db';
 import { createFolder, createNotebook, trashItems } from '../db/library';
 import { applyStrokeChange, loadPage } from '../db/pages';
-import { SyncEngine } from './engine';
+import { SyncEngine, whereNotesAre } from './engine';
+import { activeLibrary, allLibraries, claimLibrary, hasOwnLibrary, libraryFor, setActiveLibrary } from '../db/libraries';
+import { exportBackup, importBackup } from '../export/exporters';
 import { DriveClient } from './drive';
 import { setLocalOnly } from './localOnly';
 import { HiddenSession } from '../hidden/session';
@@ -162,6 +164,25 @@ describe('sync engine with Google Drive', () => {
     const driveFiles = [...files.values()].filter((f) => !f.trashed);
     expect(driveFiles.some((f) => f.appProperties.notebookId === secret.id)).toBe(false);
     for (const f of driveFiles.filter((f) => f.name.endsWith('.json'))) expect([f.data[0], f.data[1]]).toEqual([0x1f, 0x8b]);
+  });
+
+  it('recordings of a notebook kept on this iPad never go to Drive, until it is shared again', async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'Diary', null);
+    await db.files.put({ id: 'voice', name: 'v', mime: 'audio/mp4', size: 5, data: new Blob(['VOICE']), createdAt: 1, uploaded: 0 });
+    await db.items.put({ ...nb, recordings: [{ id: 'r', fileId: 'voice', name: 'x', createdAt: 1, durationMs: 5 }] });
+    await setLocalOnly(db, nb.id, true);
+    await syncDevice(db);
+    const there = () => [...files.values()].some((f) => !f.trashed && f.name.startsWith('file_voice'));
+    expect(there()).toBe(false);
+    expect(await whereNotesAre(db)).toEqual({ safe: 0, waiting: 0, localOnly: 1, changes: false });
+    await setLocalOnly(db, nb.id, false);
+    await syncDevice(db);
+    expect(there()).toBe(true);
+    // Uploaded by an older version although the notebook was kept on this iPad: taken out again.
+    await db.setMeta('localOnlyIds', [nb.id]);
+    await syncDevice(db);
+    expect(there()).toBe(false);
   });
 
   it('removes a notebook from Drive when it is made local-only after syncing', async () => {
@@ -375,7 +396,7 @@ describe('page loading', () => {
     const [first, second] = (await db.items.get(nb.id))!.kind === 'notebook' ? ((await db.items.get(nb.id)) as { pageIds: string[] }).pageIds : [];
     let reads = 0;
     const sub = liveQuery(() => loadPage(db, first!)).subscribe(() => reads++);
-    await new Promise((r) => setTimeout(r, 50));
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0), 5_000);
     const before = reads;
     await applyStrokeChange(db, second!, [stroke('other-page')], []);
     await new Promise((r) => setTimeout(r, 50));
@@ -717,6 +738,87 @@ describe('another Google account', () => {
     await engine.useThisAccount();
     expect(engine.current.state).toBe('idle');
     expect([...files.values()].some((f) => f.name.startsWith('page_'))).toBe(true);
+  });
+
+  it('kept separate: each account has its own notes, and they come back unasked', async () => {
+    const first = new NoteboardDB(activeLibrary());
+    const nb = await createNotebook(first, 'Physics', null);
+    const open = () => new SyncEngine(new NoteboardDB(activeLibrary()), hasOwnLibrary);
+    let engine = open();
+    await engine.syncNow();
+    // One line that is nowhere else yet.
+    await applyStrokeChange(first, nb.pageIds[0]!, [stroke('late')], []);
+    expect(await whereNotesAre(first)).toMatchObject({ safe: 0, waiting: 1 });
+
+    const driveA = await switchAccount('b@example.com');
+    await engine.syncNow();
+    expect(engine.current.state).toBe('account-changed');
+    // "Keep separate" (what AccountDialogs does before it restarts the app).
+    const move = async (to: string, from: string) => {
+      const name = libraryFor(to);
+      await new NoteboardDB(name).setMeta('driveAccount', to);
+      setActiveLibrary(name, to, from);
+    };
+    await move('b@example.com', 'a@example.com');
+    engine = open();
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
+    const second = new NoteboardDB(activeLibrary());
+    expect(second.name).not.toBe(first.name);
+    expect(await second.items.count()).toBe(0);
+    await createNotebook(second, 'Biology', null);
+    await engine.syncNow();
+    expect([...files.values()].filter((f) => f.name.startsWith('page_'))).toHaveLength(1);
+
+    // Back to the first account: no question, its own notes, and the late line goes up.
+    const driveB = await switchAccount('a@example.com');
+    files = driveA.files;
+    changeLog = driveA.changeLog;
+    await engine.syncNow();
+    expect(engine.current).toEqual({ state: 'account-changed', email: 'a@example.com', previous: 'b@example.com', kept: true });
+    await move('a@example.com', 'b@example.com');
+    expect(activeLibrary()).toBe(first.name);
+    engine = open();
+    await engine.syncNow();
+    expect(engine.current.state).toBe('idle');
+    expect((await first.items.toArray()).map((i) => i.name)).toEqual(['Physics']);
+    expect(await whereNotesAre(first)).toEqual({ safe: 1, waiting: 0, localOnly: 0, changes: false });
+    expect(driveB.files.size).toBe(3); // folder, library, page: untouched
+    expect(allLibraries()).toHaveLength(2);
+
+    // Adding the notes to a third account gives the open library to it.
+    claimLibrary('c@example.com');
+    expect(hasOwnLibrary('c@example.com')).toBe(false);
+    expect(libraryFor('a@example.com')).not.toBe(first.name);
+  });
+
+  it('a backup holds everything, also files and hidden notes, and can be restored', async () => {
+    const a = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(a, 'Physics', null);
+    const secret = await createNotebook(a, 'Diary', null);
+    await applyStrokeChange(a, nb.pageIds[0]!, [stroke('s1')], []);
+    await applyStrokeChange(a, secret.pageIds[0]!, [stroke('s2')], []);
+    const bytes = new Uint8Array([10, 0, 255, 10, 13]); // line breaks inside a file do no harm
+    await a.files.put({ id: 'pdf1', name: 'x.pdf', mime: 'application/pdf', size: 5, data: new Blob([bytes]), createdAt: 1, uploaded: 1 });
+    await hideInto(a, await createSpace(a, 'open sesame'), [secret.id]);
+    const backup = await exportBackup(a);
+    expect(new TextDecoder('latin1').decode(await backup.arrayBuffer())).not.toContain('Diary');
+
+    const b = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    for (let i = 0; i < 2; i++) await importBackup(b, backup); // twice changes nothing more
+    expect((await loadPage(b, nb.pageIds[0]!))?.strokes.map((s) => s.id)).toEqual(['s1']);
+    const file = (await b.files.get('pdf1'))!;
+    expect([new Uint8Array(await file.data.arrayBuffer()), file.mime, file.uploaded]).toEqual([bytes, 'application/pdf', 0]);
+    const session = await HiddenSession.start(b, await unlockKeys(b, 'open sesame'));
+    expect((await session.db.items.toArray()).map((i) => i.name)).toEqual(['Diary']);
+    await session.end();
+
+    await expect(importBackup(b, backup.slice(0, backup.size - 3))).rejects.toThrow('not complete');
+    // A backup from before files were included.
+    const old = new Blob([JSON.stringify({ app: 'noteboard', format: 1, exportedAt: '', items: [nb], pages: [await loadPage(a, nb.pageIds[0]!)] })]);
+    const c = new NoteboardDB(`c-${crypto.randomUUID()}`);
+    expect(await importBackup(c, old)).toBe(1);
+    expect((await loadPage(c, nb.pageIds[0]!))?.strokes).toHaveLength(1);
   });
 
   it('a device without notes just switches', async () => {

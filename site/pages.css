@@ -35,14 +35,11 @@ h1, h2, p { margin: 0; }
 
 /* Home page */
 main { overflow-x: clip; }
-.hero { max-width: 1180px; margin: 0 auto; padding: 64px 24px 48px; display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 32px 64px; align-items: end; }
-.hero h1 { font-size: clamp(38px, 6vw, 72px); line-height: 1.02; letter-spacing: -0.035em; font-weight: 700; text-wrap: balance; }
-.enter label { margin: 0; }
-.field { display: flex; gap: 8px; margin-top: 6px; }
-.field input { margin: 0; min-height: 48px; min-width: 0; border-radius: 12px; }
-.field .button { flex: none; min-height: 48px; }
-.hint { margin-top: 10px; color: var(--muted); font-size: 14px; }
-.notice { margin-bottom: 16px; padding: 12px 16px; border-radius: 12px; background: var(--fill); font-size: 15px; }
+.hero { max-width: 1180px; margin: 0 auto; padding: 56px 24px 44px; }
+.hero h1 { font-size: clamp(36px, 7.4vw, 88px); line-height: 1.02; letter-spacing: -0.038em; font-weight: 700; }
+.lead { margin-top: 20px; color: var(--muted); font-size: clamp(17px, 1.8vw, 21px); line-height: 1.45; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+.notice { width: fit-content; margin-bottom: 28px; padding: 12px 16px; border-radius: 12px; background: var(--fill); font-size: 15px; }
 .ipad { padding: clamp(8px, 1.3vw, 16px); border-radius: clamp(18px, 2.8vw, 34px); background: #17181a; box-shadow: 0 0 0 1px var(--hairline), 0 30px 60px -24px rgba(20, 22, 28, 0.35); }
 .ipad img { display: block; width: 100%; height: auto; border-radius: clamp(10px, 1.6vw, 20px); }
 .ipad.wide { max-width: 1132px; margin: 0 auto; }
@@ -51,15 +48,19 @@ main { overflow-x: clip; }
 .shelf p { margin-top: 8px; color: var(--muted); }
 .shelf p + h2 { margin-top: 36px; }
 .bar, .foot { max-width: 1180px; }
+.bar nav { display: flex; gap: 8px; }
+.bar .button { white-space: nowrap; }
 @media (max-width: 1180px) {
   .ipad.wide { margin: 0 24px; }
 }
 @media (max-width: 820px) {
-  .hero { grid-template-columns: minmax(0, 1fr); padding-top: 36px; padding-bottom: 36px; }
+  .hero { padding-top: 32px; padding-bottom: 32px; }
   .shelf { grid-template-columns: minmax(0, 1fr); gap: 40px; padding-top: 64px; padding-bottom: 56px; }
 }
 /* On a phone the pictures stay large enough to read, and run off the right edge. */
 @media (max-width: 600px) {
+  .bar { padding: 14px 16px; }
+  .bar .button { min-height: 40px; padding: 0 13px; font-size: 15px; }
   .ipad.wide { width: 600px; margin-right: 0; }
   .shelf .ipad { width: 600px; }
 }

@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { db } from '../db/db';
-import { exportBackup, importBackup, shareOrDownload } from '../export/exporters';
+import { importBackup } from '../export/exporters';
 import { SecurityDialog } from '../security/SecurityDialog';
 import { Modal } from './Dialogs';
 import { Icon } from './Icon';
+import { SaveCopy } from './SaveCopy';
 import { act } from './useLibrary';
 import { useTheme, type ThemeChoice } from './theme';
 
@@ -51,13 +52,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <section>
           <div className="field-label">Backup</div>
           <div className="menu-list">
-            <button
-              onClick={() =>
-                void exportBackup(db).then((b) => shareOrDownload(b, `Noteboard backup ${new Date().toISOString().slice(0, 10)}.json`))
-              }
-            >
-              <Icon name="download" size={18} /> Export a full backup
-            </button>
+            <SaveCopy kind="backup" label="Export a full backup" className="" />
             <button onClick={() => fileInput.current?.click()}>
               <Icon name="upload" size={18} /> Restore from a backup
             </button>
@@ -73,7 +68,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               if (file) void act(async () => alert(`Imported ${await importBackup(db, file)} items.`));
             }}
           />
-          <p className="settings-hint">Restoring merges the backup into your library. Nothing you have now is overwritten.</p>
+          <p className="settings-hint">A backup holds your notes with their PDFs, pictures and recordings. Restoring merges the backup into your library. Nothing you have now is overwritten.</p>
         </section>
       </div>
       <div className="modal-actions">

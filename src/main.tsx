@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { AppLock } from './security/AppLock';
+import { AccessGate } from './security/AccessGate';
 import { ShareViewer } from './ui/ShareViewer';
 import { ACCESS_SERVER, bounceToShellApp, getToken, handleRedirect, isConfigured, signIn, wasConnected } from './sync/auth';
 import './pencil/bridge';
@@ -85,7 +86,7 @@ function start(): void {
   }
 
   // With the access server, the app is for approved people: a device that was never signed in and
-  // holds no notes goes to the home page. Whoever has notes here always gets to them.
+  // holds no notes goes to the home page. AccessGate looks after everybody else.
   if (ACCESS_SERVER && !wasConnected() && !pinLock.hasPin()) {
     void mainDb.items.count().then(
       (notes) => (notes ? open() : location.replace('/?welcome')),
@@ -100,7 +101,9 @@ function open(): void {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <AppLock>
-        <App />
+        <AccessGate>
+          <App />
+        </AccessGate>
       </AppLock>
     </StrictMode>,
   );

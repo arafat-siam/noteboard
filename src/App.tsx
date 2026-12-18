@@ -7,6 +7,7 @@ import { useHiddenState } from './hidden';
 import { Sidebar } from './ui/Sidebar';
 import { LibraryView } from './ui/LibraryView';
 import { NotebookEditor } from './ui/NotebookEditor';
+import { AccountChoice } from './ui/AccountDialogs';
 
 export type Route =
   | { view: 'library'; folderId: string | null }
@@ -31,7 +32,12 @@ export function App() {
 
   if (hidden === 'closing') return <div className="app" />;
   // Nothing on screen is carried over between the normal and the hidden library.
-  return <Library key={hidden} hidden={hidden === 'open'} />;
+  return (
+    <>
+      <Library key={hidden} hidden={hidden === 'open'} />
+      <AccountChoice />
+    </>
+  );
 }
 
 function Library({ hidden }: { hidden: boolean }) {

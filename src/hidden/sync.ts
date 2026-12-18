@@ -44,6 +44,20 @@ async function receive(db: NoteboardDB, id: string, data: Uint8Array): Promise<v
   });
 }
 
+/** A record from a backup: added, or kept next to ours until the passcode is entered (`incoming`). */
+export async function restoreHidden(db: NoteboardDB, id: string, data: Uint8Array): Promise<void> {
+  await db.transaction('rw', db.vault, async () => {
+    const row = await db.vault.get(id);
+    const same = (other: Uint8Array) => other.length === data.length && other.every((b, i) => b === data[i]);
+    if (row && !row.removed && [row.data, ...row.incoming].some(same)) return;
+    if (!row || row.removed) await db.vault.put({ id, data, v: (row?.v ?? 0) + 1, dirty: 1, incoming: [] });
+    else if (isKeyRow(id)) {
+      const [mine, theirs] = [parseHeader(row.data), parseHeader(data)];
+      if (theirs && (!mine || theirs.updatedAt > mine.updatedAt)) await db.vault.put({ ...row, data, v: row.v + 1, dirty: 1 });
+    } else await db.vault.put({ ...row, v: row.v + 1, dirty: 1, incoming: [...row.incoming, data] });
+  });
+}
+
 export async function syncHidden(db: NoteboardDB, drive: DriveClient, rootId: string, remoteFiles: DriveFile[]): Promise<void> {
   const remote = new Map<string, DriveFile>();
   for (const file of remoteFiles) {

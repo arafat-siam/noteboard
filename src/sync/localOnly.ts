@@ -55,6 +55,7 @@ export async function setLocalOnly(db: NoteboardDB, id: ID, localOnly: boolean):
         const fileIds = [
           ...pages.map((p) => p.background?.fileId),
           ...pictures.map((s) => s.image?.fileId),
+          ...items.flatMap((i) => (i.kind === 'notebook' && inside.has(i.id) ? (i.recordings ?? []).map((r) => r.fileId) : [])),
         ].filter((f): f is ID => !!f);
         for (const fileId of new Set(fileIds)) {
           if (!(await db.sync.get(`file_${fileId}`))) await db.files.update(fileId, { uploaded: 0 });

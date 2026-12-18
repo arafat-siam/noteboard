@@ -235,14 +235,27 @@ async function callback(request: Request): Promise<Response> {
 }
 
 /** A fresh one-hour Drive token for the app. */
-async function token(request: Request): Promise<Response> {
-  const signedOut = { 'Set-Cookie': cookie(SESSION_COOKIE, '', 0) };
+const signedOut = { 'Set-Cookie': cookie(SESSION_COOKIE, '', 0) };
+
+/** The sign-in of somebody who is still approved, or the answer to give instead. */
+async function approvedSession(request: Request): Promise<Session | Response> {
   const session = await readSession(request);
   if (!session) return json({ error: 'signed-out' }, 401);
-  if (!(await isApproved(session.email))) {
-    await revoke(session.refreshToken);
-    return json({ error: 'not-approved' }, 403, signedOut);
-  }
+  if (await isApproved(session.email)) return session;
+  // Removed from the list: this also ends the Drive token the app still holds.
+  await revoke(session.refreshToken);
+  return json({ error: 'not-approved' }, 403, signedOut);
+}
+
+/** "Am I still approved?": asked by the app every 15 minutes in use. One look in the database. */
+async function access(request: Request): Promise<Response> {
+  const session = await approvedSession(request);
+  return session instanceof Response ? session : json({ ok: true });
+}
+
+async function token(request: Request): Promise<Response> {
+  const session = await approvedSession(request);
+  if (session instanceof Response) return session;
   const res = await googleToken({ grant_type: 'refresh_token', refresh_token: session.refreshToken });
   if (!res.ok) {
     const { error } = (await res.json().catch(() => ({}))) as { error?: string };
@@ -313,6 +326,7 @@ const ROUTES: Record<string, (request: Request) => Promise<Response>> = {
   'POST check': check,
   'GET login': login,
   'GET callback': callback,
+  'POST access': access,
   'POST token': token,
   'POST logout': logout,
   'POST request': requestAccess,

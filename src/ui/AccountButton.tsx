@@ -3,10 +3,11 @@ import { useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
 import { lockNow } from '../security/AppLock';
 import { pinLock } from '../security/pin';
-import { forgetAccount, formatBytes, useAccount } from '../sync/account';
-import { accessRequests, signIn, signOut } from '../sync/auth';
+import { formatBytes, useAccount } from '../sync/account';
+import { accessRequests, signIn } from '../sync/auth';
 import type { SyncStatus } from '../sync/engine';
 import { sync, useSyncStatus } from '../sync/instance';
+import { DisconnectDialog, openAccountChoice } from './AccountDialogs';
 import { Icon, type IconName } from './Icon';
 
 /** How the sync state shows on the account picture: tick, turning ring, arrow, "!" or grey cloud. */
@@ -100,6 +101,7 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
   const tone = syncTone(status);
   const { account, loading, refresh } = useAccount();
   const [open, setOpen] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const waiting = useLiveQuery(() => db.pages.where('dirty').equals(1).count(), []) ?? 0;
   const connected = !['signed-out', 'not-configured'].includes(status.state);
@@ -126,6 +128,7 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
 
   return (
     <div className="account" ref={rootRef}>
+      {disconnecting && <DisconnectDialog onClose={() => setDisconnecting(false)} />}
       {open && (
         <div className="account-panel" role="dialog" aria-label="Account">
           <div className="account-head">
@@ -145,10 +148,11 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
               <button
                 className="primary account-signin"
                 onClick={() => {
-                  if (confirm(`Add the notes on this iPad to the Google Drive of ${status.email}?\n\nThey are combined with the notes already there. The copies in the previous account remain as they are.`)) void sync.useThisAccount();
+                  setOpen(false);
+                  openAccountChoice();
                 }}
               >
-                <Icon name="cloud" size={16} /> Add notes to this account
+                <Icon name="cloud" size={16} /> Choose what to do
               </button>
             )}
             {connected && status.state !== 'needs-sign-in' && status.state !== 'account-changed' && (
@@ -214,12 +218,8 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
               <button
                 className="menu-row"
                 onClick={() => {
-                  if (confirm('Disconnect Google Drive on this iPad?\n\nYour notes remain on this iPad and in Google Drive.')) {
-                    signOut();
-                    forgetAccount();
-                    setOpen(false);
-                    void sync.syncNow();
-                  }
+                  setOpen(false);
+                  setDisconnecting(true);
                 }}
               >
                 <Icon name="logout" size={18} /> Disconnect Google Drive

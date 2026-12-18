@@ -1463,3 +1463,20 @@ button.paper-choice:hover:not(:disabled) {
   padding: 0 20px;
   border-radius: 22px;
 }
+
+/* Another Google account, disconnecting, access ended */
+.account-choice { display: flex; flex-direction: column; gap: 12px; }
+.account-choice p, .dialog-text { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.account-choice ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.account-choice li { display: flex; gap: 10px; line-height: 1.4; overflow-wrap: anywhere; }
+.account-choice li .icon { flex: none; margin-top: 1px; color: var(--ok); }
+.account-choice li.risk .icon { color: var(--danger); }
+.account-choice .choice { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 14px 16px; border-radius: 14px; text-align: left; white-space: normal; font-weight: 400; }
+.account-choice .choice span { color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.access-ended { max-width: 420px; }
+.access-ended .primary { width: 100%; justify-content: center; }
+.access-save { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 28px; }
+.access-save p { margin: 0; color: var(--muted); }
+.access-save button { justify-content: center; }
+.modal-actions { flex-wrap: wrap; }
+.modal-actions button { white-space: nowrap; }

@@ -26,23 +26,18 @@
 <body>
   <header class="bar">
     <a class="brand" href="/"><img src="/app/icon.svg" alt="" width="32" height="32" />Noteboard</a>
-    <a class="button quiet" id="open" href="/app/" hidden>Open my notes</a>
+    <nav>
+      <button class="button quiet" type="button" data-start="Sign in">Sign in</button>
+      <button class="button" type="button" id="ask" data-start="Request access">Request access</button>
+      <a class="button" id="open" href="/app/" hidden>Open my notes</a>
+    </nav>
   </header>
 
   <main>
     <section class="hero">
-      <h1>A paper notebook that you can search.</h1>
-      <div class="enter">
-        <p class="notice" id="notice" role="status" hidden></p>
-        <form id="enter" novalidate>
-          <label for="email">Google account e-mail</label>
-          <div class="field">
-            <input id="email" name="email" type="email" autocomplete="email" maxlength="200" required />
-            <button class="button" type="submit" id="continue">Continue</button>
-          </div>
-        </form>
-        <p class="hint">Approved people sign in with Google. If you are new, you can request access here.</p>
-      </div>
+      <p class="notice" id="notice" role="status" hidden></p>
+      <h1>A paper notebook <br />that you can search.</h1>
+      <p class="lead">For iPad and Apple Pencil. Your notes stay in your own Google Drive.</p>
     </section>
 
     <div class="ipad wide">
@@ -70,9 +65,19 @@
 
   <footer class="foot"><a href="/privacy.html">Privacy policy</a></footer>
 
+  <!-- One window, one step at a time: the address, then Google or the request form. -->
   <dialog id="dialog" aria-labelledby="dialog-title">
-    <form id="form">
-      <h2 id="dialog-title">Request access</h2>
+    <h2 id="dialog-title">Sign in</h2>
+    <form id="enter" novalidate>
+      <p>Enter the e-mail address of your Google account.</p>
+      <label>Google account e-mail <input id="email" name="email" type="email" autocomplete="email" maxlength="200" required /></label>
+      <p class="error" id="enter-error" role="alert" hidden></p>
+      <div class="actions">
+        <button class="button quiet" type="button" data-close>Cancel</button>
+        <button class="button" type="submit" id="continue">Continue</button>
+      </div>
+    </form>
+    <form id="form" hidden>
       <p>This address does not have access yet. Send a request, and the owner of Noteboard will look at it.</p>
       <label>Name <input name="name" autocomplete="name" maxlength="80" required /></label>
       <label>Google account e-mail <input name="email" type="email" autocomplete="email" maxlength="200" required /></label>
@@ -84,9 +89,8 @@
         <button class="button" type="submit" id="send">Send request</button>
       </div>
     </form>
-    <div id="sent" hidden>
-      <h2>Request sent</h2>
-      <p>Once it is approved, enter the same e-mail address on this page to sign in.</p>
+    <div id="done" hidden>
+      <p id="done-text" role="status"></p>
       <div class="actions"><button class="button" type="button" data-close>Done</button></div>
     </div>
   </dialog>
@@ -94,39 +98,47 @@
   <script>
     (function () {
       var $ = function (id) { return document.getElementById(id); };
-      var WAITING = 'Your request is waiting for approval. Please try again later.';
+      var params = new URLSearchParams(location.search);
+      // Answers after coming back from Google.
       var status = {
-        unknown: 'This Google account does not have access yet. Enter its e-mail address to request access.',
-        waiting: WAITING,
+        unknown: 'This Google account does not have access yet. Choose “Sign in” and enter its e-mail address to request access.',
+        waiting: 'Your request is waiting for approval. Please try again later.',
         cancelled: 'Sign-in was cancelled.',
         drive: 'Noteboard needs the Google Drive permission to save your notes. Sign in again and tick the box for Google Drive.',
         failed: 'Sign-in did not work. Please try again.'
-      }[new URLSearchParams(location.search).get('status')];
-      var notice = function (text) { $('notice').textContent = text; $('notice').hidden = !text; };
-      notice(status || '');
+      }[params.get('status')];
+      if (status) { $('notice').textContent = status; $('notice').hidden = false; }
 
       // Whoever already uses Noteboard on this device can always get to the notes on it.
       try {
-        if (['noteboard.google.connected', 'noteboard.pin'].some(function (k) { return localStorage.getItem(k); })) $('open').hidden = false;
+        if (['noteboard.google.connected', 'noteboard.pin'].some(function (k) { return localStorage.getItem(k); })) { $('open').hidden = false; $('ask').hidden = true; }
         $('email').value = localStorage.getItem('noteboard.email') || '';
       } catch (e) { /* storage is off */ }
-      if (new URLSearchParams(location.search).has('signin')) $('email').focus();
 
       var dialog = $('dialog'), form = $('form');
-      var askForAccess = function (email) {
-        form.hidden = false; $('sent').hidden = true; $('error').hidden = true;
-        form.elements.email.value = email;
-        dialog.showModal();
-        form.elements.name.focus();
+      var step = function (id, title) {
+        ['enter', 'form', 'done'].forEach(function (s) { $(s).hidden = s !== id; });
+        $('dialog-title').textContent = title;
+        $('enter-error').hidden = $('error').hidden = true;
       };
+      var fail = function (id, text) { $(id).textContent = text; $(id).hidden = false; };
+      var done = function (title, text) { step('done', title); $('done-text').textContent = text; };
+      var start = function (title) {
+        step('enter', title);
+        dialog.showModal();
+        if ($('email').value) $('continue').focus(); else $('email').focus();
+      };
+      document.querySelectorAll('[data-start]').forEach(function (b) { b.onclick = function () { start(b.dataset.start); }; });
+      dialog.addEventListener('click', function (e) { if (e.target.closest('[data-close]')) dialog.close(); });
+      if (params.has('signin')) start('Sign in');
 
       // First the list of approved people, then Google (api/[action].ts checks again afterwards).
       $('enter').onsubmit = async function (e) {
         e.preventDefault();
         var email = $('email').value.trim();
-        if (!email || !$('email').checkValidity()) { notice('Please enter a valid e-mail address.'); $('email').focus(); return; }
+        $('enter-error').hidden = true;
+        if (!email || !$('email').checkValidity()) { fail('enter-error', 'Please enter a valid e-mail address.'); $('email').focus(); return; }
         $('continue').disabled = true;
-        notice('');
         try {
           var res = await fetch('/api/check', { method: 'POST', body: JSON.stringify({ email: email }) });
           // The access server is not set up: the app signs in by itself.
@@ -135,18 +147,19 @@
           if (access === 'approved') {
             try { localStorage.setItem('noteboard.email', email); } catch (err) { /* storage is off */ }
             location.href = '/api/login';
-            return;
+          } else if (access === 'waiting') {
+            done('Waiting for approval', 'Your request has been received and is waiting for approval. Please try again later.');
+          } else if (access === 'unknown') {
+            step('form', 'Request access');
+            form.elements.email.value = email;
+            form.elements.name.focus();
+          } else {
+            fail('enter-error', { 400: 'Please enter a valid e-mail address.', 429: 'Too many attempts. Please try again in an hour.' }[res.status] || 'That did not work. Please try again.');
           }
-          if (access === 'unknown') askForAccess(email);
-          else notice(access === 'waiting' ? WAITING : res.status === 429 ? 'Too many attempts. Please try again in an hour.' : res.status === 400 ? 'Please enter a valid e-mail address.' : 'That did not work. Please try again.');
         } catch (err) {
-          notice('There is no connection. Check it and try again.');
+          fail('enter-error', 'There is no connection. Check it and try again.');
         } finally { $('continue').disabled = false; }
       };
-      // Coming back with the Back button must not leave the button switched off.
-      addEventListener('pageshow', function () { $('continue').disabled = false; });
-
-      dialog.addEventListener('click', function (e) { if (e.target === dialog || e.target.closest('[data-close]')) dialog.close(); });
 
       form.onsubmit = async function (e) {
         e.preventDefault();
@@ -155,11 +168,10 @@
         var message = 'The request could not be sent. Check your connection and try again.';
         try {
           var res = await fetch('/api/request', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(form))) });
-          if (res.ok) { form.reset(); form.hidden = true; $('sent').hidden = false; return; }
+          if (res.ok) { form.reset(); done('Request sent', 'Once it is approved, choose “Sign in” on this page and enter the same e-mail address.'); return; }
           message = { 400: 'Please enter your name and a valid e-mail address.', 429: 'Too many requests. Please try again in an hour.', 503: 'Requests are not open at the moment. Please try again later.' }[res.status] || message;
         } catch (err) { /* offline */ } finally { $('send').disabled = false; }
-        $('error').textContent = message;
-        $('error').hidden = false;
+        fail('error', message);
       };
     })();
   </script>
