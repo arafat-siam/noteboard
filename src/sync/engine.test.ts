@@ -660,6 +660,49 @@ describe('hidden notes', () => {
     }
   });
 
+  it('go back into the folder they were in', async () => {
+    const db = device('a');
+    const school = await createFolder(db, 'School', null);
+    const physics = await createFolder(db, 'Physics', school.id);
+    const exams = await createFolder(db, 'Exams', physics.id);
+    await createNotebook(db, 'Paper', exams.id);
+    const keys = await createSpace(db, 'open sesame');
+    const open = async () => HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    const visible = async (from: NoteboardDB, name: string) => (await from.items.toArray()).find((i) => !i.deleted && i.name === name);
+    const unhide = async (name: string) => {
+      const session = await open(); // opened anew each time: the place must have been saved
+      await unhideInto(session.db, db, [(await visible(session.db, name))!.id]);
+      await session.end();
+    };
+    const folderOf = async (name: string) => {
+      const item = (await visible(db, name))!;
+      expect(item).not.toHaveProperty('hiddenFrom');
+      return item.parentId && (await db.items.get(item.parentId))!.name;
+    };
+
+    await hideInto(db, keys, [exams.id]);
+    expect(JSON.stringify(await db.items.get(exams.id))).not.toContain(physics.id); // the tombstone does not tell
+    await unhide('Exams');
+    expect([await folderOf('Exams'), await folderOf('Paper')]).toEqual(['Physics', 'Exams']);
+
+    // One notebook of a hidden folder: next to where that folder was.
+    await hideInto(db, keys, [(await visible(db, 'Exams'))!.id]);
+    await unhide('Paper');
+    expect(await folderOf('Paper')).toBe('Physics');
+
+    // The folder around it was hidden as well, and came back first (with a new id).
+    await hideInto(db, keys, [physics.id]);
+    await unhide('Physics');
+    await unhide('Exams');
+    expect([await folderOf('Physics'), await folderOf('Exams')]).toEqual(['School', 'Physics']);
+
+    // Its folder is in the trash meanwhile: the nearest one above it, never out of sight.
+    await hideInto(db, keys, [(await visible(db, 'Exams'))!.id]);
+    await db.items.update((await visible(db, 'Physics'))!.id, { trashedAt: Date.now() });
+    await unhide('Exams');
+    expect(await folderOf('Exams')).toBe('School');
+  });
+
   it('a file also used by a normal notebook stays there', async () => {
     const a = device('a');
     const { folder } = await secret(a);

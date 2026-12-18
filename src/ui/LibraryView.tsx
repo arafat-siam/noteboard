@@ -866,7 +866,7 @@ function ItemMenu(props: {
               <MenuItem icon="lock" label={item.lock ? 'Passcode settings' : 'Lock with passcode'} onClick={run(() => props.onDialog({ kind: 'lock', item }))} />
             )}
             {hiddenIsOpen() ? (
-              <MenuItem icon="eye" label="Stop hiding" hint="Back to the library" onClick={run(() => void act(() => unhideItems([item.id])))} />
+              <MenuItem icon="eye" label="Stop hiding" hint="Back to the folder it was in" onClick={run(() => void act(() => unhideItems([item.id])))} />
             ) : (
               <MenuItem icon="eyeOff" label="Hide" onClick={run(() => props.onDialog({ kind: 'hide', items: [item] }))} />
             )}

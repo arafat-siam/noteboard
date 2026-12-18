@@ -171,6 +171,8 @@ interface LibraryBase {
   favorite: boolean;
   /** Permanently deleted. Kept as a tombstone so the deletion syncs to other devices. */
   deleted: boolean;
+  /** Only in the hidden library: the folders it was in when it was hidden, nearest first. */
+  hiddenFrom?: ID[];
 }
 
 export interface Folder extends LibraryBase {

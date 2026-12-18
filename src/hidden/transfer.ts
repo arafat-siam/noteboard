@@ -1,5 +1,5 @@
 import type { NoteboardDB, VaultRow } from '../db/db';
-import { createNotebook, isWithin, LibraryError, markLibraryChanged, purgeItems } from '../db/library';
+import { ancestors, createNotebook, isVisible, isWithin, LibraryError, markLibraryChanged, purgeItems } from '../db/library';
 import { insertPages, loadPages, removePages } from '../db/pages';
 import { newId, type ID, type LibraryItem, type Notebook, type Page, type StoredFile, type Stroke } from '../model/types';
 import { compactPage } from '../sync/compact';
@@ -109,7 +109,9 @@ export async function hideInto(db: NoteboardDB, open: OpenKeys, ids: ID[]): Prom
 }
 
 async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void> {
-  const { inside, roots } = gather(await db.items.toArray(), ids);
+  const all = await db.items.toArray();
+  const byId = new Map(all.map((i) => [i.id, i]));
+  const { inside, roots } = gather(all, ids);
   if (!inside.length) throw new LibraryError('Item not found.');
   const notebooks = inside.filter((i): i is Notebook => i.kind === 'notebook');
   const notebookIds = new Set(notebooks.map((n) => n.id));
@@ -138,7 +140,9 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void
   // Encrypt everything, and check it, before touching anything.
   const now = Date.now();
   const library = await readLibrary(db, open);
-  const moved = inside.map((i) => (roots.has(i.id) ? { ...i, parentId: null } : i));
+  // Where they were is kept only here, encrypted, so that they can go back there.
+  const from = (i: LibraryItem) => ancestors(byId, i.parentId).map((f) => f.id).reverse();
+  const moved = inside.map((i) => (roots.has(i.id) ? { ...i, parentId: null, hiddenFrom: from(i) } : i));
   const rows: VaultRow[] = [];
   const row = (id: ID, data: Uint8Array): VaultRow => ({ id, data, v: 1, dirty: 1, incoming: [] });
   for (const page of pages) rows.push(row(page.id, await sealPayload(open, page.id, { type: 'page', page: { ...compactPage(page), dirty: 0 } })));
@@ -176,12 +180,25 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void
   });
 }
 
+/** The folders an item was in before it was hidden; inside a hidden folder, those of that folder. */
+function cameFrom(items: Map<ID, LibraryItem>, id: ID): ID[] {
+  const seen = new Set<ID>();
+  for (let item = items.get(id); item && !seen.has(item.id); item = items.get(item.parentId ?? '')) {
+    if (item.hiddenFrom) return item.hiddenFrom;
+    seen.add(item.id);
+  }
+  return [];
+}
+
 /**
- * Moves items from the open hidden library back into the normal one (at the top level). They get
- * new ids: the old ones are marked as deleted on every device.
+ * Moves items from the open hidden library back into the normal one, into the folder they were
+ * in (if that is gone, the nearest folder above it that is still there). They get new ids: the
+ * old ones are marked as deleted on every device.
  */
 export async function unhideInto(hidden: NoteboardDB, main: NoteboardDB, ids: ID[]): Promise<void> {
-  const { inside, roots } = gather(await hidden.items.toArray(), ids);
+  const all = await hidden.items.toArray();
+  const byId = new Map(all.map((i) => [i.id, i]));
+  const { inside, roots } = gather(all, ids);
   if (!inside.length) throw new LibraryError('Item not found.');
   const notebooks = inside.filter((i): i is Notebook => i.kind === 'notebook');
   const pageIds = notebooks.flatMap((n) => n.pageIds);
@@ -213,7 +230,7 @@ export async function unhideInto(hidden: NoteboardDB, main: NoteboardDB, ids: ID
     updatedAt: now,
     dirty: 1,
   }));
-  const newItems: LibraryItem[] = inside.map((i) => {
+  const newItems: LibraryItem[] = inside.map(({ hiddenFrom: _hiddenFrom, ...i }) => {
     const common = { id: to(i.id), parentId: roots.has(i.id) || !i.parentId ? null : to(i.parentId), updatedAt: now };
     if (i.kind === 'folder') return { ...i, ...common };
     return {
@@ -229,6 +246,11 @@ export async function unhideInto(hidden: NoteboardDB, main: NoteboardDB, ids: ID
   await main.transaction('rw', [main.items, main.pages, main.strokes, main.files, main.meta], async () => {
     await main.files.bulkPut(files.map((f) => ({ ...f, id: to(f.id), uploaded: 0 as const })));
     await insertPages(main, newPages);
+    const there = new Map((await main.items.toArray()).map((i) => [i.id, i]));
+    for (const id of roots) {
+      const item = newItems.find((i) => i.id === to(id))!;
+      item.parentId = cameFrom(byId, id).find((f) => there.get(f)?.kind === 'folder' && isVisible(there, f)) ?? null;
+    }
     await main.items.bulkAdd(newItems);
     await markLibraryChanged(main);
   });
@@ -237,4 +259,11 @@ export async function unhideInto(hidden: NoteboardDB, main: NoteboardDB, ids: ID
   const stillUsed = await filesInUse(hidden, fileIds, new Set(notebooks.map((n) => n.id)));
   await purgeItems(hidden, [...roots]);
   await hidden.files.bulkDelete([...fileIds].filter((id) => !stillUsed.has(id)));
+  // Others that are still hidden may have been in one of these folders, which has a new id now.
+  await hidden.transaction('rw', hidden.items, hidden.meta, async () => {
+    const waiting = (await hidden.items.toArray()).filter((i) => !i.deleted && i.hiddenFrom?.some((f) => renamed.has(f)));
+    if (!waiting.length) return;
+    await hidden.items.bulkPut(waiting.map((i) => ({ ...i, hiddenFrom: i.hiddenFrom!.map(to), updatedAt: Math.max(now, i.updatedAt + 1) })));
+    await markLibraryChanged(hidden);
+  });
 }
