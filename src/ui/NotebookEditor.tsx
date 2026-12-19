@@ -22,7 +22,7 @@ import { readDropped, resolveDropped } from '../ink/images';
 import { exportNotebookPdf, exportPagePng, safeFilename, shareOrDownload } from '../export/exporters';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { PageSlot } from './PageSlot';
-import { PAGE_WIDTH, type Page, type Stroke } from '../model/types';
+import { PAGE_WIDTH, type AddLink, type Page, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
 import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, notePen, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
@@ -31,6 +31,8 @@ import { hiddenIsOpen } from '../hidden';
 import { History } from '../ink/history';
 import { flatten } from '../ink/selection';
 import { PromptDialog } from './Dialogs';
+import { TemplateDialog } from './TemplateDialog';
+import { addFormPage, addToForm } from '../ink/formNotebooks';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
 import { QuickPalette } from './QuickPalette';
@@ -1055,6 +1057,36 @@ export function NotebookEditor({
   // ---- Links: follow them, with a Back button to where you were ----
   const [backStack, setBackStack] = useState<number[]>([]);
   const followRef = useRef<(r: FollowRequest) => void>(() => {});
+  // ---- Templates: pages added to the notebook open as soon as they are in the list ----
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  /** "+ Add type / topic / chapter" was tapped: asks for its name. */
+  const [naming, setNaming] = useState<{ link: AddLink; pageId: string } | null>(null);
+  const [openWhenReady, setOpenWhenReady] = useState<string | null>(null);
+  const adding = useRef(false);
+  const goWhenReady = (pageId: string) => {
+    const el = scrollRef.current;
+    if (el) setBackStack((s) => [...s.slice(-19), el.scrollTop]);
+    setOpenWhenReady(pageId);
+  };
+  useEffect(() => {
+    if (!openWhenReady || !pageIds.includes(openWhenReady)) return;
+    setOpenWhenReady(null);
+    openPage(openWhenReady);
+  }, [openWhenReady, pageIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  const addFromLink = async (link: AddLink, pageId: string, name?: string) => {
+    if (adding.current) return; // a double tap adds one
+    adding.current = true;
+    try {
+      const added = await addToForm(db, pageId, link, name);
+      sync.syncSoon();
+      if (added === 'full') setNotice(link.what === 'problem' ? 'This list is full. Add another type for more problems.' : 'This page is full.');
+      else if (added) goWhenReady(added.pageId);
+    } catch {
+      setNotice('The page could not be added. Please try again.');
+    } finally {
+      adding.current = false;
+    }
+  };
   followRef.current = (request: FollowRequest) => {
     if (request.kind === 'url') {
       window.open(request.url, '_blank', 'noopener,noreferrer');
@@ -1062,6 +1094,13 @@ export function NotebookEditor({
     }
     if (request.kind === 'notebook') {
       onOpenNotebook?.(request.notebookId);
+      return;
+    }
+    if (request.kind === 'add') {
+      const { pageId, ...link } = request;
+      if (!pageId) return;
+      if (link.what === 'page' || link.what === 'problem') void addFromLink(link, pageId);
+      else setNaming({ link, pageId });
       return;
     }
     void (async () => {
@@ -1197,6 +1236,7 @@ export function NotebookEditor({
               menu={(close) => (
                 <>
                   <MenuItem icon="plus" label="Blank page at the end" onClick={() => { close(); void addPage(db, notebook.id).then(() => sync.syncSoon()); }} />
+                  <MenuItem icon="template" label="Page from template" onClick={() => { close(); setTemplatesOpen(true); }} />
                   <MenuItem icon="image" label="Picture" onClick={() => { close(); pictureInputRef.current?.click(); }} />
                   <MenuItem icon="fileImport" label={addingPdf ? 'Adding PDF…' : 'PDF pages at the end'} disabled={addingPdf} onClick={() => { close(); pdfInputRef.current?.click(); }} />
                   <MenuItem
@@ -1392,6 +1432,27 @@ export function NotebookEditor({
       </div>
       {zoomPage && pageIds.includes(zoomPage) && (
         <ZoomWindow pageId={zoomPage} settings={settings} onCommit={(id, strokes) => onChange(id, strokes, [])} onClose={() => setZoomPage(null)} />
+      )}
+
+      {templatesOpen && (
+        <TemplateDialog
+          title="Page from template"
+          hint="The page is added after the one on the screen."
+          onPage={async (id) => {
+            const added = await addFormPage(db, notebook.id, id, visiblePageId());
+            sync.syncSoon();
+            if (added) goWhenReady(added);
+          }}
+          onClose={() => setTemplatesOpen(false)}
+        />
+      )}
+      {naming && (
+        <PromptDialog
+          title={{ type: 'New type of problem', topic: 'New topic', chapter: 'New chapter' }[naming.link.what as 'type' | 'topic' | 'chapter']}
+          confirmLabel="Add"
+          onConfirm={(name) => void addFromLink(naming.link, naming.pageId, name)}
+          onClose={() => setNaming(null)}
+        />
       )}
 
       {customizing && <CustomizeToolbar presetId={presetId} onClose={() => setCustomizing(false)} />}

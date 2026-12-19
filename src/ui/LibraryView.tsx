@@ -31,7 +31,9 @@ import { readDragIds, writeDragIds } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { MenuButton, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { searchText, type TextMatch } from '../search/textIndex';
+import { createFormNotebook, createLinkedNotebook } from '../ink/formNotebooks';
 import { createMonthPlanner, plannerMonth } from '../ink/planner';
+import { TemplateDialog } from './TemplateDialog';
 import { onIndexChange } from '../search/indexer';
 import { NotebookLockDialog, UnlockNotebook } from './NotebookLockDialogs';
 import { ShareDialog } from './ShareDialog';
@@ -111,6 +113,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
   const [dialog, setDialog] = useState<Dialog>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const [plannerOpen, setPlannerOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   // Notebooks with pages not yet uploaded (shown only while Drive sync is connected).
   const syncState = useSyncStatus().state;
   const syncing = syncState !== 'signed-out' && syncState !== 'not-configured';
@@ -365,7 +368,8 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
                 <>
                   <MenuItem icon="notebook" label="New notebook" onClick={() => { close(); setDialog({ kind: 'new-notebook' }); }} />
                   <MenuItem icon="folderPlus" label="New folder" onClick={() => { close(); setDialog({ kind: 'new-folder' }); }} />
-                  <MenuItem icon="template" label="New monthly planner" onClick={() => { close(); setPlannerOpen(true); }} />
+                  <MenuItem icon="template" label="New from template" onClick={() => { close(); setTemplatesOpen(true); }} />
+                  <MenuItem icon="calendar" label="New monthly planner" onClick={() => { close(); setPlannerOpen(true); }} />
                   <MenuSeparator />
                   <MenuItem icon="fileImport" label="Import PDF" disabled={importing} onClick={() => { close(); pdfInputRef.current?.click(); }} />
                 </>
@@ -495,6 +499,16 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           onExportPdf={exportPdf}
           localOnly={library.localOnly.has(menuFor)}
           localOnlyRoot={library.localOnlyRoots.has(menuFor)}
+        />
+      )}
+
+      {templatesOpen && (
+        <TemplateDialog
+          title="New from template"
+          hint="Choose a template to make a new notebook. The single pages can also be added to a notebook that is open, with “+” at the top."
+          onPage={(id) => act(async () => onOpenNotebook((await createFormNotebook(db, id, folderId)).id))}
+          onLinked={(id, options) => act(async () => onOpenNotebook((await createLinkedNotebook(db, id, { ...options, parentId: folderId })).id))}
+          onClose={() => setTemplatesOpen(false)}
         />
       )}
 

@@ -1,5 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import type { ID, StrokeLink } from '../model/types';
+import type { AddLink, ID, Stroke, StrokeLink } from '../model/types';
 
 /**
  * Links: on any item (web address, another page, another notebook), and the links that are
@@ -36,12 +36,19 @@ export function describeLink(link: StrokeLink, pageNumber?: (id: ID) => number |
     const n = pageNumber?.(link.pageId);
     return n ? `Page ${n}` : 'A page';
   }
+  if (link.kind === 'add') return 'Add a page';
   return notebookName?.(link.notebookId) ?? 'A notebook';
 }
 
+/** What exports and shared pages show: everything but the printed “+ Add …” buttons. */
+export const forReading = (strokes: Stroke[]) => (strokes.some((s) => s.link?.kind === 'add') ? strokes.filter((s) => s.link?.kind !== 'add') : strokes);
+
 /** Requests to follow a link (handled by the notebook editor). */
 export const FOLLOW_LINK = 'noteboard-follow-link';
-export type FollowRequest = StrokeLink | { kind: 'pdfPage'; fileId: ID; pageIndex: number };
+export type FollowRequest = Exclude<StrokeLink, AddLink> | (AddLink & { /** The page the button is on. */ pageId?: ID }) | { kind: 'pdfPage'; fileId: ID; pageIndex: number };
+
+/** A printed “+ Add …” needs to know which page it is on. */
+export const linkFrom = (link: StrokeLink, pageId: ID): FollowRequest => (link.kind === 'add' ? { ...link, pageId } : link);
 
 export function followLink(link: FollowRequest): void {
   window.dispatchEvent(new CustomEvent<FollowRequest>(FOLLOW_LINK, { detail: link }));

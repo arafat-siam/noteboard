@@ -11,6 +11,7 @@ import { db, type NoteboardDB, type PageTextRow } from '../db/db';
 import { loadPage } from '../db/pages';
 import type { ID, LibraryItem, Notebook, Page, Stroke } from '../model/types';
 import { strokeBounds } from '../ink/geometry';
+import { isPlannerLayout } from '../ink/selection';
 
 /** Strokes that count as handwriting (not pictures, text boxes, tape, highlighter or planner lines). */
 export function handwriting(strokes: Stroke[]): Stroke[] {
@@ -27,9 +28,12 @@ export function inkKeyOf(strokes: Stroke[]): string {
   return `${ids.length}:${h.toString(36)}`;
 }
 
+/** Small printed labels of planners and templates (“Method”, “Notes”) are the same on every page. */
+const isPrintedLabel = (s: Stroke) => !!s.locked && isPlannerLayout(s) && s.text!.size < 17;
+
 export function typedTextOf(strokes: Stroke[]): string {
   return strokes
-    .filter((s) => s.tool === 'text' && s.text?.content)
+    .filter((s) => s.tool === 'text' && s.text?.content && !isPrintedLabel(s))
     .map((s) => s.text!.content.trim())
     .join('\n');
 }

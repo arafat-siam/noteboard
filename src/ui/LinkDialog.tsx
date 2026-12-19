@@ -14,11 +14,11 @@ export function LinkGlyph() {
   );
 }
 
-type Tab = StrokeLink['kind'];
+type Tab = Exclude<StrokeLink['kind'], 'add'>;
 
 /** Add, change or remove the link on the selected items. */
 export function LinkDialog(props: { notebookId: ID; link: StrokeLink | null; onSave: (link: StrokeLink | null) => void; onClose: () => void }) {
-  const [tab, setTab] = useState<Tab>(props.link?.kind ?? 'url');
+  const [tab, setTab] = useState<Tab>(props.link && props.link.kind !== 'add' ? props.link.kind : 'url');
   const [url, setUrl] = useState(props.link?.kind === 'url' ? props.link.url : '');
   const [pageId, setPageId] = useState(props.link?.kind === 'page' ? props.link.pageId : '');
   const [notebookId, setNotebookId] = useState(props.link?.kind === 'notebook' ? props.link.notebookId : '');

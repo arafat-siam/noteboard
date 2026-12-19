@@ -3,12 +3,12 @@ import { db as defaultDb, type NoteboardDB } from '../db/db';
 import { loadPage, withStrokes, writePage } from '../db/pages';
 import { getPdf, renderPdfRegion } from '../pdf/pdf';
 import type { LibraryItem, Notebook, Page, PaperTemplate, StoredFile, Stroke } from '../model/types';
-import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, strokeSvgPath } from '../ink/render';
+import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, pieceRuns, strokeSvgPath } from '../ink/render';
 import { arrowPath } from '../ink/shapeTool';
 import { drawTextStroke } from '../ink/text';
 import { DARK_PAPER, TEMPLATE_METRICS, templateLines } from '../ink/templates';
 import { darkVariant, setInkDark } from '../ink/inkTheme';
-import { pdfLinks } from '../ink/links';
+import { forReading, pdfLinks } from '../ink/links';
 import { strokeBounds } from '../ink/geometry';
 import { imageCorners, preloadImages } from '../ink/images';
 import { mergeLibrary, mergePage } from '../sync/merge';
@@ -117,8 +117,9 @@ export async function exportNotebookPdf(
       drawTemplatePdf(pdfPage, page.template, page.width, page.height, dark, page.paper);
     }
     // Stacking order, like on screen (pictures and ink layered as arranged).
-    const ordered = [...page.strokes].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    for (const stroke of ordered) {
+    const ordered = [...forReading(page.strokes)].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    for (const run of pieceRuns(ordered)) {
+      const stroke = run[0]!;
       if (stroke.tool === 'image' || stroke.tool === 'text') {
         const embedded =
           stroke.tool === 'image'
@@ -155,7 +156,7 @@ export async function exportNotebookPdf(
           });
         }
       }
-      const path = strokeSvgPath(stroke);
+      const path = run.map((s) => strokeSvgPath(s)).join(' ').trim();
       if (!path) continue;
       const opacity = stroke.tool === 'highlighter' ? 0.35 : stroke.tool === 'tape' ? 1 : (brushOf(stroke)?.opacity ?? 1);
       const strokeColor = stroke.tool === 'pen' ? ink(stroke.color) : hexToRgb(stroke.color);
@@ -280,7 +281,7 @@ export async function exportPagePng(page: Page, pixelScale = 2, db: NoteboardDB 
   ink.height = canvas.height;
   // Exports draw in the requested colours, whatever the screen is showing.
   const previous = setInkDark(dark);
-  drawPage(ink.getContext('2d')!, page.strokes, { x: 0, y: 0, width: page.width, height: page.height, k: pixelScale });
+  drawPage(ink.getContext('2d')!, forReading(page.strokes), { x: 0, y: 0, width: page.width, height: page.height, k: pixelScale });
   setInkDark(previous);
   ctx.drawImage(ink, 0, 0);
   return new Promise((resolve, reject) =>

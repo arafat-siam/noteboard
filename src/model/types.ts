@@ -21,8 +21,17 @@ export type BrushKind =
   | 'calligraphy'
   | 'crayon';
 
+/** Printed "+ Add …" of a template page: makes the next page of the set and its links (ink/formNotebooks.ts). */
+export interface AddLink {
+  kind: 'add';
+  what: 'type' | 'problem' | 'topic' | 'chapter' | 'page';
+  /** For problems: the number and name of their type. */
+  n?: number;
+  name?: string;
+}
+
 /** Where an item's link goes: a web address, a page of this notebook, or another notebook. */
-export type StrokeLink = { kind: 'url'; url: string } | { kind: 'page'; pageId: string } | { kind: 'notebook'; notebookId: string };
+export type StrokeLink = { kind: 'url'; url: string } | { kind: 'page'; pageId: string } | { kind: 'notebook'; notebookId: string } | AddLink;
 
 /** Line style of a stroke (shapes, lines). Missing = solid. */
 export type DashStyle = 'dashed' | 'dotted';

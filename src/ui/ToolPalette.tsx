@@ -174,7 +174,7 @@ function HexField({ value, onChange }: { value: string; onChange: (c: string) =>
 }
 
 /** Colour swatches plus a picker for any colour (and, unless `hex` is off, its hex code). */
-function ColorPicker({ colors, value, onChange, label = 'Colour', hex = true }: { colors: string[]; value: string; onChange: (c: string) => void; label?: string; hex?: boolean }) {
+function ColorPicker({ colors, value, onChange, label = 'Colour', hex = true, ink = true }: { colors: string[]; value: string; onChange: (c: string) => void; label?: string; hex?: boolean; /** Pen, text and shape colours look as on the page; highlighter, tape and laser are the same on night pages. */ ink?: boolean }) {
   return (
     <div className="color-picker">
       <div className="color-grid" role="group" aria-label={label}>
@@ -182,8 +182,8 @@ function ColorPicker({ colors, value, onChange, label = 'Colour', hex = true }: 
           <button
             key={c}
             className={`color-dot ${c.toLowerCase() === value.toLowerCase() ? 'selected' : ''}`}
-            // Ink colours look as they will on the page: black shows white on night pages.
-            style={{ background: hex ? c : displayColor(c) }}
+            // Black shows white on night pages.
+            style={{ background: ink ? displayColor(c) : c }}
             aria-label={`${label} ${c}`}
             onClick={() => onChange(c)}
           />
@@ -714,7 +714,7 @@ export function ToolPalette(props: Props) {
                 onCommit={(v) => props.updateSlot({ size: v })}
               />
             </div>
-            <ColorPicker hex={false} colors={isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS} value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
+            <ColorPicker hex={false} ink={!isHighlighter} colors={isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS} value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
             <button className="panel-link" onClick={() => setPenDetails(true)}>
               Pen type and line <Icon name="chevronRight" size={17} />
             </button>
@@ -881,7 +881,7 @@ export function ToolPalette(props: Props) {
         <div className="color-grid">
           <button className={`color-dot no-fill ${s.fill ? '' : 'selected'}`} aria-label="No fill" onClick={() => setShape({ fill: null })} />
           {PEN_COLORS.slice(0, 8).map((c) => (
-            <button key={c} className={`color-dot ${s.fill === c ? 'selected' : ''}`} style={{ background: c }} aria-label={`Fill ${c}`} onClick={() => setShape({ fill: c })} />
+            <button key={c} className={`color-dot ${s.fill === c ? 'selected' : ''}`} style={{ background: displayColor(c) }} aria-label={`Fill ${c}`} onClick={() => setShape({ fill: c })} />
           ))}
           <label className="color-dot custom" aria-label="Custom fill">
             <input type="color" value={s.fill ?? '#2f6fde'} onChange={(e) => setShape({ fill: e.target.value })} />
@@ -899,7 +899,7 @@ export function ToolPalette(props: Props) {
       <div className="palette-popover" role="dialog" aria-label="Tape settings">
         <div className="popover-title">Tape</div>
         <div className="tape-sample" style={{ height: Math.min(48, tp.width), background: tp.color }} />
-        <ColorPicker colors={TAPE_COLORS} value={tp.color} onChange={(c) => update({ tape: { ...tp, color: c } })} label="Tape colour" />
+        <ColorPicker ink={false} colors={TAPE_COLORS} value={tp.color} onChange={(c) => update({ tape: { ...tp, color: c } })} label="Tape colour" />
         <SliderRow label="Width" value={tp.width} min={TAPE_SIZE_RANGE.min} max={TAPE_SIZE_RANGE.max} step={TAPE_SIZE_RANGE.step} onChange={(v) => update({ tape: { ...tp, width: v } })} />
         <p className="popover-hint">Drag over content to cover it. Tap the tape to reveal what is underneath, and tap again to cover it.</p>
       </div>
@@ -909,7 +909,7 @@ export function ToolPalette(props: Props) {
     content = (
       <div className="palette-popover" role="dialog" aria-label="Laser pointer settings">
         <div className="popover-title">Laser pointer</div>
-        <ColorPicker colors={LASER_COLORS} value={p.laserColor} onChange={(c) => update({ pointer: { ...p, laserColor: c } })} label="Laser colour" />
+        <ColorPicker ink={false} colors={LASER_COLORS} value={p.laserColor} onChange={(c) => update({ pointer: { ...p, laserColor: c } })} label="Laser colour" />
         <SliderRow label="Size" value={p.laserSize} min={4} max={30} step={1} onChange={(v) => update({ pointer: { ...p, laserSize: v } })} />
         <Segmented
           value={p.laserTrail}
@@ -980,7 +980,7 @@ export function ToolPalette(props: Props) {
     content = (
       <div className="palette-popover" role="dialog" aria-label="Quick colour">
         <div className="popover-title">Quick colour</div>
-        <ColorPicker colors={quickKind === 'highlighter' ? HIGHLIGHTER_COLORS : PEN_COLORS} value={quick[editing]!} onChange={changeQuick} />
+        <ColorPicker ink={quickKind === 'pen'} colors={quickKind === 'highlighter' ? HIGHLIGHTER_COLORS : PEN_COLORS} value={quick[editing]!} onChange={changeQuick} />
         {own && (
           <button
             className="popover-wide-button"
@@ -1211,7 +1211,7 @@ export function ToolPalette(props: Props) {
             setQuickColor(c);
           }}
         >
-          <span style={{ background: displayColor(c) }} />
+          <span style={{ background: quickKind === 'pen' ? displayColor(c) : c }} />
         </button>
       ))}
     </div>

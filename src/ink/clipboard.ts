@@ -1,3 +1,4 @@
+import { samePiece } from './render';
 import { db, mainDb } from '../db/db';
 import { newId, type Page, type Stroke } from '../model/types';
 import { boundsOf, strokePoints, type Point } from './geometry';
@@ -67,12 +68,15 @@ export function inkForPaste(strokes: Stroke[], at: Point | null, now = Date.now(
   const dx = at ? at.x - (b.x + b.width / 2) : 24;
   const dy = at ? at.y - (b.y + b.height / 2) : 24;
   const ordered = [...strokes].sort((a, c) => a.createdAt - c.createdAt || a.id.localeCompare(c.id));
+  // Pieces of one erased highlighter line stay one line (render.ts).
+  const times: number[] = [];
+  ordered.forEach((s, i) => times.push(i && samePiece(ordered[i - 1]!, s) ? times[i - 1]! : now + i / 1000));
   return ordered.map((s, i) => {
     const points = s.points.slice();
     for (let j = 0; j + 1 < points.length; j += 3) {
       points[j] = points[j]! + dx;
       points[j + 1] = points[j + 1]! + dy;
     }
-    return { ...s, id: newId(), points, createdAt: now + i / 1000 };
+    return { ...s, id: newId(), points, createdAt: times[i]! };
   });
 }

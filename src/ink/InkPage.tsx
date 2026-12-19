@@ -13,6 +13,7 @@ import {
   drawPage,
   drawPageParts,
   drawStroke,
+  drawStrokes,
   type CanvasRegion,
   type PixelRect,
 } from "./render";
@@ -103,6 +104,7 @@ import {
   TEXT_FONT_ORDER,
   TEXT_FONTS,
 } from "./text";
+import { laserSamples, traceLaser } from "./laser";
 import { makeShapeStroke, makeTapeStroke } from "./shapeTool";
 import { isPrepared, revealedTape, TAPE_CHANGE } from "./render";
 import { noteTapHandled } from "./tapSignal";
@@ -122,7 +124,7 @@ import {
   seekRecording,
 } from "./recording";
 import { DashSample } from "../ui/Icon";
-import { describeLink, followLink, pdfLinks, type PdfLinkArea } from "./links";
+import { describeLink, followLink, linkFrom, pdfLinks, type PdfLinkArea } from "./links";
 import { LinkDialog, LinkGlyph } from "../ui/LinkDialog";
 import {
   chooseRay,
@@ -1217,34 +1219,20 @@ export function InkPage({
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    ctx.fillStyle = laserColor;
+    const size = laserSize * px;
     for (const trail of laserRef.current) {
-      for (let i = 1; i < trail.length; i++) {
-        const a = trail[i - 1]!;
-        const b = trail[i]!;
-        const fade = Math.max(0, 1 - (now - b.t) / life);
-        // Soft glow, then a bright core.
-        ctx.globalAlpha = 0.25 * fade;
-        ctx.strokeStyle = laserColor;
-        ctx.lineWidth = laserSize * 1.2 * px;
+      const live = drawing && trail === laserRef.current[laserRef.current.length - 1];
+      // While it is held still, the dot stays and only the trail behind it fades.
+      const samples = laserSamples(trail, live ? Math.max(now, trail[trail.length - 1]!.t) : now, life, size * 0.3);
+      if (live) samples[samples.length - 1]!.w = 1;
+      // Soft glow, then a bright core; each is filled once, so nothing overlaps.
+      for (const [alpha, half, dot] of [[0.25, 0.6, 1], [1, 0.24, 0.5]] as const) {
+        ctx.globalAlpha = alpha;
         ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.globalAlpha = fade;
-        ctx.lineWidth = laserSize * 0.4 * px;
-        ctx.stroke();
+        traceLaser(ctx, samples, half * size, dot * size);
+        ctx.fill();
       }
-      const tip = trail[trail.length - 1]!;
-      const fade = laserTrail ? Math.max(0, 1 - (now - tip.t) / life) : 1;
-      ctx.globalAlpha = 0.3 * (drawing ? 1 : fade);
-      ctx.fillStyle = laserColor;
-      ctx.beginPath();
-      ctx.arc(tip.x, tip.y, laserSize * px, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = drawing ? 1 : fade;
-      ctx.beginPath();
-      ctx.arc(tip.x, tip.y, laserSize * 0.5 * px, 0, Math.PI * 2);
-      ctx.fill();
     }
     ctx.restore();
     return true;
@@ -1589,8 +1577,7 @@ export function InkPage({
         ctx.restore();
       }
       ctx.translate(g.offset.x, g.offset.y);
-      for (const s of page.strokes)
-        if (selection.ids.has(s.id)) drawStroke(ctx, s);
+      drawStrokes(ctx, page.strokes.filter((s) => selection.ids.has(s.id)));
       setBoxTransform(
         `translate(${g.offset.x * scale}px, ${g.offset.y * scale}px)`,
       );
@@ -1598,8 +1585,7 @@ export function InkPage({
       ctx.translate(g.anchor.x, g.anchor.y);
       ctx.scale(g.sx, g.sy);
       ctx.translate(-g.anchor.x, -g.anchor.y);
-      for (const s of page.strokes)
-        if (selection.ids.has(s.id)) drawStroke(ctx, s);
+      drawStrokes(ctx, page.strokes.filter((s) => selection.ids.has(s.id)));
       const b = selection.bounds;
       setBoxTransform(
         `scale(${g.sx}, ${g.sy})`,
@@ -1612,8 +1598,7 @@ export function InkPage({
       ctx.translate(g.anchor.x, g.anchor.y);
       ctx.rotate(g.angle);
       ctx.translate(-g.anchor.x, -g.anchor.y);
-      for (const s of page.strokes)
-        if (selection.ids.has(s.id)) drawStroke(ctx, s);
+      drawStrokes(ctx, page.strokes.filter((s) => selection.ids.has(s.id)));
       setBoxTransform(`rotate(${g.angle}rad)`, "50% 50%");
       // Angle readout, like Drawboard: -180° … 180°.
       let deg = Math.round((g.angle * 180) / Math.PI) % 360;
@@ -1640,7 +1625,7 @@ export function InkPage({
       }
     } else if (g.kind === "erase" && g.pieces.size) {
       for (const pieces of g.pieces.values())
-        for (const s of pieces) drawStroke(ctx, s);
+        drawStrokes(ctx, pieces);
     }
   };
 
@@ -1660,10 +1645,8 @@ export function InkPage({
     const region = regionRef.current;
     if (!ctx || !region) return;
     applyRegion(ctx, region);
-    for (const s of strokes) {
-      drawStroke(ctx, s);
-      paintedRef.current.ids.add(s.id);
-    }
+    drawStrokes(ctx, strokes);
+    for (const s of strokes) paintedRef.current.ids.add(s.id);
   };
 
   // A new selection (or new bounds) resets the frame's drag transform.
@@ -2391,7 +2374,8 @@ export function InkPage({
         case "laser":
           laserRef.current[laserRef.current.length - 1]?.push({
             ...p,
-            t: performance.now(),
+            // The Pencil reports several points at once: each has its own time.
+            t: Math.min(ev.timeStamp || Infinity, performance.now()),
           });
           break;
         case "move":
@@ -2553,7 +2537,7 @@ export function InkPage({
             : undefined;
         if (day) {
           noteTapHandled();
-          followLink(day.link!);
+          followLink(linkFrom(day.link!, page.id));
           return;
         }
         if (tape && hand) {
@@ -4328,14 +4312,16 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
         const b = strokeBounds(s);
         if (isPlannerLayout(s)) {
           // The printed date is the link itself. Only its first line, so the Pencil can write below.
-          const day = b.height > 60;
+          // The same for a row of a list: its number is the link, the rest of the row is for writing.
+          const tall = b.height > 60;
+          const day = tall || b.width > 300;
           return (
             <button
               key={`link-${s.id}`}
               className="planner-link"
-              style={{ left: b.x * scale, top: b.y * scale, width: (day ? 40 : b.width) * scale, height: (day ? 34 : b.height) * scale }}
-              aria-label={`Open ${s.text?.content ?? "page"}`}
-              onClick={() => followLink(s.link!)}
+              style={{ left: b.x * scale, top: b.y * scale, width: (day ? 40 : b.width) * scale, height: (tall ? 34 : b.height) * scale }}
+              aria-label={s.link.kind === 'add' ? s.text?.content : `Open ${s.text?.content || "page"}`}
+              onClick={() => followLink(linkFrom(s.link!, page.id))}
             />
           );
         }
@@ -4346,7 +4332,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
             style={{ left: (b.x + b.width) * scale, top: b.y * scale }}
             aria-label={`Open link: ${describeLink(s.link)}`}
             title={describeLink(s.link)}
-            onClick={() => followLink(s.link!)}
+            onClick={() => followLink(linkFrom(s.link!, page.id))}
           >
             <LinkGlyph />
           </button>

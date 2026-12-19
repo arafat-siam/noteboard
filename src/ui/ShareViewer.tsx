@@ -7,6 +7,7 @@ import type { Page } from '../model/types';
 import { loadPdfJs, renderPdfRegion } from '../pdf/pdf';
 import { unseal, WrongPasscodeError } from '../share/seal';
 import { openLocked, readManifest, type NotebookContent, type ShareManifest, type SharedFolder, type SharedNotebook } from '../share/share';
+import { forReading } from '../ink/links';
 import { downloadPublic } from '../sync/drive';
 import { Icon } from './Icon';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -82,7 +83,7 @@ function ViewerPage({ page, scale, assets }: { page: Page; scale: number; assets
       const ink = document.createElement('canvas');
       ink.width = w;
       ink.height = h;
-      drawPage(ink.getContext('2d')!, page.strokes, region);
+      drawPage(ink.getContext('2d')!, forReading(page.strokes), region);
       let pdfLayer: HTMLCanvasElement | null = null;
       if (page.background) {
         const doc = await assets.pdf(page.background.fileId);

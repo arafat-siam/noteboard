@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import type { BrushKind } from '../ink/brushes';
+import { displayColor } from '../ink/inkTheme';
 
 export type PenIconKind = BrushKind | 'highlighter';
 
@@ -15,7 +16,9 @@ const PLASTIC = '#f3f4f6';
 const GRAPHITE = '#3b3f46';
 const BRASS = '#cfa95c';
 
-export function PenIcon({ kind, color }: { kind: PenIconKind; color: string }) {
+export function PenIcon({ kind, color: stored }: { kind: PenIconKind; color: string }) {
+  // The colour it writes with on this page: black ink is white on night pages (highlighters do not change).
+  const color = kind === 'highlighter' ? stored : displayColor(stored);
   const id = `pen${useId().replace(/[^a-z0-9]/gi, '')}`;
   /** One part: its colour, then the light and shade of something round, then a hairline edge. */
   const part = (d: string, fill: string) => (

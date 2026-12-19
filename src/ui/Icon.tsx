@@ -86,6 +86,7 @@ const PATHS = {
   cards: 'M7.5 6.5h12v13h-12zM4.5 16.5v-13h12',
   present: 'M3.5 4.5h17M5 4.5v10h14v-10M12 14.5V18M8.5 20.5l3.5-2.5 3.5 2.5',
   board: 'M4 4h16v16H4zM9 4v16M4 9h16',
+  calendar: 'M6 5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM4 10h16M8.5 3v4M15.5 3v4',
   template: 'M4 4h16v5H4zM4 12h7v8H4zM14 12h6v8h-6z',
   zoomIn: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM20 20l-4.8-4.8M10.5 8v5M8 10.5h5',
   highlight: 'M5 20h14M8 16l-1-4 7-7 4 4-7 7zM14 5l4 4',

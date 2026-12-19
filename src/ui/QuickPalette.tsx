@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { BRUSHES } from '../ink/brushes';
 import { HIGHLIGHTER_COLORS, PEN_COLORS, type PenSlot } from '../ink/palette';
+import { displayColor } from '../ink/inkTheme';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import { slotIcon } from './ToolPalette';
 import { Icon, type IconName } from './Icon';
@@ -112,6 +113,8 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
     updateSlot(patch);
   };
   const colours = (isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS).slice(0, 6);
+  /** As it looks on the page: black ink is white on night pages. */
+  const shown = (c: string) => (isHighlighter ? c : displayColor(c));
   const sizes = isHighlighter ? HIGHLIGHTER_SIZES : PEN_SIZES;
   const nearestSize = sizes.reduce((best, s) => (Math.abs(s - (activeSlot?.size ?? 0)) < Math.abs(best - (activeSlot?.size ?? 0)) ? s : best), sizes[0]!);
 
@@ -148,7 +151,7 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
           </div>
           <div className="qp-fixed">{fixed.map((t) => toolButton(t))}</div>
           <label className="qp-well" aria-label="More colours" title="More colours">
-            <span className="qp-well-dot" style={{ background: activeSlot?.color }} />
+            <span className="qp-well-dot" style={{ background: activeSlot && shown(activeSlot.color) }} />
             <input type="color" value={activeSlot?.color ?? '#000000'} onChange={(e) => setPen({ color: e.target.value })} />
           </label>
         </div>
@@ -158,7 +161,7 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
               <button
                 key={c}
                 className={`qp-colour${activeSlot?.color.toLowerCase() === c.toLowerCase() ? ' on' : ''}`}
-                style={{ background: c }}
+                style={{ background: shown(c) }}
                 aria-label={`Colour ${c}`}
                 {...hoverPick(() => setPen({ color: c }), false)}
               />

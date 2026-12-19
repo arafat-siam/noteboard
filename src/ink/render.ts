@@ -290,20 +290,53 @@ function drawTape(ctx: CanvasRenderingContext2D, stroke: Stroke, path: Path2D): 
   ctx.restore();
 }
 
-export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, live = false): void {
+/** See-through ink whose overlaps would show darker. */
+const seeThrough = (s: Stroke) =>
+  !s.dash && !s.fill && !s.arrowStart && !s.arrowEnd && (s.tool === 'highlighter' || (s.tool === 'pen' && !brushOf(s)!.calligraphy && brushOf(s)!.opacity < 1));
+/**
+ * Pieces that the eraser left of one highlighter (or other see-through) line: they keep its
+ * createdAt. They are filled together, otherwise the places where they overlap get darker.
+ */
+export const samePiece = (a: Stroke, b: Stroke) =>
+  a.createdAt === b.createdAt && a.tool === b.tool && a.color === b.color && a.brush === b.brush && seeThrough(a) && seeThrough(b);
+
+/** Strokes in drawing order, with the pieces of one see-through line together. */
+export function pieceRuns(strokes: Stroke[]): Stroke[][] {
+  const runs: Stroke[][] = [];
+  for (const s of strokes) {
+    const run = runs[runs.length - 1];
+    if (run && samePiece(run[0]!, s)) run.push(s);
+    else runs.push([s]);
+  }
+  return runs;
+}
+
+/** Draws strokes in order. Use this, not drawStroke one by one, wherever there can be several. */
+export function drawStrokes(ctx: CanvasRenderingContext2D, strokes: Stroke[]): void {
+  for (const run of pieceRuns(strokes)) {
+    if (run.length === 1) drawStroke(ctx, run[0]!);
+    else {
+      const path = new Path2D();
+      for (const s of run) path.addPath(cachedPath(s));
+      drawStroke(ctx, run[0]!, false, path);
+    }
+  }
+}
+
+export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, live = false, outline?: Path2D): void {
   // Playing a recording: ink written later than the current moment is shown faded.
   const playback = getPlayback();
   if (playback && stroke.audio?.rec === playback.rec && stroke.audio.t > playback.t) {
     ctx.save();
     ctx.globalAlpha *= 0.16;
-    drawStrokeNow(ctx, stroke, live);
+    drawStrokeNow(ctx, stroke, live, outline);
     ctx.restore();
     return;
   }
-  drawStrokeNow(ctx, stroke, live);
+  drawStrokeNow(ctx, stroke, live, outline);
 }
 
-function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: boolean): void {
+function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: boolean, outline?: Path2D): void {
   if (stroke.tool === 'image') {
     drawImageStroke(ctx, stroke);
     return;
@@ -312,7 +345,7 @@ function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: bool
     drawTextStroke(ctx, stroke);
     return;
   }
-  const path = live ? strokePath(stroke, false) : cachedPath(stroke);
+  const path = outline ?? (live ? strokePath(stroke, false) : cachedPath(stroke));
   if (stroke.tool === 'tape') {
     drawTape(ctx, stroke, path);
     return;
@@ -450,10 +483,11 @@ export function drawPageParts(
   ]);
   // In stacking order (oldest first; see Stroke.createdAt), so layering works for ink and
   // pictures alike. The highlighter blends (multiply), so ink under it stays crisp.
-  for (const s of strokes) {
-    if (hidden?.has(s.id)) continue;
+  const shown = strokes.filter((s) => {
+    if (hidden?.has(s.id)) return false;
     const [x0, y0, x1, y1] = cachedBounds(s);
-    if (areas.some((a) => x1 >= a[0]! && x0 <= a[2]! && y1 >= a[1]! && y0 <= a[3]!)) drawStroke(ctx, s);
-  }
+    return areas.some((a) => x1 >= a[0]! && x0 <= a[2]! && y1 >= a[1]! && y0 <= a[3]!);
+  });
+  drawStrokes(ctx, shown);
   ctx.restore();
 }

@@ -1,5 +1,6 @@
 import { newId, type ID, type Stroke } from '../model/types';
 import { strokeBounds, type Rect } from './geometry';
+import { samePiece } from './render';
 
 /**
  * Layering ("Arrange"): Bring to Front, Bring Forward, Send Backward, Send to Back.
@@ -69,6 +70,10 @@ export function arrange(
     times = selected.map((_, i) => high - gap + (gap * (i + 1)) / (k + 1));
   }
 
+  // Pieces of one erased highlighter line stay one line (render.ts).
+  selected.forEach((s, i) => {
+    if (i && samePiece(selected[i - 1]!, s)) times[i] = times[i - 1]!;
+  });
   const added = selected.map((s, i) => ({ ...s, id: makeId(), createdAt: times[i]! }));
   return { added, removedIds: selected.map((s) => s.id) };
 }
