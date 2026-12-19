@@ -86,7 +86,7 @@ function withSlot(s: ToolSettings, id: string): ToolSettings {
   if (!slot) return s;
   return slot.kind === 'pen'
     ? { ...s, activeSlot: slot.id, tool: 'pen', color: slot.color, penSize: slot.size, penBrush: isBrushKind(slot.brush) ? slot.brush : 'fountain', penStyle: slot.penStyle, penDash: slot.dash }
-    : { ...s, activeSlot: slot.id, tool: 'highlighter', highlighterColor: slot.color, highlighterSize: slot.size };
+    : { ...s, activeSlot: slot.id, tool: 'highlighter', highlighterColor: slot.color, highlighterSize: slot.size, highlighterStyle: slot.penStyle };
 }
 
 const ALL_TOOLS: ToolKind[] = ['pen', 'highlighter', 'eraser', 'lasso', 'laser', 'text', 'shape', 'tape'];

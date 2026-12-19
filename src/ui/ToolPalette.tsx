@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { isPhone } from './device';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
-import { BRUSHES, BRUSH_ORDER, resolveBrush, type BrushKind } from '../ink/brushes';
+import { BRUSHES, BRUSH_ORDER, HIGHLIGHTER_OPACITY, resolveBrush, type BrushKind } from '../ink/brushes';
 import {
   ERASER_SIZE_RANGE,
   HIGHLIGHTER_COLORS,
@@ -681,7 +681,7 @@ export function ToolPalette(props: Props) {
             )}
             <HexField value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
             <div className="popover-actions">
-              {!isHighlighter && activeSlot.penStyle && (
+              {activeSlot.penStyle && (
                 <button className="link" onClick={() => props.updateSlot({ penStyle: undefined })}>
                   Reset to defaults
                 </button>
@@ -709,7 +709,8 @@ export function ToolPalette(props: Props) {
                 color: activeSlot.color,
                 size: activeSlot.size,
                 hasPressure: true,
-                ...(isHighlighter ? {} : { brush: activeSlot.brush, penStyle: activeSlot.penStyle, ...(activeSlot.dash ? { dash: activeSlot.dash } : {}) }),
+                penStyle: activeSlot.penStyle,
+                ...(isHighlighter ? {} : { brush: activeSlot.brush, ...(activeSlot.dash ? { dash: activeSlot.dash } : {}) }),
               }}
             />
             <div className="size-slider">
@@ -723,6 +724,9 @@ export function ToolPalette(props: Props) {
                 onCommit={(v) => props.updateSlot({ size: v })}
               />
             </div>
+            {isHighlighter && (
+              <SliderRow label="Opacity" value={activeSlot.penStyle?.opacity ?? HIGHLIGHTER_OPACITY} min={0.1} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setStyle({ opacity: v })} />
+            )}
             <ColorPicker hex={false} ink={!isHighlighter} colors={isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS} value={activeSlot.color} onChange={(c) => props.updateSlot({ color: c })} />
             <button className="panel-link" onClick={() => setPenDetails(true)}>
               Pen type and line <Icon name="chevronRight" size={17} />

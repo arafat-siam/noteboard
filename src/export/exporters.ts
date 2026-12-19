@@ -5,7 +5,8 @@ import { getPdf, renderPdfRegion, type FileSource } from '../pdf/pdf';
 
 export type { FileSource };
 import type { LibraryItem, Notebook, Page, PaperTemplate, StoredFile, Stroke } from '../model/types';
-import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, pieceRuns, strokeSvgPath } from '../ink/render';
+import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, nightOrder, pieceRuns, strokeSvgPath } from '../ink/render';
+import { highlighterOpacity } from '../ink/brushes';
 import { arrowPath } from '../ink/shapeTool';
 import { drawTextStroke } from '../ink/text';
 import { DARK_PAPER, TEMPLATE_METRICS, templateLines } from '../ink/templates';
@@ -120,7 +121,7 @@ export async function exportNotebookPdf(
     }
     // Stacking order, like on screen (pictures and ink layered as arranged).
     const ordered = [...forReading(page.strokes)].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
-    for (const run of pieceRuns(ordered)) {
+    for (const run of pieceRuns(dark ? nightOrder(ordered) : ordered)) {
       const stroke = run[0]!;
       if (stroke.tool === 'image' || stroke.tool === 'text') {
         const embedded =
@@ -160,9 +161,9 @@ export async function exportNotebookPdf(
       }
       const path = run.map((s) => strokeSvgPath(s)).join(' ').trim();
       if (!path) continue;
-      const opacity = stroke.tool === 'highlighter' ? 0.35 : stroke.tool === 'tape' ? 1 : (brushOf(stroke)?.opacity ?? 1);
+      const opacity = stroke.tool === 'highlighter' ? highlighterOpacity(stroke, dark) : stroke.tool === 'tape' ? 1 : (brushOf(stroke)?.opacity ?? 1);
       const strokeColor = stroke.tool === 'pen' ? ink(stroke.color) : hexToRgb(stroke.color);
-      pdfPage.drawSvgPath(path, { x: 0, y: page.height * PT, scale: PT, color: strokeColor, opacity, borderWidth: 0 });
+      pdfPage.drawSvgPath(path, { x: 0, y: page.height * PT, scale: PT, color: strokeColor, opacity, borderWidth: 0, ...(stroke.tool === 'highlighter' && !dark ? { blendMode: lib.BlendMode.Multiply } : {}) });
       const arrows = arrowPath(stroke);
       if (arrows) pdfPage.drawSvgPath(arrows, { x: 0, y: page.height * PT, scale: PT, color: strokeColor, opacity, borderWidth: 0 });
     }

@@ -10,6 +10,7 @@ import { newId, type Page, type Stroke } from "../model/types";
 import {
   applyRegion,
   DEFAULT_FILL_OPACITY,
+  drawAdded,
   drawPage,
   drawPageParts,
   drawStroke,
@@ -194,6 +195,8 @@ export interface ToolSettings {
   highlighterColor: string;
   penSize: number;
   highlighterSize: number;
+  /** Look of the highlighter in hand (only its opacity). */
+  highlighterStyle?: PenStyle;
   eraserSize: number;
   shapeSnap: boolean;
   /** A zigzag over handwriting erases it (on unless turned off; see scribble.ts). */
@@ -1383,7 +1386,11 @@ export function InkPage({
         withPrediction && !g.snapped ? g.points.concat(g.predicted) : g.points,
       hasPressure: g.hasPressure,
       createdAt: Date.now(),
-      ...(highlighter ? {} : { brush: settings.penBrush }),
+      ...(highlighter
+        ? settings.highlighterStyle?.opacity
+          ? { penStyle: { opacity: settings.highlighterStyle.opacity } }
+          : {}
+        : { brush: settings.penBrush }),
       ...(!highlighter &&
       settings.penStyle &&
       Object.keys(settings.penStyle).length
@@ -1644,8 +1651,7 @@ export function InkPage({
     const ctx = inkRef.current?.getContext("2d");
     const region = regionRef.current;
     if (!ctx || !region) return;
-    applyRegion(ctx, region);
-    drawStrokes(ctx, strokes);
+    drawAdded(ctx, page.strokes, region, hiddenRef.current, strokes);
     for (const s of strokes) paintedRef.current.ids.add(s.id);
   };
 
@@ -2630,8 +2636,7 @@ export function InkPage({
           const ctx = inkRef.current?.getContext("2d");
           const region = regionRef.current;
           if (ctx && region && !bands) {
-            applyRegion(ctx, region);
-            drawStroke(ctx, stroke); // show immediately; the saved page won't need a repaint
+            drawAdded(ctx, page.strokes, region, hiddenRef.current, [stroke]); // show immediately; the saved page won't need a repaint
             paintedRef.current.ids.add(stroke.id);
           }
           onChange(page.id, made, []);

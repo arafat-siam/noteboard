@@ -37,6 +37,14 @@ export function isBrushKind(value: unknown): value is BrushKind {
   return typeof value === 'string' && value in BRUSHES;
 }
 
+/** How strong a highlighter is unless its opacity is changed. */
+export const HIGHLIGHTER_OPACITY = 0.35;
+/** Opacity a highlighter line is filled with. Dark paper swallows some of it, so it is a little stronger there (0.35 becomes 0.45). */
+export function highlighterOpacity(stroke: Pick<Stroke, 'penStyle'>, dark: boolean): number {
+  const opacity = stroke.penStyle?.opacity ?? HIGHLIGHTER_OPACITY;
+  return dark ? Math.pow(opacity, 0.76) : opacity;
+}
+
 /** The pen type's look with the stroke's own overrides applied. */
 export function resolveBrush(stroke: Pick<Stroke, 'brush' | 'penStyle'>): BrushStyle {
   // Unknown pen types (from a newer version on another device) draw as a fountain pen.

@@ -2006,3 +2006,4 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
   .sharein-check { margin-left: 0; }
 }
 .share-link { margin: 12px 0; }
+.pen-panel > .slider-row { margin: 2px 0 8px; }

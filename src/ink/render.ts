@@ -2,7 +2,7 @@ import type { Stroke } from '../model/types';
 import { lineOutline } from './outline';
 import { smoothInput, type InputPoint } from './smoothing';
 import { hasCorners, isClosedShape } from './finished';
-import { resolveBrush, type BrushStyle } from './brushes';
+import { highlighterOpacity, resolveBrush, type BrushStyle } from './brushes';
 import { drawImageStroke } from './images';
 import { drawTextStroke } from './text';
 import { arrowPath, dashPath, tapePath } from './shapeTool';
@@ -311,9 +311,52 @@ export function pieceRuns(strokes: Stroke[]): Stroke[][] {
   return runs;
 }
 
+/** Hides what lies under it, so a highlighter over it has to stay on top. */
+const isCover = (s: Stroke) =>
+  s.tool === 'image' || s.tool === 'tape' || !!s.text?.background || (!!s.fill && (s.fillOpacity ?? DEFAULT_FILL_OPACITY) >= 0.8);
+
+const touches = (a: Stroke, b: Stroke) => {
+  const p = cachedBounds(a);
+  const q = cachedBounds(b);
+  return p[0] <= q[2] && p[2] >= q[0] && p[1] <= q[3] && p[3] >= q[1];
+};
+
+/**
+ * Drawing order on dark paper: a highlighter goes behind the writing it covers, so that keeps its
+ * colour. (On light paper multiply does this; here it would make the highlighter vanish.) It stays
+ * above pictures, tape and earlier highlighter that it touches. Drawing only, nothing is stored.
+ */
+export function nightOrder(strokes: Stroke[]): Stroke[] {
+  if (!strokes.some((s) => s.tool === 'highlighter')) return strokes;
+  const out: Stroke[][] = [];
+  for (const run of pieceRuns(strokes)) {
+    if (run[0]!.tool !== 'highlighter') {
+      out.push(run);
+      continue;
+    }
+    let at = out.length;
+    while (at > 0 && !out[at - 1]!.some((s) => (s.tool === 'highlighter' || isCover(s)) && run.some((h) => touches(h, s)))) at--;
+    out.splice(at, 0, run);
+  }
+  return out.flat();
+}
+
+const nightOrders = new WeakMap<Stroke[], Stroke[]>();
+/** The whole page in drawing order (kept, as scrolling asks for it for every strip). */
+function pageOrder(strokes: Stroke[]): Stroke[] {
+  if (!inkIsDark()) return strokes;
+  let order = nightOrders.get(strokes);
+  if (!order) nightOrders.set(strokes, (order = nightOrder(strokes)));
+  return order;
+}
+
 /** Draws strokes in order. Use this, not drawStroke one by one, wherever there can be several. */
 export function drawStrokes(ctx: CanvasRenderingContext2D, strokes: Stroke[]): void {
-  for (const run of pieceRuns(strokes)) {
+  drawRuns(ctx, inkIsDark() ? nightOrder(strokes) : strokes);
+}
+
+function drawRuns(ctx: CanvasRenderingContext2D, ordered: Stroke[]): void {
+  for (const run of pieceRuns(ordered)) {
     if (run.length === 1) drawStroke(ctx, run[0]!);
     else {
       const path = new Path2D();
@@ -362,11 +405,11 @@ function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: bool
   }
   ctx.save();
   const brush = brushOf(stroke);
-  // Highlighter: multiply on white paper (ink under it stays crisp); on dark paper multiply
-  // would vanish, so it glows instead.
+  // Highlighter: multiply on white paper (ink under it stays crisp); on dark paper it is drawn
+  // before that ink instead (nightOrder).
   const dark = inkIsDark();
   if (!brush) {
-    ctx.globalAlpha *= dark ? 0.45 : 0.35;
+    ctx.globalAlpha *= highlighterOpacity(stroke, dark);
     if (!dark) ctx.globalCompositeOperation = 'multiply';
   } else {
     ctx.globalAlpha *= brush.opacity;
@@ -482,12 +525,35 @@ export function drawPageParts(
     region.y + (p.y + p.height) / region.k,
   ]);
   // In stacking order (oldest first; see Stroke.createdAt), so layering works for ink and
-  // pictures alike. The highlighter blends (multiply), so ink under it stays crisp.
-  const shown = strokes.filter((s) => {
+  // pictures alike. Ink under the highlighter stays crisp: see drawStrokeNow and nightOrder.
+  // The order comes from the whole page, so every strip agrees.
+  const shown = pageOrder(strokes).filter((s) => {
     if (hidden?.has(s.id)) return false;
     const [x0, y0, x1, y1] = cachedBounds(s);
     return areas.some((a) => x1 >= a[0]! && x0 <= a[2]! && y1 >= a[1]! && y0 <= a[3]!);
   });
-  drawStrokes(ctx, shown);
+  drawRuns(ctx, shown);
   ctx.restore();
+}
+
+/**
+ * Draws new strokes on a page that is already drawn. On dark paper a highlighter goes under the
+ * writing, so there its part of the page is drawn again.
+ */
+export function drawAdded(ctx: CanvasRenderingContext2D, strokes: Stroke[], region: CanvasRegion, hidden: ReadonlySet<string>, added: Stroke[]): void {
+  if (!inkIsDark() || !added.some((s) => s.tool === 'highlighter')) {
+    applyRegion(ctx, region);
+    drawStrokes(ctx, added);
+    return;
+  }
+  const bounds = added.map(cachedBounds);
+  const px = (v: number, origin: number, max: number) => Math.max(0, Math.min(max, (v - origin) * region.k));
+  const x = Math.floor(px(Math.min(...bounds.map((b) => b[0])), region.x, ctx.canvas.width));
+  const y = Math.floor(px(Math.min(...bounds.map((b) => b[1])), region.y, ctx.canvas.height));
+  const right = Math.ceil(px(Math.max(...bounds.map((b) => b[2])), region.x, ctx.canvas.width));
+  const bottom = Math.ceil(px(Math.max(...bounds.map((b) => b[3])), region.y, ctx.canvas.height));
+  if (right <= x || bottom <= y) return;
+  const ids = new Set(added.map((s) => s.id));
+  const all = [...strokes.filter((s) => !hidden.has(s.id) && !ids.has(s.id)), ...added].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  drawPageParts(ctx, all, region, undefined, [{ x, y, width: right - x, height: bottom - y }]);
 }

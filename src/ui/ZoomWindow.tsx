@@ -106,7 +106,7 @@ export function ZoomWindow(props: {
       points,
       hasPressure: true,
       createdAt: Date.now(),
-      ...(highlighter ? {} : { brush: settings.penBrush }),
+      ...(highlighter ? (settings.highlighterStyle?.opacity ? { penStyle: { opacity: settings.highlighterStyle.opacity } } : {}) : { brush: settings.penBrush }),
       ...(!highlighter && settings.penStyle && Object.keys(settings.penStyle).length ? { penStyle: settings.penStyle } : {}),
       ...(!highlighter && settings.penDash ? { dash: settings.penDash } : {}),
     };
