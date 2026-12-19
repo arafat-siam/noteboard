@@ -9,10 +9,40 @@ import { unseal, WrongPasscodeError } from '../share/seal';
 import { openLocked, readManifest, type NotebookContent, type ShareManifest, type SharedFolder, type SharedNotebook } from '../share/share';
 import { forReading } from '../ink/links';
 import { downloadPublic } from '../sync/drive';
+import { sharedFolderZip, sharedNotebookPdf, zipPaths, type OpenNotebook } from '../share/download';
+import { FolderGlyph, NotebookGlyph } from './Dialogs';
 import { Icon } from './Icon';
+import { useDownload } from './ViewerDownload';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 
 const LOGO = `${import.meta.env.BASE_URL}icon.svg`;
+const VIEW_KEY = 'noteboard.viewer.view';
+
+type View = 'list' | 'grid';
+
+/** List or grid, remembered in this browser. */
+function useView(): [View, (v: View) => void] {
+  const [view, setView] = useState<View>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  return [
+    view,
+    (v) => {
+      setView(v);
+      try {
+        localStorage.setItem(VIEW_KEY, v);
+      } catch {
+        /* private mode */
+      }
+    },
+  ];
+}
+
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 /** Downloads (and decrypts) the files a shared notebook uses, once each. */
 function useAssets(content: NotebookContent | null, passcode: string | null) {
@@ -115,7 +145,17 @@ function ViewerPage({ page, scale, assets }: { page: Page; scale: number; assets
   );
 }
 
-function NotebookView({ entry, content, passcode, onBack }: { entry: SharedNotebook; content: NotebookContent; passcode: string | null; onBack?: () => void }) {
+interface NotebookViewProps {
+  entry: SharedNotebook;
+  content: NotebookContent;
+  passcode: string | null;
+  onBack?: () => void;
+  /** Only when the owner allows downloads. */
+  onDownload?: () => void;
+  busy: boolean;
+}
+
+function NotebookView({ entry, content, passcode, onBack, onDownload, busy }: NotebookViewProps) {
   const assets = useAssets(content, passcode);
   const [zoom, setZoom] = useState(1);
   const [width, setWidth] = useState(() => window.innerWidth);
@@ -126,12 +166,12 @@ function NotebookView({ entry, content, passcode, onBack }: { entry: SharedNoteb
   }, []);
   const widest = Math.max(...content.pages.map((p) => p.width), 1);
   // Leave room for the page margins and a scroll bar.
-  const scale = Math.min((width - 52) / widest, 1.6) * zoom;
+  const scale = Math.min((width - (width <= 700 ? 20 : 52)) / widest, 1.6) * zoom;
   return (
     <div className="viewer">
       <header className="viewer-bar">
         {onBack ? (
-          <button className="back-button" onClick={onBack}>
+          <button className="back-button" onClick={onBack} aria-label="All notebooks">
             <Icon name="chevronLeft" size={22} />
             <span>All notebooks</span>
           </button>
@@ -141,20 +181,26 @@ function NotebookView({ entry, content, passcode, onBack }: { entry: SharedNoteb
         <div className="viewer-title">
           <strong>{entry.name}</strong>
           <span className="muted">
-            {content.pages.length} page{content.pages.length === 1 ? '' : 's'} · view only
+            {count(content.pages.length, 'page')}
+            {!onDownload && ' · view only'}
           </span>
         </div>
         <div className="zoom-controls">
           <button className="tool" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(0.25, z / 1.25))}>
             <Icon name="minus" size={18} />
           </button>
-          <button className="tool text" onClick={() => setZoom(1)}>
+          <button className="tool text zoom-value" onClick={() => setZoom(1)}>
             {Math.round(zoom * 100)}%
           </button>
           <button className="tool" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(4, z * 1.25))}>
             <Icon name="plus" size={18} />
           </button>
         </div>
+        {onDownload && (
+          <button className="secondary viewer-get" disabled={busy} onClick={onDownload} aria-label="Download PDF">
+            <Icon name="download" size={18} /> <span>Download PDF</span>
+          </button>
+        )}
       </header>
       <div className="viewer-pages">
         {content.pages.map((p) => (
@@ -168,7 +214,7 @@ function NotebookView({ entry, content, passcode, onBack }: { entry: SharedNoteb
   );
 }
 
-function LockedView({ entry, onOpen }: { entry: SharedNotebook & { locked: true }; onOpen: (content: NotebookContent, passcode: string) => void }) {
+function LockedView({ entry, onOpen, onBack }: { entry: SharedNotebook & { locked: true }; onOpen: (content: NotebookContent, passcode: string) => void; onBack?: () => void }) {
   const [passcode, setPasscode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -205,6 +251,11 @@ function LockedView({ entry, onOpen }: { entry: SharedNotebook & { locked: true 
         <button className="primary" disabled={busy || !passcode} onClick={() => void open()}>
           {busy ? 'Opening' : 'Open'}
         </button>
+        {onBack && (
+          <button className="text-button" onClick={onBack}>
+            Back to the folder
+          </button>
+        )}
       </div>
     </div>
   );
@@ -217,7 +268,9 @@ export function ShareViewer({ fileId }: { fileId: string }) {
   const [openId, setOpenId] = useState<string | null>(null);
   /** The folder being looked at (null = the shared folder itself). */
   const [at, setAt] = useState<string | null>(null);
-  const [opened, setOpened] = useState<Record<string, { content: NotebookContent; passcode: string | null }>>({});
+  const [opened, setOpened] = useState<Record<string, OpenNotebook>>({});
+  const [view, setView] = useView();
+  const download = useDownload();
 
   useEffect(() => {
     if (!GOOGLE_API_KEY) {
@@ -246,13 +299,38 @@ export function ShareViewer({ fileId }: { fileId: string }) {
     );
   if (!manifest) return <div className="loading">Opening shared notes</div>;
 
+  const openOf = (n: SharedNotebook): OpenNotebook | undefined => (n.locked ? opened[n.id] : { content: n.content, passcode: null });
+  /** A locked notebook asks for its passcode first; its page then has the download button. */
+  const getNotebook = (n: SharedNotebook) => {
+    const content = openOf(n);
+    if (!content) return setOpenId(n.id);
+    void download.start(`Preparing “${n.name}”`, n.name, async () => ({ blob: await sharedNotebookPdf(n.name, content) }));
+  };
   const entry = manifest.notebooks.find((n) => n.id === openId);
   const back = manifest.kind === 'folder' ? () => setOpenId(null) : undefined;
   if (entry) {
-    const content = entry.locked ? opened[entry.id] : { content: entry.content, passcode: null };
+    const content = openOf(entry);
     if (!content && entry.locked)
-      return <LockedView entry={entry} onOpen={(c, passcode) => setOpened({ ...opened, [entry.id]: { content: c, passcode } })} />;
-    if (content) return <NotebookView entry={entry} content={content.content} passcode={content.passcode} onBack={back} />;
+      return (
+        <>
+          <LockedView entry={entry} onOpen={(c, passcode) => setOpened({ ...opened, [entry.id]: { content: c, passcode } })} onBack={back} />
+          {download.card}
+        </>
+      );
+    if (content)
+      return (
+        <>
+          <NotebookView
+            entry={entry}
+            content={content.content}
+            passcode={content.passcode}
+            onBack={back}
+            onDownload={manifest.allowDownload ? () => getNotebook(entry) : undefined}
+            busy={download.busy}
+          />
+          {download.card}
+        </>
+      );
   }
 
   const tree = treeOf(manifest);
@@ -277,11 +355,25 @@ export function ShareViewer({ fileId }: { fileId: string }) {
     return manifest.notebooks.filter((n) => ids.has(tree.folderOf(n))).length;
   };
 
+  const folderName = trail.length ? trail[trail.length - 1]!.name : manifest.name;
+  const getFolder = () =>
+    void download.start(`Preparing “${folderName}”`, folderName, async (progress) => {
+      const { zip, skipped } = await sharedFolderZip(zipPaths(tree, manifest.notebooks, { id: here, name: folderName }), openOf, progress);
+      const hint = skipped.length ? `Left out, because they are locked: ${skipped.join(', ')}. Open them with their passcode, then download again.` : undefined;
+      return { blob: zip, hint };
+    });
+  const getButton = (n: SharedNotebook) =>
+    manifest.allowDownload && (
+      <button className="icon-button viewer-row-get" disabled={download.busy} onClick={() => getNotebook(n)} aria-label={`Download ${n.name} as PDF`}>
+        <Icon name="download" size={20} />
+      </button>
+    );
+
   return (
     <div className="viewer">
       <header className="viewer-bar">
         {trail.length > 0 ? (
-          <button className="back-button" onClick={() => setAt(trail.length > 1 ? trail[trail.length - 2]!.id : tree.rootId)}>
+          <button className="back-button" onClick={() => setAt(trail.length > 1 ? trail[trail.length - 2]!.id : tree.rootId)} aria-label="Back">
             <Icon name="chevronLeft" size={22} />
             <span>{trail.length > 1 ? trail[trail.length - 2]!.name : manifest.name}</span>
           </button>
@@ -289,9 +381,17 @@ export function ShareViewer({ fileId }: { fileId: string }) {
           <img src={LOGO} alt="" width={28} height={28} className="viewer-logo" />
         )}
         <div className="viewer-title">
-          <strong>{trail.length ? trail[trail.length - 1]!.name : manifest.name}</strong>
-          <span className="muted">Shared folder · view only</span>
+          <strong>{folderName}</strong>
+          <span className="muted">Shared folder{!manifest.allowDownload && ' · view only'}</span>
         </div>
+        <button className="icon-button viewer-view" aria-label={view === 'list' ? 'Show as grid' : 'Show as list'} onClick={() => setView(view === 'list' ? 'grid' : 'list')}>
+          <Icon name={view === 'list' ? 'grid' : 'list'} size={20} />
+        </button>
+        {manifest.allowDownload && countIn(here) > 0 && (
+          <button className="secondary viewer-get" disabled={download.busy} onClick={getFolder} aria-label="Download all as ZIP">
+            <Icon name="download" size={18} /> <span>Download all</span>
+          </button>
+        )}
       </header>
       {trail.length > 0 && (
         <nav className="viewer-trail" aria-label="Folder path">
@@ -317,10 +417,21 @@ export function ShareViewer({ fileId }: { fileId: string }) {
         {subfolders.length > 0 && (
           <section className="library-section">
             {notebooksHere.length > 0 && <h2 className="section-title">Folders</h2>}
-            <div className="grid">
+            <div className={view === 'list' ? 'viewer-rows' : 'grid'}>
               {subfolders.map((f) => {
                 const n = countIn(f.id);
-                return (
+                return view === 'list' ? (
+                  <div key={f.id} className="viewer-row">
+                    <button className="viewer-row-open" onClick={() => setAt(f.id)} aria-label={`Open folder ${f.name}`}>
+                      <FolderGlyph color={f.color} size={32} />
+                      <span className="viewer-row-text">
+                        <span>{f.name}</span>
+                        <small>{count(n, 'notebook')}</small>
+                      </span>
+                      <Icon name="chevronRight" size={16} />
+                    </button>
+                  </div>
+                ) : (
                   <button key={f.id} className="viewer-tile viewer-folder" onClick={() => setAt(f.id)} aria-label={`Open folder ${f.name}`}>
                     <span className="folder-art" style={{ ['--folder' as string]: f.color }}>
                       <span className="folder-back" />
@@ -329,7 +440,7 @@ export function ShareViewer({ fileId }: { fileId: string }) {
                     </span>
                     <span className="tile-name">{f.name}</span>
                     <span className="tile-sub">
-                      {n} notebook{n === 1 ? '' : 's'}
+                      {count(n, 'notebook')}
                     </span>
                   </button>
                 );
@@ -340,9 +451,22 @@ export function ShareViewer({ fileId }: { fileId: string }) {
         {notebooksHere.length > 0 && (
           <section className="library-section">
             {subfolders.length > 0 && <h2 className="section-title">Notebooks</h2>}
-            <div className="grid">
-              {notebooksHere.map((n) => (
-                <button key={n.id} className="viewer-tile" onClick={() => setOpenId(n.id)}>
+            <div className={view === 'list' ? 'viewer-rows' : 'grid'}>
+              {notebooksHere.map((n) => view === 'list' ? (
+                <div key={n.id} className="viewer-row">
+                  <button className="viewer-row-open" onClick={() => setOpenId(n.id)} aria-label={`Open ${n.name}`}>
+                    <NotebookGlyph color={n.coverColor} size={32} />
+                    <span className="viewer-row-text">
+                      <span>{n.name}</span>
+                      <small>{n.locked && !opened[n.id] ? 'Locked' : count(openOf(n)!.content.pages.length, 'page')}</small>
+                    </span>
+                    {n.locked && <Icon name="lock" size={16} />}
+                  </button>
+                  {getButton(n)}
+                </div>
+              ) : (
+                <div key={n.id} className="viewer-cell">
+                <button className="viewer-tile" onClick={() => setOpenId(n.id)}>
                   <span className="cover" style={{ ['--cover' as string]: n.coverColor }}>
                     <span className="cover-label">
                       <span className="cover-title">{n.name}</span>
@@ -352,11 +476,14 @@ export function ShareViewer({ fileId }: { fileId: string }) {
                     {n.locked && <Icon name="lock" size={14} />} {n.name}
                   </span>
                 </button>
+                {getButton(n)}
+                </div>
               ))}
             </div>
           </section>
         )}
       </div>
+      {download.card}
     </div>
   );
 }

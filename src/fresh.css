@@ -1927,3 +1927,65 @@ button.paper-choice:hover:not(:disabled) {
 .bg-task-text small { color: var(--muted); }
 .bg-task-bar { height: 4px; margin-top: 4px; border-radius: 2px; overflow: hidden; background: var(--fill-strong); }
 .bg-task-bar span { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width 0.2s; }
+
+/* ---- Shared link: list or grid, downloads ---- */
+.viewer .section-title { margin-left: 0; padding-left: 6px; text-transform: none; letter-spacing: 0; }
+.viewer-view { flex: none; width: 44px; height: 44px; }
+.viewer-get { display: flex; align-items: center; gap: 8px; flex: none; min-height: 44px; }
+.viewer-rows { display: flex; flex-direction: column; }
+.viewer .library-section { width: 100%; padding: 0 28px; }
+.viewer .library-section:has(.viewer-rows) { max-width: 860px; margin-left: auto; margin-right: auto; }
+.viewer-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--hairline); }
+.viewer-row:last-child { border-bottom: none; }
+button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-start; gap: 14px; min-height: 64px; padding: 8px 6px; border-radius: 10px; background: none; color: var(--text); text-align: left; }
+.viewer-row-open > svg { flex: none; }
+.viewer-row-open > .icon { color: var(--muted); }
+.viewer-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.viewer-row-text > span { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-row-text small { color: var(--muted); font-size: 13px; font-weight: 400; }
+.viewer-row-get { flex: none; width: 44px; height: 44px; }
+.viewer-cell { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.viewer-cell .viewer-tile { width: 100%; }
+.viewer-download { bottom: calc(20px + env(safe-area-inset-bottom)); }
+.share-download { width: 100%; min-height: 44px; margin: 10px 0; }
+
+/* ---- Phones ---- */
+@media (max-width: 700px) {
+  .viewer-bar { padding-left: 10px; padding-right: 10px; gap: 8px; }
+  .viewer-bar .back-button span, .viewer-get span, .viewer-bar .zoom-value { display: none; }
+  .viewer-bar .back-button, .viewer-get { width: 44px; padding: 0; justify-content: center; }
+  .viewer-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .viewer-pages { padding: 10px; gap: 12px; }
+  .viewer .library-section { padding-left: 16px; padding-right: 16px; }
+  .viewer .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .viewer .viewer-tile { padding: 6px 0; min-width: 0; }
+  .viewer .tile-name { display: block; width: 100%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page-strip { min-width: 250px; }
+  .page-strip-actions { gap: 0; padding: 6px; }
+  .page-strip-actions button { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 4px; height: auto; padding: 8px 2px; font-size: 12px; white-space: nowrap; }
+}
+@media (max-width: 640px) {
+  .nb-swatches { flex-wrap: nowrap; gap: 5px; }
+  .nb-swatch { flex: none; width: 20px; height: 20px; min-height: 20px; }
+}
+@media (max-width: 600px) {
+  .library-toolbar .search { max-width: none; margin-left: 0; }
+}
+@media (max-width: 560px) {
+  .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
+  .form-picture { zoom: 0.84; }
+  .tb-preview { zoom: 0.7; }
+  .tool-palette:not(.vertical) .pen-tray { min-width: calc(var(--pens, 1) * 38px); scroll-snap-type: x proximity; }
+  .tool-palette:not(.vertical) .pen { scroll-snap-align: start; }
+}
+
+/* ---- Add from other apps ---- */
+.sharein-copies { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; }
+.sharein-copy { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--fill); font-size: 14px; }
+.sharein-copy > span { flex: none; width: 58px; color: var(--muted); }
+.sharein-copy code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.sharein-copy button { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; }
+.sharein-steps { margin-bottom: 12px; font-size: 14px; line-height: 1.5; }
+.sharein-steps summary { min-height: 40px; line-height: 40px; font-weight: 600; cursor: pointer; }
+.sharein-steps ol { margin: 0; padding-left: 22px; }
+.sharein-steps li { margin-bottom: 8px; }

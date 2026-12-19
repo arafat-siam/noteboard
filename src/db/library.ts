@@ -53,11 +53,11 @@ export function blankPage(
   };
 }
 
-export async function createFolder(db: NoteboardDB, name: string, parentId: ID | null): Promise<Folder> {
+export async function createFolder(db: NoteboardDB, name: string, parentId: ID | null, id: ID = newId()): Promise<Folder> {
   const now = Date.now();
   const folder: Folder = {
     kind: 'folder',
-    id: newId(),
+    id,
     parentId,
     name: cleanName(name),
     color: FOLDER_COLORS[0]!,
@@ -316,18 +316,20 @@ export interface PageSpec {
   background?: Page['background'];
 }
 
-/** Creates a notebook with the given pages (used by PDF import). */
+/** Creates a notebook with the given pages (used by PDF import). `fixed`: ids that are the same on every device. */
 export async function createNotebookFromPages(
   db: NoteboardDB,
   name: string,
   parentId: ID | null,
   specs: PageSpec[],
   coverColor: string = COVER_COLORS[2]!,
+  fixed?: { id: ID; now: number },
 ): Promise<Notebook> {
-  const now = Date.now();
-  const id = newId();
-  const pages: Page[] = specs.map((spec) => ({
+  const now = fixed?.now ?? Date.now();
+  const id = fixed?.id ?? newId();
+  const pages: Page[] = specs.map((spec, i) => ({
     ...blankPage(id, spec.template ?? 'blank', now),
+    ...(fixed ? { id: `${id}-${i + 1}` } : {}),
     width: spec.width,
     height: spec.height,
     ...(spec.background ? { background: spec.background } : {}),

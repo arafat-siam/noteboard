@@ -27,7 +27,19 @@ export function loadPdfJs(): Promise<PdfJs> {
 const documents = new Map<ID, Promise<PDFDocumentProxy | null>>();
 
 /** Opens a stored PDF (cached). Null if the file isn't on this device yet (still syncing). */
-export function getPdf(db: NoteboardDB, fileId: ID): Promise<PDFDocumentProxy | null> {
+/** Frees a PDF that is not needed any more. */
+export function forgetPdf(fileId: ID): void {
+  const doc = documents.get(fileId);
+  documents.delete(fileId);
+  void doc?.then((d) => d?.destroy()).catch(() => undefined);
+}
+
+/** Where files are read from: the database, or the copies of a shared link. */
+export interface FileSource {
+  files: { get(id: ID): PromiseLike<{ data: Blob; mime: string } | undefined> };
+}
+
+export function getPdf(db: FileSource, fileId: ID): Promise<PDFDocumentProxy | null> {
   let doc = documents.get(fileId);
   if (!doc) {
     doc = (async () => {
@@ -43,14 +55,11 @@ export function getPdf(db: NoteboardDB, fileId: ID): Promise<PDFDocumentProxy | 
   return doc;
 }
 
-/** Reads a PDF, stores it (for sync) and returns one page spec per PDF page, sized like the original. */
-async function storePdf(db: NoteboardDB, file: File): Promise<PageSpec[]> {
+/** One page spec per PDF page, sized like the original. pdf.js takes the bytes over: hand it a copy. */
+async function pageSpecs(bytes: Uint8Array, fileId: ID): Promise<PageSpec[]> {
   const lib = await loadPdfJs();
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  // pdf.js takes ownership of the buffer it's given, so hand it a copy.
-  const doc = await lib.getDocument({ data: bytes.slice() }).promise;
+  const doc = await lib.getDocument({ data: bytes }).promise;
   try {
-    const fileId = newId();
     const specs: PageSpec[] = [];
     for (let i = 0; i < doc.numPages; i++) {
       const page = await doc.getPage(i + 1);
@@ -61,19 +70,38 @@ async function storePdf(db: NoteboardDB, file: File): Promise<PageSpec[]> {
         background: { kind: 'pdf' as const, fileId, pageIndex: i },
       });
     }
-    await db.files.put({
-      id: fileId,
-      name: file.name,
-      mime: 'application/pdf',
-      size: file.size,
-      data: new Blob([bytes], { type: 'application/pdf' }),
-      createdAt: Date.now(),
-      uploaded: 0,
-    });
     return specs;
   } finally {
     void doc.destroy();
   }
+}
+
+/** For the sync: null when the file is no PDF that can be opened. Other failures are thrown. */
+export async function readPdfPages(data: Blob, fileId: ID): Promise<PageSpec[] | null> {
+  const bytes = new Uint8Array(await data.arrayBuffer());
+  try {
+    return await pageSpecs(bytes, fileId);
+  } catch (error) {
+    if (error instanceof Error && ['InvalidPDFException', 'PasswordException', 'FormatError'].includes(error.name)) return null;
+    throw error;
+  }
+}
+
+/** Reads a PDF, stores it (for sync) and returns its page specs. */
+async function storePdf(db: NoteboardDB, file: File): Promise<PageSpec[]> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const fileId = newId();
+  const specs = await pageSpecs(bytes.slice(), fileId);
+  await db.files.put({
+    id: fileId,
+    name: file.name,
+    mime: 'application/pdf',
+    size: file.size,
+    data: new Blob([bytes], { type: 'application/pdf' }),
+    createdAt: Date.now(),
+    uploaded: 0,
+  });
+  return specs;
 }
 
 /** Imports a PDF as a new notebook: one page per PDF page, sized like the original. */

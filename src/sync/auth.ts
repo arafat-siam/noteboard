@@ -169,8 +169,12 @@ export function signOut(): void {
   for (const key of [TOKEN_KEY, CONNECTED_KEY, SESSION_KEY, ADMIN_KEY, ACCOUNT_KEY]) localStorage.removeItem(key);
   if (ACCESS_SERVER) {
     localStorage.removeItem('noteboard.email'); // filled in on the home page
+    // The shortcut's key was made on this device: it ends with this sign-in (the cookie is still needed for that).
+    const shareKey = localStorage.getItem('noteboard.shareKey');
+    localStorage.removeItem('noteboard.shareKey');
+    const ended = shareKey ? fetch('/api/sharekey', { method: 'POST', keepalive: true, body: JSON.stringify({ action: 'remove' }) }).catch(() => undefined) : Promise.resolve();
     // Only this device: cancelling the sign-in at Google would sign out the other devices too.
-    void fetch('/api/logout', { method: 'POST', keepalive: true }).catch(() => undefined);
+    void ended.then(() => fetch('/api/logout', { method: 'POST', keepalive: true })).catch(() => undefined);
   } else if (token) {
     void fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST' }).catch(
       () => undefined,

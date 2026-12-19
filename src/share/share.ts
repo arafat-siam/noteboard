@@ -42,6 +42,8 @@ export interface ShareManifest {
   /** A shared folder's tree (folders inside it, even empty ones). Missing in older links. */
   rootId?: ID;
   folders?: SharedFolder[];
+  /** Viewers get buttons to download PDFs. Missing (also in older links) = no. */
+  allowDownload?: boolean;
 }
 
 /** A folder inside a shared folder: its name, colour and the folder it is in. */
@@ -62,6 +64,7 @@ export interface ShareRecord {
   driveIds: string[];
   createdAt: number;
   link: string;
+  allowDownload?: boolean;
 }
 
 const SHARES_KEY = 'shares';
@@ -118,6 +121,7 @@ export async function createShare(
   itemId: ID,
   passcodes: Map<ID, string>,
   onProgress?: (text: string) => void,
+  allowDownload = false,
 ): Promise<ShareRecord> {
   const items = await db.items.toArray();
   const root = items.find((i) => i.id === itemId);
@@ -170,10 +174,11 @@ export async function createShare(
       name: root.name,
       sharedAt: Date.now(),
       notebooks,
+      allowDownload,
       ...(root.kind === 'folder' ? { rootId: root.id, folders: folderTree(items, root).folders } : {}),
     };
     const manifestId = await upload(`share_${root.id}.json.gz`, await gzipJson(manifest), 'application/gzip');
-    const record: ShareRecord = { itemId, name: root.name, kind: root.kind, manifestId, driveIds, createdAt: Date.now(), link: shareLink(manifestId) };
+    const record: ShareRecord = { itemId, name: root.name, kind: root.kind, manifestId, driveIds, createdAt: Date.now(), link: shareLink(manifestId), allowDownload };
     await db.setMeta(SHARES_KEY, [...(await listShares(db)), record]);
     return record;
   } catch (error) {
@@ -181,6 +186,16 @@ export async function createShare(
     for (const id of driveIds) await drive.deleteFile(id).catch(() => undefined);
     throw error;
   }
+}
+
+/** Turns downloading on or off for a link that is already shared; the link stays the same. */
+export async function setShareDownload(db: NoteboardDB, drive: DriveClient, manifestId: string, allowDownload: boolean): Promise<void> {
+  const manifest = await drive.downloadJson<ShareManifest>(manifestId);
+  await drive.updateJson(manifestId, { ...manifest, allowDownload });
+  await db.setMeta(
+    SHARES_KEY,
+    (await listShares(db)).map((s) => (s.manifestId === manifestId ? { ...s, allowDownload } : s)),
+  );
 }
 
 /** Stops a share: its files are deleted from Drive, so the link stops working at once. */

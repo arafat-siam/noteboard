@@ -25,6 +25,13 @@ export class DriveError extends Error {
   }
 }
 
+/** Drive takes at most 124 bytes for the name and value of a property; other alphabets need up to 4 per letter. */
+export function propertyText(text: string, max = 110): string {
+  let out = text.slice(0, max);
+  while (new TextEncoder().encode(out).length > max) out = [...out].slice(0, -1).join('');
+  return out;
+}
+
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FILE_FIELDS = 'id,name,modifiedTime,size,appProperties';
@@ -165,6 +172,16 @@ export class DriveClient {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/octet-stream' },
       body: data,
+    });
+    return (await res.json()) as DriveFile;
+  }
+
+  /** Changes the name and properties of a file; its contents stay. */
+  async rename(fileId: string, name: string, appProperties: Record<string, string>): Promise<DriveFile> {
+    const res = await this.request(`${API}/files/${fileId}?fields=${FILE_FIELDS}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, appProperties }),
     });
     return (await res.json()) as DriveFile;
   }

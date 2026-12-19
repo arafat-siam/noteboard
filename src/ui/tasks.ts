@@ -32,6 +32,13 @@ export function useTasks(): Task[] {
 
 export const closeTask = (id: number) => set(tasks.filter((t) => t.id !== id));
 
+/** Something that happened by itself. Failures stay until closed. */
+export function notify({ text, failed }: { text: string; failed: boolean }): void {
+  const id = nextId++;
+  set([...tasks, { id, text, done: 0, total: 0, state: failed ? 'failed' : 'done' }]);
+  if (!failed) setTimeout(() => closeTask(id), SHOWN_MS);
+}
+
 /** Runs `work` in the background. It returns the text to show at the end; an error is shown until closed. */
 export function runTask(text: string, hint: string | undefined, work: (progress: (done: number, total: number) => void, say: (text: string) => void) => Promise<string>): void {
   const id = nextId++;

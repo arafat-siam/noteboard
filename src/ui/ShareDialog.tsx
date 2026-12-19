@@ -3,7 +3,7 @@ import { GOOGLE_API_KEY } from '../config';
 import { db } from '../db/db';
 import type { LibraryItem, Notebook } from '../model/types';
 import { checkNotebookPasscode, sessionPasscode } from '../security/notebookLock';
-import { createShare, listShares, lockedNotebooksIn, stopShare, type ShareRecord } from '../share/share';
+import { createShare, listShares, lockedNotebooksIn, setShareDownload, stopShare, type ShareRecord } from '../share/share';
 import { getToken, signIn } from '../sync/auth';
 import { DriveClient } from '../sync/drive';
 import { Modal } from './Dialogs';
@@ -18,8 +18,20 @@ async function copy(text: string): Promise<boolean> {
   }
 }
 
+function DownloadSwitch({ on, busy, onChange }: { on: boolean; busy?: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button className="toggle-row share-download" role="switch" aria-checked={on} disabled={busy} onClick={() => onChange(!on)}>
+      <span>
+        Allow download
+        <small>{on ? 'Viewers can save the notes as PDF' : 'Viewers see no download buttons'}</small>
+      </span>
+      <span className={`switch ${on ? 'on' : ''}`} />
+    </button>
+  );
+}
+
 /** One link: copy, send, or stop sharing. */
-function LinkRow({ record, onStopped }: { record: ShareRecord; onStopped: () => void }) {
+function LinkRow({ record, onStopped, onChanged }: { record: ShareRecord; onStopped: () => void; onChanged: () => void }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
@@ -58,6 +70,19 @@ function LinkRow({ record, onStopped }: { record: ShareRecord; onStopped: () => 
           Stop sharing
         </button>
       </div>
+      <DownloadSwitch
+        on={!!record.allowDownload}
+        busy={busy}
+        onChange={(on) => {
+          const token = getToken();
+          if (!token) return alert('Connect Google Drive from the account menu, then try again.');
+          setBusy(true);
+          void setShareDownload(db, new DriveClient(token), record.manifestId, on)
+            .then(onChanged)
+            .catch(() => alert('This could not be changed. Check the internet connection and try again.'))
+            .finally(() => setBusy(false));
+        }}
+      />
       <small className="share-date">Shared {new Date(record.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</small>
     </div>
   );
@@ -73,6 +98,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
   const [passcodes, setPasscodes] = useState<Record<string, string>>({});
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [allowDownload, setAllowDownload] = useState(false);
   const reload = () => void listShares(db).then((all) => setShares(all.filter((s) => s.itemId === item.id)));
 
   useEffect(() => {
@@ -95,7 +121,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
     }
     setProgress('Starting');
     try {
-      await createShare(db, new DriveClient(token), item.id, codes, setProgress);
+      await createShare(db, new DriveClient(token), item.id, codes, setProgress, allowDownload);
       reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sharing failed. Please try again.');
@@ -139,6 +165,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
               ))}
             </div>
           )}
+          <DownloadSwitch on={allowDownload} busy={!!progress} onChange={setAllowDownload} />
           {error && <p className="form-error">{error}</p>}
           {!getToken() ? (
             <button className="primary wide-button" onClick={() => signIn()}>
@@ -156,7 +183,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
                 .slice()
                 .reverse()
                 .map((r) => (
-                  <LinkRow key={r.manifestId} record={r} onStopped={reload} />
+                  <LinkRow key={r.manifestId} record={r} onStopped={reload} onChanged={reload} />
                 ))}
             </>
           )}

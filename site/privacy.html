@@ -61,15 +61,25 @@
         of the chosen notes in your Drive and makes that copy readable by anyone with the link.
         Shares of locked notebooks are encrypted with their passcode. You can stop sharing at any
         time, which removes the copy.</li>
+      <li><strong>Add from other apps:</strong> only if you turn it on, the “Add to Noteboard”
+        shortcut on your iPad or iPhone saves the PDFs you send with it in your Noteboard folder in
+        Google Drive.</li>
     </ul>
-    <p>All of this happens directly between your device and Google. Your notes and files do not pass
+    <p>Your notes and files always go directly between your device and Google. They do not pass
       through Noteboard's server. Your Google data is not given to anyone else, is not sold, is not
       used for advertising, and is not used to train AI or machine learning models.</p>
     <p><strong>Signing in</strong> goes through Noteboard's server. It reads your e-mail address
       from Google to check that you are approved, and renews your sign-in. The Google key needed for
       this is stored only on your device, in an encrypted cookie that only the server can read; the
-      server itself keeps no copy. Disconnecting Google Drive in Noteboard removes it from that
-      device.</p>
+      server itself keeps no copy, unless you turn on “Add from other apps” (see below).
+      Disconnecting Google Drive in Noteboard removes it from that device.</p>
+    <p><strong>Add from other apps</strong> is off until you create a key for it. The server then
+      keeps your e-mail address, the time of the last use, and an encrypted copy of the Google key, so
+      that PDFs can be added while Noteboard is closed. The copy can be read only together with your
+      personal key, which is in your shortcut and on the device that created it; the server does not
+      store it. When you send a PDF, the shortcut sends the server your personal key and the name of
+      the PDF, and the PDF itself goes directly to Google Drive. “Turn off” in Noteboard deletes the
+      copy from the server, and so does disconnecting Google Drive on the device that created the key.</p>
     <p>Noteboard's use of information received from Google APIs follows the
       <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services
       User Data Policy</a>, including the Limited Use requirements.</p>

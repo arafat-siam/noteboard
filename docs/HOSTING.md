@@ -172,6 +172,11 @@ How it works: `api/[action].ts` is the whole server. It signs approved people in
 new one-hour Drive token when needed. The long-lived Google key is only in an encrypted cookie on
 each device. Notes never pass through it. Changing the client secret signs everyone out once.
 
+**Add from other apps:** each person can create a personal key in the app (account button > **Add from
+other apps**) for the "Add to Noteboard" shortcut on an iPad. It needs no extra setup here. While the
+Google app is in **Testing**, the sign-in ends after 7 days; signing in again on the device that
+created the key makes the shortcut work again.
+
 **Removing somebody:** Noteboard asks the server "still approved?" when it is opened or returned to
 (at most every 5 minutes) and every 15 minutes in use. This never involves Google. After a "no", sync
 stops and the app shows only "Your access has been removed", with buttons to save a copy of the notes.

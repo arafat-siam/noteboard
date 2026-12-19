@@ -1,13 +1,17 @@
 /**
- * Noteboard's access server (Vercel Functions, one file). It does two things:
+ * Noteboard's access server (Vercel Functions, one file). It does three things:
  * - Decides who may sign in: people ask on the home page, the owner approves them on /admin/.
  *   An e-mail address is checked before Google is involved (`check`), and again afterwards, as
  *   only Google can say who somebody is.
  * - Signs approved people in with Google and renews their one-hour Drive token.
  *
- * It never sees notes: those go directly between the device and Google Drive. A person's
- * long-lived Google key is kept only in an encrypted cookie on their own device. The database
- * (Upstash Redis) holds the list of people: name, e-mail, reason, approved or waiting.
+ * - Lets the "Add to Noteboard" shortcut on an iPad put a PDF into the person's Drive.
+ *
+ * It never sees notes: those go directly between the device and Google Drive, also the PDFs of
+ * the shortcut. A person's long-lived Google key is kept only in an encrypted cookie on their own
+ * device. Only for people who turn the shortcut on, a copy is in the database, locked with a
+ * personal key that the server does not keep. The database (Upstash Redis) also holds the list of
+ * people: name, e-mail, reason, approved or waiting.
  *
  * Settings (Vercel > Environment Variables): VITE_GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
  * ADMIN_EMAIL, and the ones the Upstash database adds by itself. See docs/HOSTING.md.
@@ -37,6 +41,10 @@ const YEAR = 365 * 24 * 3600;
 const MAX_WAITING = 500;
 const REQUESTS_PER_HOUR = 5;
 const CHECKS_PER_HOUR = 30;
+const SHARES_PER_HOUR = 120;
+/** Personal keys of the "Add to Noteboard" shortcut: key id -> ShareRow, and person -> key id. */
+const SHARE_KEYS = 'noteboard:sharekeys';
+const SHARE_KEY_OF = 'noteboard:sharekeyof';
 
 const env = (name: string) => process.env[name]?.trim() ?? '';
 
@@ -78,23 +86,29 @@ async function cookieKey(): Promise<CryptoKey> {
 const toText = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const toBytes = (text: string) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 
-async function seal(session: Session): Promise<string> {
+async function encrypt(key: CryptoKey, text: string): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await cookieKey(), new TextEncoder().encode(JSON.stringify(session)));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text));
   return toText(new Uint8Array([...iv, ...new Uint8Array(data)]));
 }
+
+/** null when it was made with another key, or changed. */
+async function decrypt(key: CryptoKey, sealed: string): Promise<string | null> {
+  try {
+    const bytes = toBytes(sealed);
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, key, bytes.slice(12)));
+  } catch {
+    return null;
+  }
+}
+
+const seal = async (session: Session) => encrypt(await cookieKey(), JSON.stringify(session));
 
 async function readSession(request: Request): Promise<Session | null> {
   const value = readCookie(request, SESSION_COOKIE);
   if (!value) return null;
-  const key = await cookieKey();
-  try {
-    const bytes = toBytes(value);
-    const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, key, bytes.slice(12));
-    return JSON.parse(new TextDecoder().decode(data)) as Session;
-  } catch {
-    return null;
-  }
+  const text = await decrypt(await cookieKey(), value);
+  return text ? (JSON.parse(text) as Session) : null;
 }
 
 // ---- People ----
@@ -298,10 +312,141 @@ async function admin(request: Request): Promise<Response> {
     if (action === 'approve') {
       const known = await getPerson(email);
       await putPerson({ ...(known ?? { email: email.toLowerCase(), name: '', reason: '', at: Date.now() }), status: 'approved' });
-    } else if (action === 'remove') await redis('HDEL', PEOPLE, personKey(email));
+    } else if (action === 'remove') {
+      await redis('HDEL', PEOPLE, personKey(email));
+      await removeShareKey(email);
+    }
     else return json({ error: 'invalid' }, 400);
   }
   return json({ owner: session.email, people: (await everyone()).sort((a, b) => b.at - a.at) });
+}
+
+// ---- "Add to Noteboard" in the share menu of an iPad (a shortcut of Apple's Shortcuts app) ----
+
+interface ShareRow {
+  email: string;
+  /** The Google key, locked with the secret half of the personal key. */
+  sealed: string;
+  at: number;
+  /** How the last use went, shown in Noteboard. */
+  last?: { at: number; problem?: string };
+}
+
+/** A personal key is "nb_<id>_<secret>". The secret is only in the shortcut and on the device that made it. */
+const parseShareKey = (key: unknown) => /^nb_([0-9a-f]{16})_([0-9a-f]{64})$/.exec(typeof key === 'string' ? key.trim() : '');
+const randomHex = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+async function shareLock(secret: string): Promise<CryptoKey> {
+  const bytes = new TextEncoder().encode(`noteboard-share:${required('GOOGLE_CLIENT_SECRET')}:${secret}`);
+  return crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', bytes), 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function getShareRow(id: string): Promise<ShareRow | null> {
+  const row = await redis<string | null>('HGET', SHARE_KEYS, id);
+  return row ? (JSON.parse(row) as ShareRow) : null;
+}
+const putShareRow = (id: string, row: ShareRow) => redis('HSET', SHARE_KEYS, id, JSON.stringify(row));
+
+async function removeShareKey(email: string): Promise<void> {
+  const id = await redis<string | null>('HGET', SHARE_KEY_OF, personKey(email));
+  if (!id) return;
+  await redis('HDEL', SHARE_KEYS, id);
+  await redis('HDEL', SHARE_KEY_OF, personKey(email));
+}
+
+/** Making, looking up, renewing (after signing in again) and turning off the personal key. */
+async function shareKey(request: Request): Promise<Response> {
+  const session = await approvedSession(request);
+  if (session instanceof Response) return session;
+  const { action, key } = await readBody(request);
+  const mine = await redis<string | null>('HGET', SHARE_KEY_OF, personKey(session.email));
+  if (action === 'create') {
+    await removeShareKey(session.email); // one key per person: the old one stops working
+    const [id, secret] = [randomHex(8), randomHex(32)];
+    await putShareRow(id, { email: session.email, sealed: await encrypt(await shareLock(secret), session.refreshToken), at: Date.now() });
+    await redis('HSET', SHARE_KEY_OF, personKey(session.email), id);
+    return json({ on: true, id, key: `nb_${id}_${secret}` });
+  }
+  if (action === 'remove') {
+    await removeShareKey(session.email);
+    return json({ on: false });
+  }
+  const row = mine ? await getShareRow(mine) : null;
+  if (!mine || !row) return json({ on: false });
+  if (action === 'renew') {
+    const [, id, secret] = parseShareKey(key) ?? [];
+    if (id !== mine || (await decrypt(await shareLock(secret!), row.sealed)) === null) return json({ error: 'other-key' }, 409);
+    await putShareRow(mine, { ...row, sealed: await encrypt(await shareLock(secret!), session.refreshToken), last: undefined });
+  } else if (action !== 'status') return json({ error: 'invalid' }, 400);
+  return json({ on: true, id: mine, at: row.at, last: action === 'renew' ? undefined : row.last });
+}
+
+/** The visible "Noteboard" folder, made when it is not there yet (as DriveClient.ensureRootFolder). */
+async function driveFolder(headers: Record<string, string>): Promise<string> {
+  const signal = AbortSignal.timeout(10_000);
+  const q = "mimeType='application/vnd.google-apps.folder' and appProperties has { key='noteboardRoot' and value='1' } and trashed=false";
+  const found = await fetch(`https://www.googleapis.com/drive/v3/files?${new URLSearchParams({ q, fields: 'files(id)', spaces: 'drive' })}`, { headers, signal });
+  if (!found.ok) throw new Error(`Drive error ${found.status}`);
+  const first = ((await found.json()) as { files: { id: string }[] }).files[0];
+  if (first) return first.id;
+  const made = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Noteboard', mimeType: 'application/vnd.google-apps.folder', appProperties: { noteboardRoot: '1' } }),
+    signal,
+  });
+  if (!made.ok) throw new Error(`Drive error ${made.status}`);
+  return ((await made.json()) as { id: string }).id;
+}
+
+/**
+ * Asked by the shortcut: gives it a one-time address at Google to send the PDF to. The app takes
+ * the PDF in at its next sync (src/sync/inbox.ts).
+ */
+async function share(request: Request): Promise<Response> {
+  const { key, name } = await readBody(request);
+  if (!(await within(request, 'shares', SHARES_PER_HOUR))) return json({ message: 'Too many PDFs in a short time. Please try again in an hour.' }, 429);
+  const [, id, secret] = parseShareKey(key) ?? [];
+  const row = id ? await getShareRow(id) : null;
+  const refreshToken = row && (await decrypt(await shareLock(secret!), row.sealed));
+  if (!id || !row || !refreshToken) return json({ message: 'This key does not work any more. Create a new one in Noteboard.' }, 401);
+  if (!(await isApproved(row.email))) {
+    await revoke(refreshToken);
+    await removeShareKey(row.email);
+    return json({ message: 'Your access to Noteboard has been removed.' }, 403);
+  }
+  const failed = async (problem: string) => {
+    await putShareRow(id, { ...row, last: { at: Date.now(), problem } });
+    return json({ message: problem }, 502);
+  };
+  const res = await googleToken({ grant_type: 'refresh_token', refresh_token: refreshToken });
+  if (!res.ok) {
+    const { error } = (await res.json().catch(() => ({}))) as { error?: string };
+    return failed(error === 'invalid_grant' ? 'The Google sign-in has ended. Sign in to Noteboard again.' : 'Google did not answer. Please try again.');
+  }
+  const headers = { Authorization: `Bearer ${((await res.json()) as { access_token: string }).access_token}` };
+  // eslint-disable-next-line no-control-regex
+  const title = (typeof name === 'string' ? name : '').replace(/[\u0000-\u001f/\\]+/g, ' ').replace(/\.pdf$/i, '').trim().slice(0, 120) || 'Shared PDF';
+  try {
+    const start = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/pdf' },
+      body: JSON.stringify({
+        name: `shared_${crypto.randomUUID()}_${title}.pdf`,
+        parents: [await driveFolder(headers)],
+        mimeType: 'application/pdf',
+        appProperties: { kind: 'shared' },
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const upload = start.headers.get('location');
+    if (!start.ok || !upload) throw new Error(`Drive error ${start.status}`);
+    await putShareRow(id, { ...row, last: { at: Date.now() } });
+    return json({ upload, message: `Sending “${title}” to Noteboard.` });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    return failed('Google Drive did not accept the PDF. Please try again.');
+  }
 }
 
 /** Forgets the address too, so the next sign-in can use another account. */
@@ -332,15 +477,18 @@ const ROUTES: Record<string, (request: Request) => Promise<Response>> = {
   'POST request': requestAccess,
   'GET admin': admin,
   'POST admin': admin,
+  'POST sharekey': shareKey,
+  'POST share': share,
 };
 
 export async function handle(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const route = ROUTES[`${request.method} ${url.pathname.replace(/^\/api\//, '').replace(/\/$/, '')}`];
   if (!route) return json({ error: 'not-found' }, 404);
-  // Only Noteboard's own pages may change anything.
+  // Only Noteboard's own pages may change anything. The shortcut is no page: it has its own key,
+  // and `share` never looks at cookies.
   const origin = request.headers.get('origin');
-  if (request.method === 'POST' && origin !== siteOrigin(request)) return json({ error: 'forbidden' }, 403);
+  if (request.method === 'POST' && route !== share && origin !== siteOrigin(request)) return json({ error: 'forbidden' }, 403);
   try {
     return await route(request);
   } catch (error) {

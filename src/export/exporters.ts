@@ -1,7 +1,9 @@
 import type { PDFPage, RGB } from 'pdf-lib';
 import { db as defaultDb, type NoteboardDB } from '../db/db';
 import { loadPage, withStrokes, writePage } from '../db/pages';
-import { getPdf, renderPdfRegion } from '../pdf/pdf';
+import { getPdf, renderPdfRegion, type FileSource } from '../pdf/pdf';
+
+export type { FileSource };
 import type { LibraryItem, Notebook, Page, PaperTemplate, StoredFile, Stroke } from '../model/types';
 import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, pieceRuns, strokeSvgPath } from '../ink/render';
 import { arrowPath } from '../ink/shapeTool';
@@ -59,9 +61,9 @@ function drawTemplatePdf(pdfPage: PDFPage, template: PaperTemplate, width: numbe
  * Vector PDF. `dark`: night-mode pages (dark paper, light ink), as shown on screen in night mode.
  */
 export async function exportNotebookPdf(
-  notebook: Notebook,
+  notebook: Pick<Notebook, 'name'>,
   pages: Page[],
-  db: NoteboardDB = defaultDb,
+  db: FileSource = defaultDb,
   options: { dark?: boolean } = {},
 ): Promise<Blob> {
   const dark = !!options.dark;
@@ -79,7 +81,7 @@ export async function exportNotebookPdf(
   const pictureOf = (fileId: string) => {
     let img = pictures.get(fileId);
     if (!img) {
-      img = db.files.get(fileId).then(async (f) => {
+      img = Promise.resolve(db.files.get(fileId)).then(async (f) => {
         if (!f) return null;
         if (f.mime === 'image/jpeg') return pdf.embedJpg(await f.data.arrayBuffer());
         if (f.mime === 'image/png') return pdf.embedPng(await f.data.arrayBuffer());
@@ -98,7 +100,7 @@ export async function exportNotebookPdf(
   const sourceOf = (fileId: string) => {
     let src = sources.get(fileId);
     if (!src) {
-      src = db.files.get(fileId).then(async (f) => (f ? lib.PDFDocument.load(await f.data.arrayBuffer(), { ignoreEncryption: true }) : null));
+      src = Promise.resolve(db.files.get(fileId)).then(async (f) => (f ? lib.PDFDocument.load(await f.data.arrayBuffer(), { ignoreEncryption: true }) : null));
       sources.set(fileId, src);
     }
     return src;
@@ -178,7 +180,7 @@ async function addLinkAnnotations(
   lib: typeof import('pdf-lib'),
   pdf: import('pdf-lib').PDFDocument,
   placed: { page: Page; pdfPage: PDFPage }[],
-  db: NoteboardDB,
+  db: FileSource,
 ): Promise<void> {
   const byPageId = new Map(placed.map((p) => [p.page.id, p.pdfPage]));
   const byPdfPage = new Map(placed.filter((p) => p.page.background).map((p) => [`${p.page.background!.fileId}|${p.page.background!.pageIndex}`, p.pdfPage]));
@@ -368,6 +370,11 @@ export async function shareOrDownload(blob: Blob, filename: string): Promise<voi
       if (error instanceof DOMException && error.name === 'AbortError') return;
     }
   }
+  saveFile(blob, filename);
+}
+
+/** An ordinary download. */
+export function saveFile(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -4,12 +4,13 @@ import { db } from '../db/db';
 import { lockNow } from '../security/AppLock';
 import { pinLock } from '../security/pin';
 import { formatBytes, useAccount } from '../sync/account';
-import { accessRequests, signIn } from '../sync/auth';
+import { accessRequests, hasSession, signIn } from '../sync/auth';
 import type { SyncStatus } from '../sync/engine';
 import { sync, useSyncStatus } from '../sync/instance';
 import { DisconnectDialog, openAccountChoice } from './AccountDialogs';
 import { openFreeSpace } from './FreeSpaceDialog';
 import { Icon, type IconName } from './Icon';
+import { ShareInDialog } from './ShareInDialog';
 
 /** How the sync state shows on the account picture: tick, turning ring, arrow, "!" or grey cloud. */
 export type SyncTone = 'ok' | 'busy' | 'waiting' | 'alert' | 'off';
@@ -103,6 +104,7 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
   const { account, loading, refresh } = useAccount();
   const [open, setOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [sharingIn, setSharingIn] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const waiting = useLiveQuery(() => db.pages.where('dirty').equals(1).count(), []) ?? 0;
   const connected = !['signed-out', 'not-configured'].includes(status.state);
@@ -129,6 +131,7 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
 
   return (
     <div className="account" ref={rootRef}>
+      {sharingIn && <ShareInDialog onClose={() => setSharingIn(false)} />}
       {disconnecting && <DisconnectDialog onClose={() => setDisconnecting(false)} />}
       {open && (
         <div className="account-panel" role="dialog" aria-label="Account">
@@ -205,6 +208,17 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
                 }}
               >
                 <Icon name="storage" size={18} /> Free up space
+              </button>
+            )}
+            {connected && hasSession() && status.state !== 'account-changed' && (
+              <button
+                className="menu-row"
+                onClick={() => {
+                  setOpen(false);
+                  setSharingIn(true);
+                }}
+              >
+                <Icon name="share" size={18} /> Add from other apps
               </button>
             )}
             <button

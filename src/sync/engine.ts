@@ -1,6 +1,7 @@
 import type { NoteboardDB } from '../db/db';
 import type { LibraryItem, Page } from '../model/types';
-import { DriveAuthError, DriveClient, DriveError, type DriveFile } from './drive';
+import { DriveAuthError, DriveClient, DriveError, propertyText, type DriveFile } from './drive';
+import { isShared, takeIn, type ReadPdf } from './inbox';
 import { mergeLibrary, mergePage, samePageContent } from './merge';
 import { EMPTY_PRESETS, mergePresets, readPresets, writePresets, type PresetState } from '../ink/presets';
 import { compactPage } from './compact';
@@ -18,6 +19,7 @@ import { ensureToken, forgetToken, getToken, hasSession, isConfigured, wasConnec
  *   library.json            all folders and notebooks (small)
  *   page_<pageId>.json      one file per page (ink), so syncing one page never re-uploads a notebook
  *   data_<id>.bin           hidden notes, encrypted (src/hidden)
+ *   shared_<id>_<name>.pdf  a PDF from the "Add to Noteboard" shortcut, not taken in yet (inbox.ts)
  *
  * Every sync: pull what changed on Drive -> merge into the local copy -> push local changes.
  * Merges never lose ink (see merge.ts), so two devices can write offline and sync later.
@@ -155,6 +157,11 @@ export class SyncEngine {
   private listing: Map<string, DriveFile> | null = null;
   /** The sign-in whose Google account was already checked. */
   private checkedToken: string | null = null;
+
+  /** Reads a PDF from the shortcut (pdf.js is loaded only then). */
+  readPdf: ReadPdf = async (data, fileId) => (await import('../pdf/pdf')).readPdfPages(data, fileId);
+  /** Tells the user about PDFs from the shortcut. */
+  notify: (notice: { text: string; failed: boolean }) => void = () => undefined;
 
   /** `keptElsewhere`: this account's notes are in another library on this device (db/libraries.ts). */
   constructor(private readonly db: NoteboardDB, private readonly keptElsewhere: (email: string) => boolean = () => false) {
@@ -718,6 +725,24 @@ export class SyncEngine {
       step();
     });
 
+    // 2b. PDFs sent with the "Add to Noteboard" shortcut become notebooks. One that fails waits
+    // for the next full sync and does not hold up the notes.
+    const incoming = this.waiting ? [] : remoteFiles.filter(isShared);
+    expect(incoming.length);
+    for (const file of incoming) {
+      await this.pauseWhileBusy();
+      try {
+        const taken = await takeIn(db, drive, file, this.readPdf);
+        if (taken.file) this.listing?.set(file.id, taken.file);
+        else this.listing?.delete(file.id);
+        if (taken.notice) this.notify(taken.notice);
+      } catch (error) {
+        if (error instanceof DriveAuthError) throw error;
+        console.error('Shared PDF', error);
+      }
+      step();
+    }
+
     // 3. Push the library if it changed locally (revision counter guards against edits mid-upload).
     const rev = (await db.getMeta<number>('libraryRev')) ?? 0;
     const pushedRev = await db.getMeta<number>('libraryPushedRev');
@@ -756,7 +781,7 @@ export class SyncEngine {
       const saved = await drive.createBinary(rootId, `${FILE_PREFIX}${file.id}${extensionFor(file.mime)}`, file.data, file.mime, {
         kind: 'file',
         fileId: file.id,
-        name: file.name.slice(0, 100),
+        name: propertyText(file.name),
       });
       this.listing?.set(saved.id, saved);
       await db.sync.put({ key: `${FILE_PREFIX}${file.id}`, fileId: saved.id, remoteModified: saved.modifiedTime });

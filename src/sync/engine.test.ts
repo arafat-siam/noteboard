@@ -349,6 +349,14 @@ describe('sharing by link', () => {
     const content = await openLocked(entry, 'river stone 9');
     expect(content.pages[0]!.strokes.map((s) => s.id)).toEqual(['ink-1']);
 
+    // Downloads are off unless allowed, and can be allowed later for the same link.
+    const { setShareDownload } = await import('../share/share');
+    expect(manifest.allowDownload).toBe(false);
+    await setShareDownload(a, drive, record.manifestId, true);
+    const changed = await readManifest(files.get(record.manifestId)!.data);
+    expect(changed).toEqual({ ...manifest, allowDownload: true });
+    expect((await listShares(a))[0]!.allowDownload).toBe(true);
+
     await stopShare(a, drive, record.manifestId);
     expect(files.has(record.manifestId)).toBe(false);
     expect(await listShares(a)).toEqual([]);
@@ -1328,5 +1336,107 @@ describe('encrypting in the background', () => {
     expect(steps.at(-1)).toBe('3/3');
     expect(await db.files.toCollection().primaryKeys()).toEqual(['two']);
     expect([...files.values()].some((f) => f.name.startsWith('file_two'))).toBe(true);
+  });
+});
+
+describe('PDFs from the "Add to Noteboard" shortcut', () => {
+  const uuid = '11111111-2222-4333-8444-555555555555';
+  const put = (name: string, rootId: string, content = 'PDF') => {
+    const f: FakeFile = { id: crypto.randomUUID(), name, parents: [rootId], mimeType: 'application/pdf', appProperties: { kind: 'shared' }, data: new TextEncoder().encode(content), modifiedTime: stamp(), trashed: false };
+    files.set(f.id, f);
+    changeLog.push(f.id);
+    return f;
+  };
+  const device = async () => {
+    const db = new NoteboardDB(`in-${crypto.randomUUID()}`);
+    const engine = new SyncEngine(db);
+    const notices: string[] = [];
+    let reads = 0;
+    engine.notify = (n) => notices.push(n.text);
+    engine.readPdf = async (data, fileId) => {
+      reads++;
+      if ((await data.text()) === 'BAD') return null;
+      if ((await data.text()) === 'LATER') throw new Error('no connection');
+      return [0, 1].map((pageIndex) => ({ width: 600, height: 800, background: { kind: 'pdf' as const, fileId, pageIndex } }));
+    };
+    const run = () => (engine as unknown as { run(d: DriveClient): Promise<void> }).run(new DriveClient('test-token'));
+    await run();
+    return { db, run, notices, reads: () => reads, root: (await db.getMeta<string>('driveRootId'))! };
+  };
+  const live = async (db: NoteboardDB) => (await db.items.toArray()).filter((i) => !i.deleted);
+
+  it('becomes a notebook in its folder, on every device, uploaded only once', async () => {
+    const a = await device();
+    const b = await device();
+    const f = put(`shared_${uuid}_গণিত Lecture.pdf`, a.root);
+    await a.run();
+    const [folder, nb] = [(await live(a.db)).find((i) => i.kind === 'folder')!, (await live(a.db)).find((i) => i.kind === 'notebook') as Notebook];
+    expect([folder.name, nb.name, nb.parentId, nb.pageIds.length]).toEqual(['Shared to Noteboard', 'গণিত Lecture', folder.id, 2]);
+    expect(a.notices).toEqual(['“গণিত Lecture” was added to “Shared to Noteboard”.']);
+    expect(files.get(f.id)!.name).toBe(`file_${uuid}-pdf.pdf`);
+    expect([...files.values()].filter((x) => x.mimeType === 'application/pdf')).toHaveLength(1);
+    await b.run();
+    expect((await live(b.db)).map((i) => i.id).sort()).toEqual((await live(a.db)).map((i) => i.id).sort());
+    expect(await (await b.db.files.get(`${uuid}-pdf`))!.data.text()).toBe('PDF');
+    expect((await loadPage(b.db, nb.pageIds[1]!))!.background).toEqual({ kind: 'pdf', fileId: `${uuid}-pdf`, pageIndex: 1 });
+    expect(b.reads()).toBe(0);
+    await a.run();
+    expect(a.reads()).toBe(1);
+  });
+
+  it('taken in by two devices at the same moment, it is one notebook', async () => {
+    const a = await device();
+    const b = await device();
+    const f = put(`shared_${uuid}_Notes.pdf`, a.root);
+    const before = structuredClone(f);
+    await a.run();
+    await applyStrokeChange(a.db, `${uuid}-1`, [stroke('ink')], []);
+    await a.run();
+    // The other device still sees the file as it was.
+    files.set(f.id, before);
+    changeLog.push(f.id);
+    const library = [...files.values()].find((x) => x.name === 'library.json')!;
+    files.delete(library.id);
+    await b.run();
+    files.set(library.id, library);
+    files.set(f.id, f);
+    for (const d of [a, b, a, b]) await d.run();
+    for (const d of [a, b]) {
+      expect((await live(d.db)).filter((i) => i.kind === 'notebook')).toHaveLength(1);
+      expect((await loadPage(d.db, `${uuid}-1`))!.strokes.map((s) => s.id)).toEqual(['ink']);
+    }
+  });
+
+  it('a renamed folder is used again, a deleted one is replaced', async () => {
+    const a = await device();
+    put(`shared_${uuid}_One.pdf`, a.root);
+    await a.run();
+    await a.db.items.update('shared-to-noteboard', { name: 'Inbox' });
+    put(`shared_${uuid.replace(/1/g, '2')}_Two.pdf`, a.root);
+    await a.run();
+    expect(a.notices[1]).toContain('“Inbox”');
+    await trashItems(a.db, ['shared-to-noteboard']);
+    put(`shared_${uuid.replace(/1/g, '3')}_Three.pdf`, a.root);
+    await a.run();
+    expect(a.notices[2]).toContain('“Shared to Noteboard”');
+    expect((await a.db.items.get(uuid.replace(/1/g, '3')))!.parentId).toBe('shared-to-noteboard-2');
+  });
+
+  it('a PDF that cannot be opened is reported once; one that fails for now is kept', async () => {
+    const a = await device();
+    const bad = put(`shared_${uuid}_Locked.pdf`, a.root, 'BAD');
+    const later = put(`shared_${uuid.replace(/1/g, '2')}_Later.pdf`, a.root, 'LATER');
+    const nb = await createNotebook(a.db, 'Mine', null);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await a.run();
+    expect(a.notices).toEqual([expect.stringContaining('could not be added')]);
+    expect([files.get(bad.id)!.trashed, files.get(later.id)!.trashed, files.get(later.id)!.name]).toEqual([true, false, later.name]);
+    expect([...files.values()].some((f) => f.appProperties.notebookId === nb.id)).toBe(true);
+  });
+
+  it('names in other alphabets fit into a Drive property', async () => {
+    const { propertyText } = await import('./drive');
+    expect(new TextEncoder().encode(propertyText('গ'.repeat(90))).length).toBeLessThanOrEqual(110);
+    expect(propertyText('Lecture.pdf')).toBe('Lecture.pdf');
   });
 });

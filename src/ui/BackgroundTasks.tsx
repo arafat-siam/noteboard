@@ -19,7 +19,7 @@ export function BackgroundTasks() {
         ) : space.phase === 'failed' ? (
           <Card state="failed" text="The search for space to free did not work." onClose={closeFreeSpace} />
         ) : (
-          <Card state="done" text={nothing ? 'There is no space to free.' : `${formatBytes(found.driveBytes)} in Google Drive can be freed.`} onReview={nothing ? undefined : openFreeSpace} onClose={closeFreeSpace} />
+          <Card state="done" text={nothing ? 'There is no space to free.' : `${formatBytes(found.driveBytes)} in Google Drive can be freed.`} action="Review" onAction={nothing ? undefined : openFreeSpace} onClose={closeFreeSpace} />
         ))}
       {tasks.map((t) => (
         <Card key={t.id} {...t} onClose={t.state === 'busy' ? undefined : () => closeTask(t.id)} />
@@ -28,7 +28,7 @@ export function BackgroundTasks() {
   );
 }
 
-function Card(props: { state: Task['state']; text: string; hint?: string; done?: number; total?: number; onReview?: () => void; onClose?: () => void }) {
+export function Card(props: { state: Task['state']; text: string; hint?: string; done?: number; total?: number; action?: string; onAction?: () => void; onClose?: () => void }) {
   const { state, done = 0, total = 0 } = props;
   return (
     <div className={`bg-task ${state}`} role={state === 'failed' ? 'alert' : 'status'}>
@@ -45,9 +45,9 @@ function Card(props: { state: Task['state']; text: string; hint?: string; done?:
           </span>
         )}
       </div>
-      {props.onReview && (
-        <button className="secondary" onClick={props.onReview}>
-          Review
+      {props.onAction && (
+        <button className="secondary" onClick={props.onAction}>
+          {props.action}
         </button>
       )}
       {props.onClose && (

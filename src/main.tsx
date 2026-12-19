@@ -5,6 +5,7 @@ import { AppLock } from './security/AppLock';
 import { AccessGate } from './security/AccessGate';
 import { ErrorScreen } from './ui/ErrorScreen';
 import { ShareViewer } from './ui/ShareViewer';
+import { renewShareKey } from './sync/shareKey';
 import { ACCESS_SERVER, bounceToShellApp, getToken, handleRedirect, isConfigured, signIn, wasConnected } from './sync/auth';
 import './pencil/bridge';
 import './styles.css';
@@ -69,6 +70,7 @@ function start(): void {
   }
 
   const redirect = handleRedirect();
+  if (redirect === 'signed-in') void renewShareKey().catch(() => undefined);
 
   // Google tokens last an hour and there is no backend to refresh them, so on launch we
   // quietly renew through Google (once per session, only when online).

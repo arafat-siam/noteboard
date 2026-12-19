@@ -5,6 +5,8 @@ import { handle, personKey } from '../../api/[action]';
 const SITE = 'https://notes.example';
 const OWNER = 'owner@gmail.com';
 let people: Map<string, string>;
+let hashes: Map<string, Map<string, string>>;
+let driveCalls: { path: string; body: string }[];
 let counters: Map<string, number>;
 let revoked: string[];
 let googleUser: string;
@@ -16,6 +18,14 @@ async function fakeFetch(input: string, init: RequestInit = {}): Promise<Respons
   const url = new URL(input);
   if (url.host === 'db.example') {
     const [command, key, field, value] = JSON.parse(String(init.body)) as string[];
+    if (key?.startsWith('noteboard:sharekey')) {
+      const hash = hashes.get(key) ?? new Map<string, string>();
+      hashes.set(key, hash);
+      if (command === 'HGET') return answer({ result: hash.get(field!) ?? null });
+      if (command === 'HSET') hash.set(field!, value!);
+      if (command === 'HDEL') hash.delete(field!);
+      return answer({ result: 1 });
+    }
     switch (command) {
       case 'HGET': return answer({ result: people.get(field!) ?? null });
       case 'HSET': people.set(field!, value!); return answer({ result: 1 });
@@ -35,6 +45,11 @@ async function fakeFetch(input: string, init: RequestInit = {}): Promise<Respons
     return answer({});
   }
   if (url.pathname === '/drive/v3/about') return answer({ user: { emailAddress: googleUser } });
+  if (url.pathname.includes('/drive/v3/files')) {
+    driveCalls.push({ path: url.pathname, body: String(init.body ?? '') });
+    if (url.pathname.startsWith('/upload')) return new Response(null, { headers: { location: 'https://google.example/upload-once' } });
+    return answer(init.method === 'POST' ? { id: 'root' } : { files: [] });
+  }
   throw new Error(`unexpected ${input}`);
 }
 
@@ -62,6 +77,8 @@ async function signIn(email: string, as = OWNER, to = '') {
 
 beforeEach(() => {
   people = new Map();
+  hashes = new Map();
+  driveCalls = [];
   counters = new Map();
   revoked = [];
   googleFails = false;
@@ -128,6 +145,62 @@ describe('access server', () => {
     }
     expect((await call('POST', 'access', { cookie: owner.cookie })).status).toBe(200);
     expect((await call('POST', 'access')).status).toBe(401);
+  });
+
+  describe('the "Add to Noteboard" shortcut', () => {
+    const post = async (cookie: string, body: object) => (await call('POST', 'sharekey', { cookie, body })).json();
+    const use = (key: unknown, name = 'Lecture 1') => call('POST', 'share', { body: { key, name }, origin: null });
+
+    it('gets an address to send a PDF to, with nothing but the key', async () => {
+      const { cookie } = await signIn(OWNER);
+      expect(await post(cookie, { action: 'status' })).toEqual({ on: false });
+      const { key } = await post(cookie, { action: 'create' });
+      const res = await use(` ${key}\n`, 'a/b\n\u0997\u09a3\u09bf\u09a4.pdf');
+      expect(await res.json()).toMatchObject({ upload: 'https://google.example/upload-once' });
+      const sent = JSON.parse(driveCalls.at(-1)!.body);
+      expect(sent.name).toMatch(/^shared_[0-9a-f-]{36}_a b \u0997\u09a3\u09bf\u09a4\.pdf$/);
+      expect(sent.parents).toEqual(['root']);
+      expect(await post(cookie, { action: 'status' })).toMatchObject({ on: true, last: { at: expect.any(Number) } });
+    });
+
+    it('the database holds neither the key nor a readable Google key', async () => {
+      const { cookie } = await signIn(OWNER);
+      const { key } = await post(cookie, { action: 'create' });
+      const stored = JSON.stringify([...hashes.values()].map((h) => [...h]));
+      expect(stored).not.toContain('refresh');
+      expect(stored).not.toContain(key.split('_')[2]);
+    });
+
+    it('refuses wrong, replaced and turned off keys', async () => {
+      const { cookie } = await signIn(OWNER);
+      const { key } = await post(cookie, { action: 'create' });
+      for (const bad of [undefined, 'x', key.slice(0, -1) + (key.endsWith('0') ? '1' : '0')]) expect((await use(bad)).status).toBe(401);
+      const second = await post(cookie, { action: 'create' });
+      expect((await use(key)).status).toBe(401);
+      expect((await use(second.key)).status).toBe(200);
+      await post(cookie, { action: 'remove' });
+      expect((await use(second.key)).status).toBe(401);
+      expect((await call('POST', 'sharekey', { body: { action: 'create' } })).status).toBe(401);
+      expect((await call('POST', 'sharekey', { cookie, body: { action: 'create' }, origin: 'https://evil.example' })).status).toBe(403);
+    });
+
+    it('stops for somebody who was removed, and says when Google ended the sign-in', async () => {
+      const owner = await signIn(OWNER);
+      await call('POST', 'admin', { cookie: owner.cookie, body: { action: 'approve', email: 'ann@x.com' } });
+      const ann = await signIn('ann@x.com');
+      const { key } = await post(ann.cookie, { action: 'create' });
+      googleFails = true;
+      expect((await use(key)).status).toBe(502);
+      expect((await post(ann.cookie, { action: 'status' })).last.problem).toMatch(/Sign in/);
+      googleFails = false;
+      // Signing in again carries the key over.
+      expect(await post(ann.cookie, { action: 'renew', key })).toMatchObject({ on: true });
+      expect((await call('POST', 'sharekey', { cookie: ann.cookie, body: { action: 'renew', key: key.slice(0, -4) + '0000' } })).status).toBe(409);
+      expect((await use(key)).status).toBe(200);
+      await call('POST', 'admin', { cookie: owner.cookie, body: { action: 'remove', email: 'ann@x.com' } });
+      expect((await use(key)).status).toBe(401);
+      expect(driveCalls.filter((c) => c.path.startsWith('/upload'))).toHaveLength(1);
+    });
   });
 
   it('the Google key in the cookie cannot be read or forged', async () => {

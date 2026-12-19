@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { isPhone } from './device';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { BRUSHES, BRUSH_ORDER, resolveBrush, type BrushKind } from '../ink/brushes';
 import {
@@ -41,6 +42,8 @@ export interface PaletteLayout {
 }
 
 const LAYOUT_KEY = 'noteboard.palette.layout';
+/** Phones have their own: reading first, toolbar at the bottom. */
+const PHONE_LAYOUT_KEY = 'noteboard.palette.layout.phone';
 const OLD_DOCK_KEY = 'noteboard.palette.dock';
 const MINIMIZED_KEY = 'noteboard.palette.minimized';
 
@@ -61,21 +64,22 @@ function writeStorage(key: string, value: string) {
 
 /** Toolbar style and position, remembered on this device. */
 export function usePaletteLayout(): [PaletteLayout, (l: PaletteLayout) => void] {
+  const [key] = useState(() => (isPhone() ? PHONE_LAYOUT_KEY : LAYOUT_KEY));
   const [layout, setLayout] = useState<PaletteLayout>(() => {
     try {
-      const saved = JSON.parse(readStorage(LAYOUT_KEY) ?? 'null') as PaletteLayout | null;
+      const saved = JSON.parse(readStorage(key) ?? 'null') as PaletteLayout | null;
       if (saved && ['top', 'bottom', 'left', 'right'].includes(saved.side)) return saved;
     } catch {
       /* fall through */
     }
-    const old = readStorage(OLD_DOCK_KEY);
+    const old = key === LAYOUT_KEY ? readStorage(OLD_DOCK_KEY) : null;
     return { style: 'floating', side: old === 'top' ? 'top' : 'bottom' };
   });
   return [
     layout,
     (l) => {
       setLayout(l);
-      writeStorage(LAYOUT_KEY, JSON.stringify(l));
+      writeStorage(key, JSON.stringify(l));
     },
   ];
 }
@@ -267,7 +271,7 @@ export function ToolPalette(props: Props) {
   // Hidden bars always shrink to the floating pen button, docked or not.
   const style: PaletteStyle = barsHidden ? 'floating' : layout.style;
   const vertical = side === 'left' || side === 'right';
-  const [minimized, setMinimized] = useState(() => readStorage(MINIMIZED_KEY) === '1');
+  const [minimized, setMinimized] = useState(() => isPhone() || readStorage(MINIMIZED_KEY) === '1');
   const [popover, setPopover] = useState<Popover | null>(null);
   /** The pen panel's second page: pen type, line and fine tuning. */
   const [penDetails, setPenDetails] = useState(false);
@@ -301,7 +305,10 @@ export function ToolPalette(props: Props) {
   /** In the "…" menu: every tool that is not in sight. */
   const menuTools = TOOLBAR_ITEMS.filter((x) => !shown.includes(x) && x !== 'pens' && x !== 'history' && x !== 'colors');
 
-  useEffect(() => writeStorage(MINIMIZED_KEY, minimized ? '1' : '0'), [minimized]);
+  useEffect(() => {
+    // A phone always starts with the page alone.
+    if (!isPhone()) writeStorage(MINIMIZED_KEY, minimized ? '1' : '0');
+  }, [minimized]);
 
   // Close popovers when touching anywhere outside the palette.
   useEffect(() => {
