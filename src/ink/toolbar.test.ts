@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { NoteboardDB } from '../db/db';
-import { DEFAULT_SLOTS } from './palette';
+import { DEFAULT_SLOTS, QUICK_PEN_COLORS, quickColorsOf } from './palette';
 import { mergePresets, readPresets, updatePreset, writePresets } from './presets';
 import { DEFAULT_TOOLBAR, placeItem, shownItems, toolbarOf } from './toolbar';
 
@@ -26,15 +26,21 @@ describe('toolbar', () => {
     expect(shownItems(['eraser', 'pens'], 9, null)).toEqual(['pens']);
   });
 
+  it('always has three quick colours, the own ones where they can be read', () => {
+    expect(quickColorsOf(undefined, 'pen')).toEqual(QUICK_PEN_COLORS);
+    expect(quickColorsOf({ pen: ['#9334E6', 'red'] }, 'pen')).toEqual(['#9334e6', QUICK_PEN_COLORS[1], QUICK_PEN_COLORS[2]]);
+    expect(quickColorsOf({ pen: ['#9334e6'] }, 'highlighter')[0]).toBe('#ffe14d');
+  });
+
   it('belongs to its preset: changing it leaves the pens and other presets alone, and it syncs', async () => {
     const db = new NoteboardDB('toolbar-test');
     const preset = (id: string) => ({ id, name: id, slots: DEFAULT_SLOTS, updatedAt: 1 });
     const before = { presets: [preset('maths'), preset('reading')], deletedIds: [], defaultId: 'maths', defaultAt: 1 };
     await writePresets(before, db);
     // Pens and tools changed at the same moment: both are kept.
-    await Promise.all([updatePreset('reading', { toolbar: ['hand', 'pens'] }, db), updatePreset('reading', { slots: DEFAULT_SLOTS.slice(0, 1) }, db)]);
+    await Promise.all([updatePreset('reading', { toolbar: ['hand', 'pens'] }, db), updatePreset('reading', { slots: DEFAULT_SLOTS.slice(0, 1) }, db), updatePreset('reading', { quickColors: { pen: ['#9334e6'] } }, db)]);
     const now = await readPresets(db);
-    expect(now.presets.find((p) => p.id === 'reading')).toMatchObject({ toolbar: ['hand', 'pens'], slots: DEFAULT_SLOTS.slice(0, 1) });
+    expect(now.presets.find((p) => p.id === 'reading')).toMatchObject({ toolbar: ['hand', 'pens'], slots: DEFAULT_SLOTS.slice(0, 1), quickColors: { pen: ['#9334e6'] } });
     expect(now.presets.find((p) => p.id === 'maths')).toEqual(preset('maths'));
     expect(mergePresets(before, now).merged.presets.find((p) => p.id === 'reading')?.toolbar).toEqual(['hand', 'pens']);
   });

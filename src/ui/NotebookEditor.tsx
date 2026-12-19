@@ -287,7 +287,7 @@ export function NotebookEditor({
     if (incoming !== lastPresetWrite.current && incoming !== JSON.stringify(settings.slots) && current.slots.length) {
       lastPresetWrite.current = incoming;
       applySlots(current.slots);
-    }
+    } else if (incoming === JSON.stringify(settings.slots)) lastPresetWrite.current = incoming; // known: not news when another part of the preset changes
   }, [presetState, presetId]); // eslint-disable-line react-hooks/exhaustive-deps
   // Pens edited in the tray are saved into the preset in hand.
   useEffect(() => {
@@ -1325,6 +1325,8 @@ export function NotebookEditor({
         moveSlot={moveSlot}
         toolbar={toolbarOf(preset?.toolbar)}
         onCustomize={() => setCustomizing(true)}
+        quickColors={preset?.quickColors}
+        onQuickColors={(quickColors) => presetId && void updatePreset(presetId, { quickColors }).then(() => sync.syncSoon())}
         history={{ undo, redo, canUndo, canRedo }}
         guide={guideKind}
         onGuide={toggleGuide}
@@ -1404,7 +1406,7 @@ export function NotebookEditor({
               // A new preset starts with the pens and tools now in the toolbar.
               const id = makeId();
               void readPresets()
-                .then((st) => writePresets({ ...st, presets: [...st.presets, { id, name: clean, slots: settings.slots, ...(preset?.toolbar && { toolbar: preset.toolbar }), updatedAt: Date.now() }] }))
+                .then((st) => writePresets({ ...st, presets: [...st.presets, { id, name: clean, slots: settings.slots, ...(preset?.toolbar && { toolbar: preset.toolbar }), ...(preset?.quickColors && { quickColors: preset.quickColors }), updatedAt: Date.now() }] }))
                 .then(() => {
                   lastPresetWrite.current = JSON.stringify(settings.slots);
                   setActivePresetId(id);

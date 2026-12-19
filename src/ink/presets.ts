@@ -5,7 +5,7 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { mainDb, type NoteboardDB } from '../db/db';
 import { markLibraryChanged } from '../db/library';
-import type { PenSlot } from './palette';
+import type { PenSlot, QuickColors } from './palette';
 import type { ToolbarItem } from './toolbar';
 
 export interface ToolPreset {
@@ -14,6 +14,7 @@ export interface ToolPreset {
   slots: PenSlot[];
   /** Tools in the toolbar, in order (missing: the standard toolbar; see toolbar.ts). */
   toolbar?: ToolbarItem[];
+  quickColors?: QuickColors;
   updatedAt: number;
 }
 
@@ -41,7 +42,7 @@ export async function writePresets(state: PresetState, database: NoteboardDB = m
 }
 
 /** Changes one preset, leaving the rest of it and the others as they are saved now. */
-export async function updatePreset(id: string, patch: Partial<Pick<ToolPreset, 'name' | 'slots' | 'toolbar'>>, database: NoteboardDB = mainDb): Promise<void> {
+export async function updatePreset(id: string, patch: Partial<Pick<ToolPreset, 'name' | 'slots' | 'toolbar' | 'quickColors'>>, database: NoteboardDB = mainDb): Promise<void> {
   await database.transaction('rw', database.meta, async () => {
     const state = await readPresets(database);
     if (!state.presets.some((p) => p.id === id)) return;

@@ -9,8 +9,8 @@ import {
   MAX_SLOTS,
   PEN_COLORS,
   PEN_SIZE_RANGE,
-  QUICK_HIGHLIGHTER_COLORS,
-  QUICK_PEN_COLORS,
+  quickColorsOf,
+  type QuickColors,
   SHAPE_SIZE_RANGE,
   TAPE_COLORS,
   TAPE_SIZE_RANGE,
@@ -91,6 +91,9 @@ interface Props {
   /** What is in the toolbar, in order (Customize toolbar). */
   toolbar: ToolbarItem[];
   onCustomize: () => void;
+  /** The user's own quick colours (missing: the standard ones). */
+  quickColors?: QuickColors;
+  onQuickColors: (colors: QuickColors | undefined) => void;
   history: { undo: () => void; redo: () => void; canUndo: boolean; canRedo: boolean };
   /** The ruler or protractor on the page. */
   guide: Guide['kind'] | null;
@@ -118,7 +121,7 @@ interface Props {
   };
 }
 
-type Popover = 'slot' | 'eraser' | 'lasso' | 'text' | 'shape' | 'tape' | 'laser' | 'tools' | 'more' | 'presets';
+type Popover = 'slot' | 'eraser' | 'lasso' | 'text' | 'shape' | 'tape' | 'laser' | 'tools' | 'more' | 'presets' | 'color';
 
 export const TOOL_ICONS: Record<Exclude<ToolKind, 'pen' | 'highlighter'>, IconName> = {
   eraser: 'eraser',
@@ -566,6 +569,40 @@ export function ToolPalette(props: Props) {
     setPopover((p) => (p === name ? null : name));
   };
 
+  // ---- Quick colours: for the tool in hand (text and shapes), otherwise for the pen ----------
+  const quickKind = settings.tool !== 'text' && settings.tool !== 'shape' && activeSlot?.kind === 'highlighter' ? 'highlighter' : 'pen';
+  const quick = quickColorsOf(props.quickColors, quickKind);
+  const colorInHand = settings.tool === 'text' ? settings.text.color : settings.tool === 'shape' ? settings.shape.color : penInHand ? activeSlot?.color : undefined;
+  const setQuickColor = (color: string) => {
+    if (settings.tool === 'text') update({ text: { ...settings.text, color } });
+    else if (settings.tool === 'shape') update({ shape: { ...settings.shape, color } });
+    else if (activeSlot) {
+      if (!penInHand) props.selectSlot(activeSlot.id);
+      props.updateSlot({ color });
+    }
+  };
+  /** The quick colour being changed (press and hold). */
+  const [editing, setEditing] = useState(0);
+  const hold = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const held = useRef(false);
+  const endHold = () => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+  useEffect(() => endHold, []);
+  const editColor = (index: number) => {
+    endHold();
+    held.current = true; // lifting the finger is not a tap
+    setEditing(index);
+    setPopover('color');
+  };
+  const changeQuick = (color: string) => {
+    const was = quick[editing]!;
+    props.onQuickColors({ ...props.quickColors, [quickKind]: quick.map((c, i) => (i === editing ? color : c)) });
+    // The colour in hand changes with its button.
+    if (was === colorInHand?.toLowerCase()) setQuickColor(color);
+  };
+
   // ---- popovers ----------------------------------------------------------------------
   let content: ReactNode = null;
   if (popover === 'slot' && activeSlot) {
@@ -938,6 +975,27 @@ export function ToolPalette(props: Props) {
         <p className="popover-hint">Changes to the pens and tools in the toolbar are saved to the selected preset. The default preset is used when Noteboard starts.</p>
       </div>
     );
+  } else if (popover === 'color') {
+    const own = props.quickColors?.[quickKind];
+    content = (
+      <div className="palette-popover" role="dialog" aria-label="Quick colour">
+        <div className="popover-title">Quick colour</div>
+        <ColorPicker colors={quickKind === 'highlighter' ? HIGHLIGHTER_COLORS : PEN_COLORS} value={quick[editing]!} onChange={changeQuick} />
+        {own && (
+          <button
+            className="popover-wide-button"
+            onClick={() => {
+              const { [quickKind]: _, ...rest } = props.quickColors!;
+              props.onQuickColors(Object.keys(rest).length ? rest : undefined);
+              setPopover(null);
+            }}
+          >
+            Restore the standard colours
+          </button>
+        )}
+        <p className="popover-hint">Saved in this toolbar preset.</p>
+      </div>
+    );
   } else if (popover === 'tools') {
     const choose = (run: () => void) => () => {
       setPopover(null);
@@ -1087,19 +1145,6 @@ export function ToolPalette(props: Props) {
     );
   };
 
-  // ---- Quick colours: for the tool in hand (text and shapes), otherwise for the pen ----------
-  const isHighlighterSlot = activeSlot?.kind === 'highlighter';
-  const quick = settings.tool === 'text' || settings.tool === 'shape' || !isHighlighterSlot ? QUICK_PEN_COLORS : QUICK_HIGHLIGHTER_COLORS;
-  const colorInHand = settings.tool === 'text' ? settings.text.color : settings.tool === 'shape' ? settings.shape.color : penInHand ? activeSlot?.color : undefined;
-  const setQuickColor = (color: string) => {
-    if (settings.tool === 'text') update({ text: { ...settings.text, color } });
-    else if (settings.tool === 'shape') update({ shape: { ...settings.shape, color } });
-    else if (activeSlot) {
-      if (!penInHand) props.selectSlot(activeSlot.id);
-      props.updateSlot({ color });
-    }
-  };
-
   const pens = (
     <div className="pen-tray" ref={trayRef} style={{ '--pens': Math.min(3, settings.slots.length) } as CSSProperties}>
       {settings.slots.map((slot) => {
@@ -1135,8 +1180,37 @@ export function ToolPalette(props: Props) {
   );
   const colours = (
     <div className="palette-group quick-colors" role="group" aria-label="Quick colours">
-      {quick.map((c) => (
-        <button key={c} className={`tray-color${c === colorInHand?.toLowerCase() ? ' on' : ''}`} aria-label={`Colour ${c}`} onClick={() => setQuickColor(c)}>
+      {quick.map((c, i) => (
+        <button
+          key={i}
+          data-opens={popover === 'color' && i === editing ? 'color' : undefined}
+          className={`tray-color${c === colorInHand?.toLowerCase() ? ' on' : ''}`}
+          aria-label={`Colour ${c}. Press and hold to change it.`}
+          onPointerDown={(e) => {
+            held.current = false;
+            endHold();
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            hold.current = { x: e.clientX, y: e.clientY, timer: window.setTimeout(() => editColor(i), 450) };
+          }}
+          onPointerMove={(e) => {
+            if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 10) endHold();
+          }}
+          onPointerUp={endHold}
+          onPointerCancel={endHold}
+          onPointerLeave={endHold}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            editColor(i);
+          }}
+          onClick={() => {
+            if (held.current) {
+              held.current = false;
+              return;
+            }
+            setPopover(null);
+            setQuickColor(c);
+          }}
+        >
           <span style={{ background: displayColor(c) }} />
         </button>
       ))}

@@ -8,6 +8,21 @@ export const PEN_COLORS = ['#1c1c1e', '#2f6fde', '#d93025', '#1e8e3e', '#f29900'
 export const QUICK_PEN_COLORS = PEN_COLORS.slice(0, 3);
 export const HIGHLIGHTER_COLORS = ['#ffe14d', '#7cf29c', '#7cd4ff', '#ff9ad5', '#ffb86b', '#c9a7ff'];
 export const QUICK_HIGHLIGHTER_COLORS = ['#ffe14d', '#7cf29c', '#ff9ad5'];
+/** The user's own quick colours, saved in each toolbar preset. Missing = the standard ones. */
+export interface QuickColors {
+  pen?: string[];
+  highlighter?: string[];
+}
+
+/** The quick colours to show: always as many as the standard ones, whatever was saved. */
+export function quickColorsOf(saved: QuickColors | undefined, kind: keyof QuickColors): string[] {
+  const standard = kind === 'pen' ? QUICK_PEN_COLORS : QUICK_HIGHLIGHTER_COLORS;
+  return standard.map((c, i) => {
+    const own = saved?.[kind]?.[i];
+    return typeof own === 'string' && /^#[0-9a-f]{6}$/i.test(own) ? own.toLowerCase() : c;
+  });
+}
+
 export const TAPE_COLORS = ['#f4b400', '#5b8def', '#34a853', '#ea4335', '#a142f4', '#607d8b', '#1c1c1e', '#ff8fb1'];
 export const PEN_SIZE_RANGE = { min: 0.5, max: 16, step: 0.1 };
 export const HIGHLIGHTER_SIZE_RANGE = { min: 6, max: 48, step: 1 };

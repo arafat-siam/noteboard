@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_SLOTS, QUICK_PEN_COLORS } from '../ink/palette';
+import { DEFAULT_SLOTS, quickColorsOf, type QuickColors } from '../ink/palette';
 import { displayColor } from '../ink/inkTheme';
 import { activePresetId, updatePreset, usePresets, writePresets } from '../ink/presets';
 import { endOf, placeItem, TOOLBAR_ITEMS, toolbarOf, type ToolbarItem } from '../ink/toolbar';
@@ -94,7 +94,7 @@ export function CustomizeToolbar({ presetId, onClose }: { presetId?: string | nu
           setDrag({ item, pointerId: e.pointerId, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, moved: false });
         }}
       >
-        <ItemPicture item={item} />
+        <ItemPicture item={item} quick={preset?.quickColors} />
         <span className="tb-label">{label}</span>
         {item !== 'pens' && (
           <button
@@ -162,7 +162,7 @@ export function CustomizeToolbar({ presetId, onClose }: { presetId?: string | nu
               {item === 'pens' ? (
                 preset.slots.slice(0, 5).map((slot) => <PenIcon key={slot.id} kind={slotIcon(slot)} color={slot.color} />)
               ) : (
-                <ItemPicture item={item} />
+                <ItemPicture item={item} quick={preset.quickColors} />
               )}
               {i === endOf(items) - 1 && <Icon name="more" size={22} />}
             </span>
@@ -179,7 +179,7 @@ export function CustomizeToolbar({ presetId, onClose }: { presetId?: string | nu
           {!rest.length && <p>Drag a tool here to remove it from the toolbar.</p>}
         </div>
         <p className="settings-hint">
-          Drag the tools into the order you want. Tools that are not in the toolbar stay in its “…” menu. Each toolbar preset has its own tools, which sync to your other devices.
+          Drag the tools into the order you want. Tools that are not in the toolbar stay in its “…” menu. To change a quick colour, press and hold it in the toolbar. Each toolbar preset has its own tools, which sync to your other devices.
         </p>
       </div>
       <div className="modal-actions">
@@ -192,7 +192,7 @@ export function CustomizeToolbar({ presetId, onClose }: { presetId?: string | nu
       </div>
       {drag?.moved && (
         <div className="tb-tile tb-flying" style={{ left: drag.x - drag.dx, top: drag.y - drag.dy }} aria-hidden="true">
-          <ItemPicture item={drag.item} />
+          <ItemPicture item={drag.item} quick={preset.quickColors} />
           <span className="tb-label">{ITEM_LOOK[drag.item].label}</span>
         </div>
       )}
@@ -200,12 +200,12 @@ export function CustomizeToolbar({ presetId, onClose }: { presetId?: string | nu
   );
 }
 
-function ItemPicture({ item }: { item: ToolbarItem }) {
+function ItemPicture({ item, quick }: { item: ToolbarItem; quick?: QuickColors }) {
   if (item === 'colors')
     return (
       <span className="tb-colors">
-        {QUICK_PEN_COLORS.map((c) => (
-          <i key={c} style={{ background: displayColor(c) }} />
+        {quickColorsOf(quick, 'pen').map((c, i) => (
+          <i key={i} style={{ background: displayColor(c) }} />
         ))}
       </span>
     );
