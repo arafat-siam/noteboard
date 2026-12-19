@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { AppLock } from './security/AppLock';
 import { AccessGate } from './security/AccessGate';
+import { ErrorScreen } from './ui/ErrorScreen';
 import { ShareViewer } from './ui/ShareViewer';
 import { ACCESS_SERVER, bounceToShellApp, getToken, handleRedirect, isConfigured, signIn, wasConnected } from './sync/auth';
 import './pencil/bridge';
@@ -45,7 +46,9 @@ function start(): void {
   if (shared) {
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
-        <ShareViewer fileId={shared[1]!} />
+        <ErrorScreen>
+          <ShareViewer fileId={shared[1]!} />
+        </ErrorScreen>
       </StrictMode>,
     );
     hideSplash();
@@ -100,11 +103,13 @@ function start(): void {
 function open(): void {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <AppLock>
-        <AccessGate>
-          <App />
-        </AccessGate>
-      </AppLock>
+      <ErrorScreen>
+        <AppLock>
+          <AccessGate>
+            <App />
+          </AccessGate>
+        </AppLock>
+      </ErrorScreen>
     </StrictMode>,
   );
   hideSplash();

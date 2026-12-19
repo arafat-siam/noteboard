@@ -41,6 +41,7 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 ## Rules
 - **Never lose ink.** Strokes are immutable with ids; erasing = tombstone id; page merges are union-minus-tombstones (`src/sync/merge.ts`). Any data-model change needs a merge rule + test.
 - Every library mutation goes through `src/db/library.ts` / `pages.ts` (they bump `libraryRev` / page `dirty` for sync), then call `sync.syncSoon()` (UI uses `act()`).
+- Never call a hook after an early `return` in a component (ToolPalette's small version once did: one tap to hide the bars removed the whole app and left a dark screen). `src/ui/hooks.test.ts` checks all components; `ErrorScreen` (main.tsx) is the safety net, with a button to open the app again.
 - Never run side effects inside React state updater functions (StrictMode runs them twice — this already caused a double-undo bug).
 - iPad Safari canvas memory is tight: only pages near the viewport keep canvases (see InkPage).
 - iPadOS Scribble delays Pencil touches in web pages; the editor `preventDefault`s stylus touchstart/touchmove (except on buttons/inputs) to opt out. Don't remove it.

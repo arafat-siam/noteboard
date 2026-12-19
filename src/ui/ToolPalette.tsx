@@ -538,6 +538,17 @@ export function ToolPalette(props: Props) {
     onPointerCancel: () => endReorder(false),
   });
 
+  /** The quick colour being changed (press and hold). */
+  const [editing, setEditing] = useState(0);
+  const hold = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const held = useRef(false);
+  const endHold = () => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+  useEffect(() => endHold, []);
+
+  // No hooks (useState, useRef, useEffect …) below this return: React would close the whole app.
   if (isMinimized) {
     return (
       <div ref={rootRef} className={`${classes} minimized`} {...dragProps}>
@@ -581,15 +592,6 @@ export function ToolPalette(props: Props) {
       props.updateSlot({ color });
     }
   };
-  /** The quick colour being changed (press and hold). */
-  const [editing, setEditing] = useState(0);
-  const hold = useRef<{ x: number; y: number; timer: number } | null>(null);
-  const held = useRef(false);
-  const endHold = () => {
-    if (hold.current) window.clearTimeout(hold.current.timer);
-    hold.current = null;
-  };
-  useEffect(() => endHold, []);
   const editColor = (index: number) => {
     endHold();
     held.current = true; // lifting the finger is not a tap
