@@ -1915,3 +1915,15 @@ button.paper-choice:hover:not(:disabled) {
 .tool-palette.vertical .pen.active { --pen-x: var(--pen-out); }
 .tool-palette.side-left .pen:is(.pen, .active, :active) .pen-art { transform: translateX(calc(-1 * var(--pen-x))) rotate(90deg) scale(var(--pen-scale)); }
 .tool-palette.side-right .pen:is(.pen, .active, :active) .pen-art { transform: translateX(var(--pen-x)) rotate(-90deg) scale(var(--pen-scale)); }
+
+/* Work going on in the background (encrypting, freeing up space) */
+.bg-tasks { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 58; display: flex; flex-direction: column; gap: 8px; width: min(330px, calc(100vw - 32px)); pointer-events: none; }
+.bg-task { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; border-radius: 14px; background: var(--surface); color: var(--text); border: 1px solid var(--border); box-shadow: 0 8px 28px rgb(0 0 0 / 0.16); font-size: 14px; line-height: 1.35; }
+.bg-task > .icon { flex: none; color: var(--muted); }
+.bg-task.done > .icon { color: var(--ok); }
+.bg-task.failed > .icon { color: var(--danger); }
+.bg-task button { pointer-events: auto; flex: none; }
+.bg-task-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.bg-task-text small { color: var(--muted); }
+.bg-task-bar { height: 4px; margin-top: 4px; border-radius: 2px; overflow: hidden; background: var(--fill-strong); }
+.bg-task-bar span { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width 0.2s; }

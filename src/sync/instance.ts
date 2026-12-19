@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { mainDb } from '../db/db';
 import { hasOwnLibrary } from '../db/libraries';
 import { SyncEngine, type SyncStatus } from './engine';
-import { clipFiles } from '../ink/clipboard';
+import { keptFiles } from './keep';
 import { hoveredWithin, penActiveWithin } from '../ink/penState';
 
 export const sync = new SyncEngine(mainDb, hasOwnLibrary);
@@ -10,7 +10,7 @@ export const sync = new SyncEngine(mainDb, hasOwnLibrary);
 // Pencil hovers (sync work on the main thread made the hover pointer stutter and look doubled).
 sync.deferWhile(() => penActiveWithin(3_000) || hoveredWithin(1_500));
 
-sync.keepFiles(clipFiles);
+sync.keepFiles(keptFiles);
 
 export function useSyncStatus(): SyncStatus {
   const [status, setStatus] = useState(sync.current);

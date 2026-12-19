@@ -1178,3 +1178,155 @@ describe('giving back the space of deleted things', () => {
     expect((await listShares(a)).map((s) => s.itemId)).toEqual([other.id]);
   });
 });
+
+describe('encrypting in the background', () => {
+  const picture = (id: string, fileId: string): Stroke => ({
+    id, tool: 'image', color: '#000000', size: 0, hasPressure: false, createdAt: 2,
+    points: [10, 10, 0, 110, 10, 0, 110, 60, 0, 10, 60, 0], image: { fileId },
+  });
+  const file = (id: string) => ({
+    id, name: id, mime: 'image/jpeg', size: 3, data: new Blob([new Uint8Array(3)], { type: 'image/jpeg' }), createdAt: 1, uploaded: 0 as const,
+  });
+  const quiet = (db: NoteboardDB) => {
+    const engine = new SyncEngine(db);
+    engine.setPaused(true);
+    return engine;
+  };
+  const library = async (pages: number) => {
+    const { addPage } = await import('../db/pages');
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'Secret', null);
+    for (let i = 1; i < pages; i++) await addPage(db, nb.id);
+    const ids = ((await db.items.get(nb.id)) as Notebook).pageIds;
+    for (const id of ids) await applyStrokeChange(db, id, [stroke(`ink-${id}`)], []);
+    return { db, nb, ids };
+  };
+  const readable = () => [...files.values()].filter((f) => /^(page|file)_/.test(f.name) && !f.trashed).length;
+
+  it('ink written and pictures placed while it runs are encrypted too', async () => {
+    const { db, nb, ids } = await library(6);
+    const keys = await createSpace(db, 'open sesame');
+    const steps: number[] = [];
+    await hideInto(db, keys, [nb.id], {
+      onProgress: (done) => void steps.push(done),
+      alone: async (work) => {
+        // Everything was encrypted ahead; now two pages change before the last part.
+        await db.files.put(file('late'));
+        await applyStrokeChange(db, ids[0]!, [stroke('late-ink')], []);
+        await applyStrokeChange(db, ids[3]!, [picture('late-picture', 'late')], [`ink-${ids[3]}`]);
+        return work();
+      },
+    });
+    expect(steps.at(-1)).toBe(6);
+    expect(await db.pages.count()).toBe(0);
+    expect(await db.files.count()).toBe(0);
+    const session = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    expect((await loadPage(session.db, ids[0]!))!.strokes.map((s) => s.id)).toContain('late-ink');
+    expect((await loadPage(session.db, ids[3]!))!.strokes.map((s) => s.id)).toEqual(['late-picture']);
+    expect(await session.db.files.get('late')).toBeTruthy();
+    await session.end();
+  });
+
+  it('never uploads the readable pages and files of what is being encrypted, nor waits for other uploads', async () => {
+    const { db, nb } = await library(5);
+    await db.files.put(file('photo'));
+    await applyStrokeChange(db, nb.pageIds[0]!, [picture('p', 'photo')], []);
+    const other = await createNotebook(db, 'Open', null);
+    await applyStrokeChange(db, other.pageIds[0]!, [stroke('o')], []);
+    const engine = quiet(db);
+    const keys = await createSpace(db, 'open sesame');
+    const release = engine.hold([nb.id]);
+    await engine.syncNow(true);
+    expect(readable()).toBe(1); // only the page of the other notebook
+    await applyStrokeChange(db, other.pageIds[0]!, [stroke('o2')], []);
+    let during = -1;
+    await hideInto(db, keys, [nb.id], {
+      alone: (work) =>
+        engine.afterPull(() => {
+          during = [...files.values()].filter((f) => f.name.startsWith('data_')).length;
+          return work();
+        }),
+    });
+    release();
+    expect(during).toBeLessThanOrEqual(1); // at most the key
+    await engine.syncNow(true);
+    await engine.syncNow(true);
+    expect(readable()).toBe(1);
+    expect([...files.values()].filter((f) => f.name.startsWith('data_')).length).toBe(5 + 1 + 2);
+    expect(await whereNotesAre(db)).toMatchObject({ waiting: 0, changes: false });
+  });
+
+  it('readable ink left behind when the app was closed is erased at the next launch', async () => {
+    const { removeHiddenInk } = await import('../hidden/transfer');
+    const { db, nb } = await library(5);
+    let turns = 0;
+    await hideInto(db, await createSpace(db, 'open sesame'), [nb.id], {
+      // Closed while the ink was being erased.
+      pause: async () => {
+        if ((await db.pages.count()) === 0 && ++turns > 1) throw new Error('closed');
+      },
+    });
+    expect(await db.strokes.count()).toBe(3);
+    await removeHiddenInk(db);
+    expect(await db.strokes.count()).toBe(0);
+    const session = await HiddenSession.start(db, await unlockKeys(db, 'open sesame'));
+    expect(await session.db.strokes.count()).toBe(5);
+    await session.end();
+  });
+
+  it('a link made while it runs stops the hiding, and nothing is lost', async () => {
+    const { db, nb, ids } = await library(2);
+    const keys = await createSpace(db, 'open sesame');
+    await expect(
+      hideInto(db, keys, [nb.id], {
+        alone: async (work) => {
+          await db.setMeta('shares', [{ itemId: nb.id, name: 'Secret' }]);
+          return work();
+        },
+      }),
+    ).rejects.toThrow('view-only link');
+    expect((await loadPage(db, ids[0]!))!.strokes).toHaveLength(1);
+    expect((await db.items.get(nb.id))!.deleted).toBe(false);
+  });
+
+  it('encrypted pages go up several at a time, and readable copies go away the same way', async () => {
+    const { db, nb } = await library(40);
+    await syncDevice(db);
+    expect(readable()).toBe(40);
+    await hideInto(db, await createSpace(db, 'open sesame'), [nb.id]);
+    let active = 0;
+    let most = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo, init?: RequestInit) => {
+      most = Math.max(most, ++active);
+      await new Promise((r) => setTimeout(r, 20));
+      active--;
+      return fakeFetch(input, init);
+    });
+    await syncDevice(db);
+    expect(most).toBe(6);
+    expect(readable()).toBe(0);
+    expect([...files.values()].filter((f) => f.name.startsWith('data_')).length).toBe(42);
+  });
+
+  it('"Free up space" removes only what its size was shown for', async () => {
+    const { purgeItems } = await import('../db/library');
+    const { db, nb } = await library(2);
+    const other = await createNotebook(db, 'Other', null);
+    await db.files.bulkPut([file('one'), file('two')]);
+    await applyStrokeChange(db, nb.pageIds[0]!, [picture('p1', 'one')], []);
+    await applyStrokeChange(db, other.pageIds[0]!, [picture('p2', 'two')], []);
+    await syncDevice(db);
+    for (const f of files.values()) f.modifiedTime = new Date(1).toISOString();
+    await purgeItems(db, [nb.id]);
+    const engine = quiet(db);
+    const found = await engine.freeSpace(true);
+    expect(found).toMatchObject({ files: 1, pages: 2 });
+    // Meanwhile a picture is deleted in an open notebook (and can be brought back with undo).
+    await applyStrokeChange(db, other.pageIds[0]!, [], ['p2']);
+    const steps: string[] = [];
+    await engine.freeSpace(false, { only: new Set(found.keys), onProgress: (d, t) => void steps.push(`${d}/${t}`) });
+    expect(steps.at(-1)).toBe('3/3');
+    expect(await db.files.toCollection().primaryKeys()).toEqual(['two']);
+    expect([...files.values()].some((f) => f.name.startsWith('file_two'))).toBe(true);
+  });
+});

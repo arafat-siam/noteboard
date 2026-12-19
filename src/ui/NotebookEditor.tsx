@@ -33,6 +33,7 @@ import { flatten } from '../ink/selection';
 import { PromptDialog } from './Dialogs';
 import { TemplateDialog } from './TemplateDialog';
 import { addFormPage, addToForm } from '../ink/formNotebooks';
+import { addKeeper } from '../sync/keep';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
 import { QuickPalette } from './QuickPalette';
@@ -411,6 +412,8 @@ export function NotebookEditor({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const historyRef = useRef<History | null>(null);
+  // Pictures that undo can bring back are not cleaned up.
+  useEffect(() => addKeeper(() => historyRef.current?.files() ?? []), []);
   const history = (historyRef.current ??= new History(
     {
       apply: async (pageId, added, removedIds) => {

@@ -1,0 +1,50 @@
+import { useSyncExternalStore } from 'react';
+
+/** Work that goes on in the background while Noteboard is used (shown by BackgroundTasks). */
+export interface Task {
+  id: number;
+  text: string;
+  done: number;
+  total: number;
+  state: 'busy' | 'done' | 'failed';
+  hint?: string;
+}
+
+const SHOWN_MS = 6_000;
+let tasks: Task[] = [];
+let nextId = 1;
+const listeners = new Set<() => void>();
+
+function set(next: Task[]): void {
+  tasks = next;
+  for (const l of listeners) l();
+}
+
+export function useTasks(): Task[] {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => void listeners.delete(l);
+    },
+    () => tasks,
+  );
+}
+
+export const closeTask = (id: number) => set(tasks.filter((t) => t.id !== id));
+
+/** Runs `work` in the background. It returns the text to show at the end; an error is shown until closed. */
+export function runTask(text: string, hint: string | undefined, work: (progress: (done: number, total: number) => void, say: (text: string) => void) => Promise<string>): void {
+  const id = nextId++;
+  const change = (part: Partial<Task>) => set(tasks.map((t) => (t.id === id ? { ...t, ...part } : t)));
+  set([...tasks, { id, text, hint, done: 0, total: 0, state: 'busy' }]);
+  work(
+    (done, total) => change({ done, total }),
+    (next) => change({ text: next, done: 0, total: 0 }),
+  ).then(
+    (end) => {
+      change({ text: end, hint: undefined, state: 'done' });
+      setTimeout(() => closeTask(id), SHOWN_MS);
+    },
+    (error: unknown) => change({ text: error instanceof Error ? error.message : String(error), hint: undefined, state: 'failed' }),
+  );
+}

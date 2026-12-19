@@ -3,6 +3,7 @@ import { removePages } from '../db/pages';
 import { filesInUse, HIDDEN_HERE, isHiddenTombstone } from '../hidden/transfer';
 import type { ID } from '../model/types';
 import type { DriveClient, DriveFile } from './drive';
+import { inParallel } from './pool';
 import { expandLocalOnly, getLocalOnlyRoots } from './localOnly';
 
 /**
@@ -23,7 +24,9 @@ const CLEANED_AT = 'cleanedAt';
 
 const PAGE = 'page_';
 const FILE = 'file_';
+const TRASH = 'trash_';
 const PAGES_AT_ONCE = 12;
+const PARALLEL = 6;
 
 export interface Cleaned {
   files: number;
@@ -32,6 +35,8 @@ export interface Cleaned {
   driveBytes: number;
   /** Freed on this device (files only; ink is small). */
   deviceBytes: number;
+  /** What exactly, for `only`. */
+  keys: string[];
 }
 
 export interface CleanupOptions {
@@ -39,6 +44,9 @@ export interface CleanupOptions {
   drive?: { client: DriveClient; files: DriveFile[]; trashed?: DriveFile[] };
   /** Remove everything unused now, not only what has been unused for 30 days. */
   now?: boolean;
+  /** Nothing but these (the `keys` the user has seen the size of). */
+  only?: ReadonlySet<string>;
+  onProgress?: (done: number, total: number) => void;
   /** Only count. */
   dryRun?: boolean;
   /** Files in use outside the notes (the clipboard). */
@@ -136,9 +144,9 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
   const since: Record<string, number> = {};
   // A time in the future means that the clock was wrong: count again from now.
   for (const key of unused) since[key] = before[key] !== undefined && before[key] <= time ? before[key] : time;
-  const due = [...unused].filter((key) => options.now || time - since[key]! >= GRACE_MS);
+  const due = [...unused].filter((key) => !options.only || options.only.has(key)).filter((key) => options.now || time - since[key]! >= GRACE_MS);
 
-  const out: Cleaned = { files: 0, pages: 0, driveBytes: 0, deviceBytes: 0 };
+  const out: Cleaned = { files: 0, pages: 0, driveBytes: 0, deviceBytes: 0, keys: [] };
   const count = async (key: string) => {
     const files = remoteOf.get(key) ?? [];
     out.driveBytes += files.reduce((sum, f) => sum + Number(f.size ?? 0), 0);
@@ -146,9 +154,11 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
       out.files++;
       out.deviceBytes += (await db.files.get(key.slice(FILE.length)))?.size ?? 0;
     } else out.pages++;
+    out.keys.push(key);
   };
   // What went to the Drive trash when a notebook was deleted: Google still counts it for 30 days.
   const inTrash = (options.now ? (drive?.trashed ?? []) : []).filter((f) => {
+    if (options.only && !options.only.has(TRASH + f.id)) return false;
     const page = pageIdOf(f);
     if (page) return deadPages.has(page) || deleted.has(f.appProperties?.notebookId ?? '');
     const file = fileIdOf(f);
@@ -160,11 +170,11 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
     for (const f of inTrash) out.driveBytes += Number(f.size ?? 0);
     out.pages += inTrash.filter(pageIdOf).length;
     out.files += inTrash.filter(fileIdOf).length;
+    out.keys.push(...inTrash.map((f) => TRASH + f.id));
     return { ...out, used };
   }
   await db.setMeta(UNUSED_SINCE, since);
 
-  /** In Drive first: if that fails, the mark stays and it is tried again. */
   const removeRemote = async (key: string) => {
     for (const f of remoteOf.get(key) ?? []) {
       await drive!.client.deleteFile(f.id);
@@ -172,17 +182,20 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
     }
     await db.sync.delete(key.startsWith(PAGE) ? `${key}.json` : key);
     delete since[key];
-    await db.setMeta(UNUSED_SINCE, since);
   };
+  let done = 0;
+  const step = () => options.onProgress?.(++done, due.length + inTrash.length);
 
-  for (const key of due.filter((k) => k.startsWith(PAGE))) {
+  try {
+  await inParallel(due.filter((k) => k.startsWith(PAGE)), PARALLEL, async (key) => {
     await pause();
     await count(key);
     const id = key.slice(PAGE.length);
     await removeRemote(key);
     await removePages(db, [id]);
     await db.pageText.delete(id);
-  }
+    step();
+  });
   const dueFiles = due.filter((k) => k.startsWith(FILE)).map((k) => k.slice(FILE.length));
   if (dueFiles.length) {
     await pause();
@@ -194,13 +207,21 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
       await db.files.bulkDelete(ids);
       return ids;
     });
-    for (const id of going) await removeRemote(FILE + id);
+    await inParallel(going, PARALLEL, async (id) => {
+      await removeRemote(FILE + id);
+      step();
+    });
   }
-  for (const f of inTrash) {
+  await inParallel(inTrash, PARALLEL, async (f) => {
     await drive!.client.deleteFile(f.id);
     out.driveBytes += Number(f.size ?? 0);
     if (pageIdOf(f)) out.pages++;
     else out.files++;
+    step();
+  });
+  } finally {
+    // What failed keeps its mark and is tried again.
+    await db.setMeta(UNUSED_SINCE, since);
   }
   await db.setMeta(CLEANED_AT, time);
   return { ...out, used };

@@ -1,9 +1,10 @@
-import type { NoteboardDB, VaultRow } from '../db/db';
+import type { NoteboardDB, PageRecord, VaultRow } from '../db/db';
 import { ancestors, createNotebook, isVisible, isWithin, LibraryError, markLibraryChanged, purgeItems } from '../db/library';
-import { insertPages, loadPages, removePages } from '../db/pages';
+import { insertPages, loadPage, loadPages, removePages } from '../db/pages';
 import { newId, type ID, type LibraryItem, type Notebook, type Page, type StoredFile, type Stroke } from '../model/types';
 import { compactPage } from '../sync/compact';
 import { mergeLibrary } from '../sync/merge';
+import { inParallel } from '../sync/pool';
 import { readLibrary, sealPayload, StaleRow, type OpenKeys } from './vault';
 
 /**
@@ -45,14 +46,18 @@ export async function filesInUse(db: NoteboardDB, fileIds: Iterable<ID>, without
   const wanted = new Set(fileIds);
   const used = new Set<ID>();
   if (!wanted.size) return used;
-  const pageNotebook = new Map<ID, ID>();
+  const pages: ID[] = [];
   await db.pages.each((p) => {
-    pageNotebook.set(p.id, p.notebookId);
-    if (p.background && wanted.has(p.background.fileId) && !without.has(p.notebookId)) used.add(p.background.fileId);
+    if (without.has(p.notebookId)) return;
+    pages.push(p.id);
+    if (p.background && wanted.has(p.background.fileId)) used.add(p.background.fileId);
   });
-  await db.strokes.each((s) => {
-    if (s.image && wanted.has(s.image.fileId) && !without.has(pageNotebook.get(s.pageId) ?? '')) used.add(s.image.fileId);
-  });
+  // A few pages at a time: much faster than stroke by stroke, and never all ink in memory.
+  for (let i = 0; i < pages.length && used.size < wanted.size; i += 12) {
+    for (const s of await db.strokes.where('pageId').anyOf(pages.slice(i, i + 12)).toArray()) {
+      if (s.image && wanted.has(s.image.fileId)) used.add(s.image.fileId);
+    }
+  }
   for (const item of await db.items.toArray()) {
     if (item.kind !== 'notebook' || item.deleted || without.has(item.id)) continue;
     for (const r of item.recordings ?? []) if (wanted.has(r.fileId)) used.add(r.fileId);
@@ -97,58 +102,161 @@ function gather(items: LibraryItem[], ids: ID[]): { inside: LibraryItem[]; roots
   return { inside, roots };
 }
 
-/** Moves items, with everything inside them, from the normal library into the hidden one. */
-export async function hideInto(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await tryHide(db, open, ids);
-    } catch (error) {
-      if (!(error instanceof StaleRow) || attempt >= 4) throw error;
-    }
-  }
+export interface HideOptions {
+  onProgress?: (done: number, total: number) => void;
+  /** Waits while the Pencil is in use. */
+  pause?: () => Promise<void>;
+  /** Runs the last part while nothing is syncing. */
+  alone?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
-async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void> {
-  const all = await db.items.toArray();
-  const byId = new Map(all.map((i) => [i.id, i]));
-  const { inside, roots } = gather(all, ids);
-  if (!inside.length) throw new LibraryError('Item not found.');
-  const notebooks = inside.filter((i): i is Notebook => i.kind === 'notebook');
-  const notebookIds = new Set(notebooks.map((n) => n.id));
+/** Pages and files already encrypted, so that a change elsewhere only costs the changed ones. */
+interface Sealed {
+  pages: Map<ID, { updatedAt: number; data: Uint8Array; files: ID[] }>;
+  files: Map<ID, Uint8Array>;
+}
 
+/** Notebooks these items are or contain. Throws if they cannot be hidden. */
+export async function checkHide(db: NoteboardDB, ids: ID[]): Promise<Notebook[]> {
+  const { inside } = gather(await db.items.toArray(), ids);
+  if (!inside.length) throw new LibraryError('Item not found.');
   const shares = (await db.getMeta<{ itemId: ID; name: string }[]>('shares')) ?? [];
   const share = shares.find((s) => inside.some((i) => i.id === s.itemId));
   if (share) throw new LibraryError(`“${share.name}” has an active view-only link. Stop sharing it first, then hide it.`);
+  return inside.filter((i): i is Notebook => i.kind === 'notebook');
+}
+
+async function sealPage(db: NoteboardDB, open: OpenKeys, id: ID, updatedAt: number, sealed: Sealed) {
+  const known = sealed.pages.get(id);
+  if (known?.updatedAt === updatedAt) return known;
+  const page = await loadPage(db, id);
+  if (!page) throw new StaleRow();
+  const data = await sealPayload(open, id, { type: 'page', page: { ...compactPage(page), dirty: 0 } });
+  const next = { updatedAt: page.updatedAt, data, files: [...filesOf([page], [])] };
+  sealed.pages.set(id, next);
+  return next;
+}
+
+async function sealFile(db: NoteboardDB, open: OpenKeys, id: ID, sealed: Sealed): Promise<Uint8Array | null> {
+  const known = sealed.files.get(id);
+  if (known) return known;
+  const row = await db.files.get(id);
+  if (!row) return null;
+  const { data: blob, uploaded: _uploaded, ...file } = row;
+  const data = await sealPayload(open, id, { type: 'file', file }, new Uint8Array(await blob.arrayBuffer()));
+  sealed.files.set(id, data);
+  return data;
+}
+
+/** Encrypts ahead, while notes can be used and synced. Nothing is changed. */
+async function sealAhead(db: NoteboardDB, open: OpenKeys, ids: ID[], sealed: Sealed, options: HideOptions): Promise<void> {
+  const notebooks = await checkHide(db, ids);
+  const pageIds = notebooks.flatMap((n) => n.pageIds);
+  const fileIds = new Set(notebooks.flatMap((n) => (n.recordings ?? []).map((r) => r.fileId)));
+  let done = 0;
+  const total = () => pageIds.length + fileIds.size;
+  const step = () => options.onProgress?.(++done, total());
+  options.onProgress?.(0, total());
+  await inParallel(pageIds, 3, async (id) => {
+    await options.pause?.();
+    const record = await db.pages.get(id);
+    // Not downloaded yet: the last part says so if the sync does not bring it.
+    if (record) for (const f of (await sealPage(db, open, id, record.updatedAt, sealed)).files) fileIds.add(f);
+    step();
+  });
+  // One at a time, as these can be large.
+  for (const id of fileIds) {
+    await options.pause?.();
+    await sealFile(db, open, id, sealed);
+    step();
+  }
+}
+
+/**
+ * Moves items, with everything inside them, from the normal library into the hidden one.
+ * Returns the ids of the encrypted records.
+ */
+export async function hideInto(db: NoteboardDB, open: OpenKeys, ids: ID[], options: HideOptions = {}): Promise<ID[]> {
+  const sealed: Sealed = { pages: new Map(), files: new Map() };
+  await sealAhead(db, open, ids, sealed, options).catch((error: unknown) => {
+    if (!(error instanceof StaleRow)) throw error; // changed meanwhile: done again below
+  });
+  const alone = options.alone ?? (<T>(work: () => Promise<T>) => work());
+  const records = await alone(async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await tryHide(db, open, ids, sealed);
+      } catch (error) {
+        if (!(error instanceof StaleRow) || attempt >= 9) throw error;
+      }
+    }
+  });
+  // The notes are hidden by now. If this stops halfway, the next launch goes on with it.
+  await removeHiddenInk(db, options.pause).catch(() => undefined);
+  return records;
+}
+
+/** Pages whose readable ink still has to be erased from this device. */
+const INK_TO_REMOVE = 'hiddenInkToRemove';
+
+/**
+ * Erases the readable ink of pages that were hidden, a few pages at a time: in one go it locked
+ * the database for many seconds, and nothing could be saved meanwhile.
+ */
+export async function removeHiddenInk(db: NoteboardDB, pause: () => Promise<void> = async () => undefined): Promise<void> {
+  for (;;) {
+    await pause();
+    const left = await db.transaction('rw', db.strokes, db.pages, db.meta, async () => {
+      const ids = (await db.getMeta<ID[]>(INK_TO_REMOVE)) ?? [];
+      const now = ids.slice(0, 2);
+      for (const id of now) if (!(await db.pages.get(id))) await db.strokes.where('pageId').equals(id).delete();
+      if (ids.length) await db.setMeta(INK_TO_REMOVE, ids.slice(now.length));
+      return ids.length - now.length;
+    });
+    if (left <= 0) return;
+  }
+}
+
+async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[], sealed: Sealed): Promise<ID[]> {
+  const all = await db.items.toArray();
+  const byId = new Map(all.map((i) => [i.id, i]));
+  const { inside, roots } = gather(all, ids);
+  const notebooks = await checkHide(db, ids);
+  const notebookIds = new Set(notebooks.map((n) => n.id));
 
   const pageIds = notebooks.flatMap((n) => n.pageIds);
-  const loaded = await loadPages(db, pageIds);
-  const pages = loaded.filter((p): p is Page => !!p);
+  const pages = (await db.pages.bulkGet(pageIds)).filter((p): p is PageRecord => !!p);
   if (pages.length < pageIds.length) {
     throw new LibraryError('Some pages have not been downloaded from Google Drive yet. Please sync first, then hide it.');
   }
-  const fileIds = filesOf(pages, notebooks);
-  const files = (await db.files.bulkGet([...fileIds])).filter((f): f is StoredFile => !!f);
-  if (files.length < fileIds.size) {
-    // A picture or PDF missing for good must not block hiding; one still downloading must.
-    const missing = [...fileIds].filter((id) => !files.some((f) => f.id === id));
-    if ((await db.getMeta<string>('driveRootId')) && missing.length) {
-      throw new LibraryError('Some pictures, PDFs or recordings have not been downloaded from Google Drive yet. Please sync first, then hide it.');
-    }
+  // Encrypt everything, and check it, before touching anything.
+  const rows: VaultRow[] = [];
+  const row = (id: ID, data: Uint8Array): VaultRow => ({ id, data, v: 1, dirty: 1, incoming: [] });
+  const fileIds = filesOf([], notebooks);
+  for (const page of pages) {
+    const { updatedAt, data, files } = await sealPage(db, open, page.id, page.updatedAt, sealed);
+    if (updatedAt !== page.updatedAt) throw new StaleRow();
+    rows.push(row(page.id, data));
+    for (const id of files) fileIds.add(id);
+  }
+  const files: ID[] = [];
+  for (const id of fileIds) {
+    const data = await sealFile(db, open, id, sealed);
+    if (!data) continue;
+    files.push(id);
+    rows.push(row(id, data));
+  }
+  // A picture or PDF missing for good must not block hiding; one still downloading must.
+  if (files.length < fileIds.size && (await db.getMeta<string>('driveRootId'))) {
+    throw new LibraryError('Some pictures, PDFs or recordings have not been downloaded from Google Drive yet. Please sync first, then hide it.');
   }
   const stillUsed = await filesInUse(db, fileIds, notebookIds);
 
-  // Encrypt everything, and check it, before touching anything.
   const now = Date.now();
   const library = await readLibrary(db, open);
   // Where they were is kept only here, encrypted, so that they can go back there.
   const from = (i: LibraryItem) => ancestors(byId, i.parentId).map((f) => f.id).reverse();
   const moved = inside.map((i) => (roots.has(i.id) ? { ...i, parentId: null, hiddenFrom: from(i) } : i));
-  const rows: VaultRow[] = [];
-  const row = (id: ID, data: Uint8Array): VaultRow => ({ id, data, v: 1, dirty: 1, incoming: [] });
-  for (const page of pages) rows.push(row(page.id, await sealPayload(open, page.id, { type: 'page', page: { ...compactPage(page), dirty: 0 } })));
-  for (const { data, uploaded: _uploaded, ...file } of files) {
-    rows.push(row(file.id, await sealPayload(open, file.id, { type: 'file', file }, new Uint8Array(await data.arrayBuffer()))));
-  }
   const items = mergeLibrary(library.items, moved).merged;
   const sealedLibrary = await sealPayload(open, open.primary, { type: 'library', items });
 
@@ -159,16 +267,19 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void
     const pagesNow = new Map((await db.pages.bulkGet(pageIds)).map((p) => [p?.id, p]));
     for (const p of pages) if (pagesNow.get(p.id)?.updatedAt !== p.updatedAt) throw new StaleRow();
     if (((await db.vault.get(open.primary))?.v ?? 0) !== library.v) throw new StaleRow();
+    // A link made meanwhile: the next attempt says that it has to be stopped first.
+    const shares = (await db.getMeta<{ itemId: ID }[]>('shares')) ?? [];
+    if (shares.some((s) => itemsNow.has(s.itemId))) throw new StaleRow();
 
     // A file used by two hidden notebooks is already there: same id, same content.
     await db.vault.bulkPut(rows);
     await db.vault.put({ id: open.primary, data: sealedLibrary, v: library.v + 1, dirty: 1, incoming: [] });
 
     const allPages = (await db.pages.where('notebookId').anyOf([...notebookIds]).primaryKeys()) as ID[];
-    await db.strokes.where('pageId').anyOf(allPages).delete();
+    await db.setMeta(INK_TO_REMOVE, [...((await db.getMeta<ID[]>(INK_TO_REMOVE)) ?? []), ...allPages]);
     await db.pages.bulkDelete(allPages);
     await db.pageText.where('notebookId').anyOf([...notebookIds]).delete();
-    const gone = files.map((f) => f.id).filter((id) => !stillUsed.has(id));
+    const gone = files.filter((id) => !stillUsed.has(id));
     await db.files.bulkDelete(gone);
     await db.setMeta(GONE_FILES, [...new Set([...((await db.getMeta<ID[]>(GONE_FILES)) ?? []), ...gone])]);
     await db.items.bulkPut(inside.map((i) => hiddenTombstone(i, now)));
@@ -178,6 +289,7 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[]): Promise<void
     await db.setMeta('localOnlyIds', localOnly);
     await markLibraryChanged(db);
   });
+  return [...rows.map((r) => r.id), open.primary];
 }
 
 /** The folders an item was in before it was hidden; inside a hidden folder, those of that folder. */

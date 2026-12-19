@@ -8,8 +8,9 @@ import { loadPage, writePage, removePages } from '../db/pages';
 import { clearRemovalQueue, expandLocalOnly, getLocalOnlyRoots, takeRemovalQueue } from './localOnly';
 import { hiddenChangesWaiting, syncHidden } from '../hidden/sync';
 import { filesInUse, GONE_FILES, HIDDEN_HERE, isHiddenTombstone, rescuePages, rescueUnsynced } from '../hidden/transfer';
-import { cleanUp, cleanupDue, filesMissing, heal, type Cleaned } from './cleanup';
+import { cleanUp, cleanupDue, filesMissing, heal, type Cleaned, type CleanupOptions } from './cleanup';
 import { stopSharesOfDeleted } from '../share/share';
+import { inParallel } from './pool';
 import { ensureToken, forgetToken, getToken, hasSession, isConfigured, wasConnected } from './auth';
 
 /**
@@ -142,6 +143,10 @@ export class SyncEngine {
   private busy: () => boolean = () => false;
   /** Files in use outside the notes (on the clipboard): never cleaned up. */
   private keep: () => Iterable<string> = () => [];
+  /** Work waiting for its turn (`afterPull`): a running sync leaves its uploads for later. */
+  private waiting = 0;
+  /** Notebooks being encrypted: their readable pages and files are not uploaded any more. */
+  private held = new Set<string>();
   /** Automatic syncing switched off by the user (kept across launches). */
   private paused = readPaused();
   /** When the last complete sync finished (a full one is still done every so often). */
@@ -235,18 +240,17 @@ export class SyncEngine {
    * "Free up space": removes everything deleted notes left behind, at once and for good.
    * `dryRun` only counts it. Syncs first, so that what other devices use is known.
    */
-  async freeSpace(dryRun: boolean): Promise<Cleaned> {
-    await this.syncNow(true);
-    const state = this.status.state;
-    const token = state === 'idle' || state === 'paused' ? await ensureToken() : null;
-    if (!token) throw new Error('Noteboard could not sync with Google Drive.');
-    return this.exclusive(async () => {
+  async freeSpace(dryRun: boolean, options: Pick<CleanupOptions, 'only' | 'onProgress'> = {}): Promise<Cleaned> {
+    return this.afterPull(async () => {
+      const state = this.status.state;
+      const token = state === 'idle' || state === 'paused' ? await ensureToken() : null;
+      if (!token) throw new Error('Noteboard could not sync with Google Drive.');
       const client = new DriveClient(token);
       const rootId = await this.rootFolder(client);
       const [files, trashed] = [await client.listFolder(rootId), await client.listFolder(rootId, true)];
       // Read again by the next sync, as files are removed here.
       if (!dryRun) this.listing = null;
-      return cleanUp(this.db, { drive: { client, files, trashed }, now: true, dryRun, keep: this.keep() });
+      return cleanUp(this.db, { drive: { client, files, trashed }, now: true, dryRun, keep: this.keep(), pause: () => this.pauseWhileBusy(), ...options });
     });
   }
 
@@ -329,6 +333,32 @@ export class SyncEngine {
     }
   }
 
+  /**
+   * Like `exclusive`, with the latest changes from other devices if they can be had. Uploads are
+   * left for afterwards, so it does not wait for a long sync to finish.
+   */
+  async afterPull<T>(work: () => Promise<T>): Promise<T> {
+    this.waiting++;
+    try {
+      await this.syncNow(true);
+      return await this.exclusive(work);
+    } finally {
+      this.waiting--;
+    }
+  }
+
+  /** Keeps these notebooks (readable) from being uploaded while they are encrypted. */
+  hold(notebooks: Iterable<string>): () => void {
+    const ids = [...notebooks];
+    for (const id of ids) this.held.add(id);
+    return () => {
+      for (const id of ids) this.held.delete(id);
+    };
+  }
+
+  /** Resolves when the Pencil is not in use. */
+  whenQuiet = () => this.pauseWhileBusy();
+
   /** A sync already running steps aside between files while the Pencil is in use. */
   private async pauseWhileBusy(): Promise<void> {
     while (this.busy()) await new Promise((r) => setTimeout(r, 400));
@@ -405,18 +435,6 @@ export class SyncEngine {
       this.listing = null;
       return { unchanged: false, next: await drive.startPageToken().catch(() => null) };
     }
-  }
-
-  /** Runs `work` on every item, at most `limit` at a time (Drive is much faster in parallel). */
-  private async pool<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
-    let next = 0;
-    const worker = async () => {
-      while (next < items.length) {
-        const item = items[next++]!;
-        await work(item);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   }
 
   private async run(drive: DriveClient): Promise<void> {
@@ -610,7 +628,7 @@ export class SyncEngine {
 
     // 0. Hidden notes, first: the readable copies in Drive are only removed (below) once the
     // encrypted ones are there. If this fails, the sync stops here.
-    await syncHidden(db, drive, rootId, remoteFiles);
+    await syncHidden(db, drive, rootId, remoteFiles, { expect, step, pause: () => this.pauseWhileBusy() });
 
     // 1. Library: pull + merge.
     const libraryRemote = remoteByName.get(LIBRARY_FILE);
@@ -657,6 +675,7 @@ export class SyncEngine {
     const hiddenNotebooks = new Set(deletedItems.filter(isHiddenTombstone).map((i) => i.id));
     const hiddenHere = new Set((await db.getMeta<string[]>(HIDDEN_HERE)) ?? []);
     const toPull: DriveFile[] = [];
+    const toRemove: { file: DriveFile; forGood: boolean }[] = [];
     for (const file of remoteFiles) {
       if (!file.name.startsWith(PAGE_PREFIX)) continue;
       const notebookId = file.appProperties?.notebookId;
@@ -668,17 +687,22 @@ export class SyncEngine {
           // Written on another device and not seen here before hiding: keep it, then delete.
           if ((await db.sync.get(file.name))?.remoteModified !== file.modifiedTime) await rescuePages(db, [await drive.downloadJson<Page>(file.id)]);
           // For good, as the Drive trash would keep a readable copy.
-          await drive.deleteFile(file.id);
-        } else await drive.trash(file.id);
-        this.listing?.delete(file.id);
-        await db.sync.delete(file.name);
+          toRemove.push({ file, forGood: true });
+        } else toRemove.push({ file, forGood: false });
         continue;
       }
       const seen = await db.sync.get(file.name);
       if (seen?.remoteModified !== file.modifiedTime) toPull.push(file);
     }
+    expect(toRemove.length);
+    await inParallel(toRemove, PARALLEL, async ({ file, forGood }) => {
+      await (forGood ? drive.deleteFile(file.id) : drive.trash(file.id));
+      this.listing?.delete(file.id);
+      await db.sync.delete(file.name);
+      step();
+    });
     expect(toPull.length);
-    await this.pool(toPull, PARALLEL, async (file) => {
+    await inParallel(toPull, PARALLEL, async (file) => {
       await this.pauseWhileBusy();
       const remote = await drive.downloadJson<Page>(file.id);
       await db.transaction('rw', db.pages, db.strokes, async () => {
@@ -720,11 +744,13 @@ export class SyncEngine {
       await db.files.delete(id);
       localFiles.delete(id);
     }
+    const heldFiles = await filesOf(db, this.held);
     // By id, so that large files are in memory only while they are sent.
-    const toSend = ((await db.files.where('uploaded').equals(0).primaryKeys()) as string[]).filter((id) => !localOnlyFiles.has(id));
+    const toSend = ((await db.files.where('uploaded').equals(0).primaryKeys()) as string[]).filter((id) => !localOnlyFiles.has(id) && !heldFiles.has(id));
     expect(toSend.length);
-    await this.pool(toSend, 3, async (id) => {
+    await inParallel(toSend, 3, async (id) => {
       await this.pauseWhileBusy();
+      if (this.waiting) return;
       const file = await db.files.get(id);
       if (!file) return;
       const saved = await drive.createBinary(rootId, `${FILE_PREFIX}${file.id}${extensionFor(file.mime)}`, file.data, file.mime, {
@@ -742,7 +768,7 @@ export class SyncEngine {
       return f.name.startsWith(FILE_PREFIX) && fileId && !localFiles.has(fileId) && !gone.has(fileId);
     });
     expect(toFetch.length);
-    await this.pool(toFetch, 3, async (remote) => {
+    await inParallel(toFetch, 3, async (remote) => {
       await this.pauseWhileBusy();
       const fileId = remote.appProperties!.fileId!;
       const data = await drive.downloadBlob(remote.id);
@@ -764,8 +790,9 @@ export class SyncEngine {
       (record) => !deletedNotebooks.has(record.notebookId) && !localOnly.has(record.notebookId),
     );
     expect(dirty.length);
-    await this.pool(dirty, PARALLEL, async (record) => {
+    await inParallel(dirty, PARALLEL, async (record) => {
       await this.pauseWhileBusy();
+      if (this.waiting || this.held.has(record.notebookId)) return;
       const page = await loadPage(db, record.id);
       if (!page) return;
       const name = `${PAGE_PREFIX}${page.id}.json`;
@@ -784,6 +811,7 @@ export class SyncEngine {
       step();
     });
 
+    if (this.waiting) return;
     // 5. Give back the space of what was deleted. The notes themselves are synced by now, so a
     // failure here only means that it is tried again next time.
     try {

@@ -42,6 +42,11 @@ export class History {
     return this.future.length > 0;
   }
 
+  /** Pictures that undo or redo can bring back. */
+  files(): ID[] {
+    return [...this.past, ...this.future].flatMap((step) => step.add.flatMap((s) => (s.image ? [s.image.fileId] : [])));
+  }
+
   /** Runs after everything before it. */
   run<T>(job: () => Promise<T>): Promise<T> {
     const result = this.queue.then(job);

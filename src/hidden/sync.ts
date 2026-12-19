@@ -1,5 +1,6 @@
 import type { NoteboardDB } from '../db/db';
 import { DriveError, type DriveClient, type DriveFile } from '../sync/drive';
+import { inParallel } from '../sync/pool';
 import { parseHeader } from './crypto';
 import { isKeyRow, keyRowId } from './vault';
 
@@ -18,6 +19,21 @@ export function onHiddenReceived(listener: (ids: string[]) => void): () => void 
   listeners.add(listener);
   return () => void listeners.delete(listener);
 }
+
+/** Records changed on this device, outside the open hidden notes: those read them again. */
+export function announceHidden(ids: string[]): void {
+  for (const l of listeners) l(ids);
+}
+
+/** Files moved at the same time. */
+const PARALLEL = 6;
+
+export interface HiddenProgress {
+  expect: (count: number) => void;
+  step: () => void;
+  pause: () => Promise<void>;
+}
+const SILENT: HiddenProgress = { expect: () => undefined, step: () => undefined, pause: async () => undefined };
 
 /** Records that can go up now. Ones with a version still to be merged wait for the passcode. */
 const ready = (row: { incoming: unknown[]; removed?: boolean }) => row.removed || !row.incoming.length;
@@ -58,7 +74,8 @@ export async function restoreHidden(db: NoteboardDB, id: string, data: Uint8Arra
   });
 }
 
-export async function syncHidden(db: NoteboardDB, drive: DriveClient, rootId: string, remoteFiles: DriveFile[]): Promise<void> {
+export async function syncHidden(db: NoteboardDB, drive: DriveClient, rootId: string, remoteFiles: DriveFile[], progress: HiddenProgress = SILENT): Promise<void> {
+  const { expect, step, pause } = progress;
   const remote = new Map<string, DriveFile>();
   for (const file of remoteFiles) {
     const id = idOf(file.name);
@@ -66,31 +83,42 @@ export async function syncHidden(db: NoteboardDB, drive: DriveClient, rootId: st
   }
 
   // 1. Deleted here: delete for good (the Drive trash would keep a copy).
-  for (const row of await db.vault.filter((r) => !!r.removed).toArray()) {
+  const removed = await db.vault.where('dirty').equals(1).filter((r) => !!r.removed).toArray();
+  expect(removed.length);
+  await inParallel(removed, PARALLEL, async (row) => {
     const fileId = remote.get(row.id)?.id ?? (await db.sync.get(nameOf(row.id)))?.fileId;
     if (fileId) await drive.deleteFile(fileId);
     remote.delete(row.id);
     await db.sync.delete(nameOf(row.id));
     await db.vault.delete(row.id);
-  }
+    step();
+  });
 
   // 2. Changed on another device.
   const received: string[] = [];
-  for (const [id, file] of remote) {
-    const seen = await db.sync.get(file.name);
-    if (seen?.remoteModified === file.modifiedTime) continue;
+  const known = new Map((await db.sync.where('key').startsWith(PREFIX).toArray()).map((r) => [r.key, r.remoteModified]));
+  const changed = [...remote].filter(([, file]) => known.get(file.name) !== file.modifiedTime);
+  expect(changed.length);
+  await inParallel(changed, PARALLEL, async ([id, file]) => {
+    await pause();
     await receive(db, id, new Uint8Array(await (await drive.downloadBlob(file.id)).arrayBuffer()));
     await db.sync.put({ key: file.name, fileId: file.id, remoteModified: file.modifiedTime });
     received.push(id);
-  }
+    step();
+  });
   if (received.length) for (const l of listeners) l(received);
 
   // 3. Changed here. Keys first and lists of notebooks last, so another device never sees a
   // list whose pages or key are still missing.
-  const rows = await db.vault.where('dirty').equals(1).filter(ready).toArray();
+  // By id, so that large files are in memory only while they are sent.
+  const ids = (await db.vault.where('dirty').equals(1).primaryKeys()) as string[];
   const keys = new Set((await db.vault.toCollection().primaryKeys()) as string[]);
   const rank = (id: string) => (isKeyRow(id) ? 0 : keys.has(keyRowId(id)) ? 2 : 1);
-  for (const row of rows.sort((a, b) => rank(a.id) - rank(b.id))) {
+  expect(ids.length);
+  const send = async (id: string) => {
+    await pause();
+    const row = await db.vault.get(id);
+    if (!row || !row.dirty || row.removed || !ready(row)) return step();
     const name = nameOf(row.id);
     const known = await db.sync.get(name);
     const body = new Blob([row.data as BlobPart], { type: 'application/octet-stream' });
@@ -109,5 +137,7 @@ export async function syncHidden(db: NoteboardDB, drive: DriveClient, rootId: st
       .modify((r) => {
         if (r.v === row.v) r.dirty = 0;
       });
-  }
+    step();
+  };
+  for (const turn of [0, 1, 2]) await inParallel(ids.filter((id) => rank(id) === turn), PARALLEL, send);
 }

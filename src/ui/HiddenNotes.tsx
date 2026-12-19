@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { changeHiddenPasscode, HIDDEN_PASSCODE_MIN, hiddenSpaceExists, hideItems, openHidden, WrongHiddenPasscode } from '../hidden';
+import { changeHiddenPasscode, HIDDEN_PASSCODE_MIN, hiddenSpaceExists, openHidden, startHiding, WrongHiddenPasscode } from '../hidden';
 import type { LibraryItem } from '../model/types';
 import { Modal } from './Dialogs';
+import { runTask } from './tasks';
 import { PasscodeField } from './NotebookLockDialogs';
 
 const LOGO = `${import.meta.env.BASE_URL}icon.svg`;
@@ -135,7 +136,11 @@ export function HideDialog({ items, localOnly, onClose, onHidden }: { items: Lib
     setBusy(true);
     setError('');
     try {
-      await hideItems(items.map((i) => i.id), passcode, !exists);
+      const run = await startHiding(items.map((i) => i.id), passcode, !exists);
+      runTask('Encrypting', 'Please keep Noteboard open until this is finished.', async (onProgress, say) => {
+        await run(onProgress, () => say('Finishing the encryption'));
+        return 'Encryption finished.';
+      });
       onHidden();
       onClose();
     } catch (e) {
@@ -149,7 +154,7 @@ export function HideDialog({ items, localOnly, onClose, onHidden }: { items: Lib
   return (
     <Modal title={`Hide ${what}`} onClose={busy ? () => undefined : onClose}>
       <p className="lock-hint">
-        {items.some((i) => i.kind === 'folder') ? 'Everything inside is encrypted' : 'The notes are encrypted'} and removed from the library, recents, search and Trash.
+        {items.some((i) => i.kind === 'folder') ? 'Everything inside is encrypted' : 'The notes are encrypted'} and removed from the library, recents, search and Trash. This goes on in the background, and the notes stay visible until it is finished.
       </p>
       {/* Only while setting up: later it would give the secret way in away to anyone who looks here. */}
       {!exists && (
@@ -169,7 +174,7 @@ export function HideDialog({ items, localOnly, onClose, onHidden }: { items: Lib
           Cancel
         </button>
         <button className="primary" disabled={busy || !passcode} onClick={() => void hide()}>
-          {busy ? 'Encrypting' : 'Hide'}
+          {busy ? 'Checking' : 'Hide'}
         </button>
       </div>
     </Modal>

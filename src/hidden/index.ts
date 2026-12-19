@@ -5,7 +5,9 @@ import type { ID } from '../model/types';
 import { lockoutMs } from '../security/pin';
 import { sync } from '../sync/instance';
 import { HiddenSession } from './session';
-import { hideInto, unhideInto } from './transfer';
+import { isWithin } from '../db/library';
+import { announceHidden } from './sync';
+import { checkHide, hideInto, unhideInto } from './transfer';
 import { createSpace, hasHiddenSpace, rewrapKeys, unlockKeys, WrongHiddenPasscode, type OpenKeys } from './vault';
 
 /**
@@ -114,11 +116,48 @@ if (typeof document !== 'undefined') {
 }
 
 // ---- Moving notes ----
-export async function hideItems(ids: ID[], passcode: string, create = false): Promise<void> {
+/** Items being encrypted now. */
+const hiding = new Set<ID>();
+
+/**
+ * Is this notebook being encrypted, itself or in a folder? Then it must not be opened: it can
+ * leave the library at any moment, and ink written after that would have no page.
+ */
+export async function isBeingHidden(id: ID): Promise<boolean> {
+  if (!hiding.size || hiddenIsOpen()) return false;
+  const items = new Map((await mainDb.items.toArray()).map((i) => [i.id, i]));
+  return [...hiding].some((root) => isWithin(items, id, root));
+}
+
+/**
+ * Hides items. Resolves once the passcode is known to be right; the returned `run` does the
+ * work, which goes on while Noteboard is used. Until its last step the notes stay as they are.
+ */
+export async function startHiding(ids: ID[], passcode: string, create = false): Promise<(onProgress: (done: number, total: number) => void, onLast: () => void) => Promise<void>> {
+  if (ids.some((id) => hiding.has(id))) throw new Error('This is being encrypted already.');
+  const notebooks = await checkHide(mainDb, ids);
   const open = await keysFor(passcode, create);
-  // With the latest changes from other devices, if they can be had.
-  await sync.syncNow(true);
-  await sync.exclusive(() => hideInto(mainDb, open, ids));
+  for (const id of ids) hiding.add(id);
+  // No readable copy goes up any more.
+  const release = sync.hold(notebooks.map((n) => n.id));
+  return async (onProgress, onLast) => {
+    try {
+      const records = await hideInto(mainDb, open, ids, {
+        onProgress,
+        pause: sync.whenQuiet,
+        alone: (work) => {
+          onLast();
+          return sync.afterPull(work);
+        },
+      });
+      // Opened meanwhile: show them there too.
+      announceHidden(records);
+    } finally {
+      release();
+      for (const id of ids) hiding.delete(id);
+      sync.syncSoon(0);
+    }
+  };
 }
 
 export async function unhideItems(ids: ID[]): Promise<void> {

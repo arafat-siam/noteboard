@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react';
 import { db, mainDb } from './db/db';
 import { markOpened, purgeExpiredTrash } from './db/library';
+import { removeHiddenInk } from './hidden/transfer';
 import { cleanUpOffline } from './sync/cleanup';
 import { sync } from './sync/instance';
 import { startIndexer } from './search/indexer';
-import { useHiddenState } from './hidden';
+import { isBeingHidden, useHiddenState } from './hidden';
 import { Sidebar } from './ui/Sidebar';
 import { LibraryView } from './ui/LibraryView';
 import { NotebookEditor } from './ui/NotebookEditor';
 import { AccountChoice } from './ui/AccountDialogs';
+import { BackgroundTasks } from './ui/BackgroundTasks';
+import { FreeSpaceDialog } from './ui/FreeSpaceDialog';
 
 export type Route =
   | { view: 'library'; folderId: string | null }
@@ -25,6 +28,7 @@ export function App() {
     void purgeExpiredTrash(mainDb)
       .then(() => cleanUpOffline(mainDb))
       .catch(() => undefined);
+    void removeHiddenInk(mainDb, sync.whenQuiet).catch(() => undefined);
     const stopSync = sync.start();
     const stopIndex = startIndexer();
     return () => {
@@ -39,6 +43,8 @@ export function App() {
     <>
       <Library key={hidden} hidden={hidden === 'open'} />
       <AccountChoice />
+      <FreeSpaceDialog />
+      <BackgroundTasks />
     </>
   );
 }
@@ -54,7 +60,11 @@ function Library({ hidden }: { hidden: boolean }) {
     return () => upright.removeEventListener('change', onTurn);
   }, []);
 
-  const openNotebook = (id: string, pageId?: string) => {
+  const openNotebook = async (id: string, pageId?: string) => {
+    if (await isBeingHidden(id)) {
+      alert('This notebook is being encrypted and cannot be opened now.');
+      return;
+    }
     void markOpened(db, id);
     setRoute((from) => ({ view: 'notebook', id, pageId, from: from.view === 'notebook' ? from.from : from }));
   };
