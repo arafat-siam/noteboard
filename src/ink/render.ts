@@ -1,6 +1,7 @@
 import type { Stroke } from '../model/types';
 import { lineOutline } from './outline';
-import { smoothInput } from './smoothing';
+import { smoothInput, type InputPoint } from './smoothing';
+import { hasCorners, isClosedShape } from './finished';
 import { resolveBrush, type BrushStyle } from './brushes';
 import { drawImageStroke } from './images';
 import { drawTextStroke } from './text';
@@ -28,9 +29,12 @@ export function setTapeRevealed(ids: Iterable<string>, revealed: boolean): void 
   window.dispatchEvent(new Event(TAPE_CHANGE));
 }
 
+const asInput = (flat: number[]): InputPoint[] =>
+  Array.from({ length: Math.floor(flat.length / 3) }, (_, i) => [flat[i * 3]!, flat[i * 3 + 1]!, flat[i * 3 + 2]!]);
+
 /** Flat-nib outline: each point is offset along a fixed 40° nib, so width follows direction. */
 function calligraphyOutline(stroke: Pick<Stroke, 'points' | 'size' | 'hasPressure'>): number[][] {
-  const input = smoothInput(stroke.points);
+  const input = hasCorners(stroke.points, stroke.hasPressure) ? asInput(stroke.points) : smoothInput(stroke.points);
   if (input.length < 2) {
     const [x, y] = input[0] ?? [0, 0];
     const r = stroke.size / 2;
@@ -64,8 +68,20 @@ export function strokeOutline(
 ) {
   const brush = brushOf(stroke);
   if (brush?.calligraphy) return calligraphyOutline(stroke);
+  // Closed shapes have no beginning or end: no thin point in one corner.
+  const taper = isClosedShape(stroke.points) ? 0 : brush?.taper ?? 0;
+  // Finished shapes are drawn exactly through their points, so every corner looks the same.
+  if (hasCorners(stroke.points, stroke.hasPressure))
+    return lineOutline(asInput(stroke.points), {
+      size: stroke.size,
+      thinning: brush ? brush.thinning : 0,
+      streamline: 0,
+      simulatePressure: false,
+      last: true,
+      start: { taper, cap: taper === 0 },
+      end: { taper, cap: taper === 0 },
+    });
   const input = smoothInput(stroke.points);
-  const taper = brush?.taper ?? 0;
   const stabilize = brush?.stabilize ?? 0;
   return lineOutline(input, {
     size: stroke.size,

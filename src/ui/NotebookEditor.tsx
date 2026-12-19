@@ -24,7 +24,7 @@ import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { PageSlot } from './PageSlot';
 import { PAGE_WIDTH, type Page, type Stroke } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
-import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
+import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, notePen, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
 import { hiddenIsOpen } from '../hidden';
@@ -36,7 +36,9 @@ import { useSyncStatus } from '../sync/instance';
 import { QuickPalette } from './QuickPalette';
 import { ToolPalette, usePaletteLayout } from './ToolPalette';
 import { useEmptySpaceTap, useSlideAwayBar } from './useBarsAutoHide';
-import { activePresetId, readPresets, setActivePresetId, usePresets, writePresets } from '../ink/presets';
+import { activePresetId, readPresets, setActivePresetId, updatePreset, usePresets, writePresets } from '../ink/presets';
+import { toolbarOf } from '../ink/toolbar';
+import { CustomizeToolbar } from './CustomizeToolbar';
 import { Icon } from './Icon';
 import { EditorMenu, PagesButton, ZoomBadge } from './EditorBar';
 import { MenuButton, MenuItem, MenuSeparator } from './Menu';
@@ -85,7 +87,10 @@ function withSlot(s: ToolSettings, id: string): ToolSettings {
 }
 
 const ALL_TOOLS: ToolKind[] = ['pen', 'highlighter', 'eraser', 'lasso', 'laser', 'text', 'shape', 'tape'];
-/** Tools kept in hand across launches (pens are restored from their slot). */
+/**
+ * Tools kept in hand across launches (pens are restored from their slot). Never the hand: the
+ * Pencil would seem not to write.
+ */
 const STICKY_TOOLS: ToolKind[] = ['eraser', 'lasso', 'laser', 'text', 'shape', 'tape'];
 
 const DEFAULT_SETTINGS: ToolSettings = withSlot(
@@ -292,11 +297,7 @@ export function NotebookEditor({
     if (!current || JSON.stringify(current.slots) === json) return;
     const timer = window.setTimeout(() => {
       lastPresetWrite.current = json;
-      void readPresets()
-        .then((st) =>
-          writePresets({ ...st, presets: st.presets.map((x) => (x.id === presetId ? { ...x, slots: settings.slots, updatedAt: Date.now() } : x)) }),
-        )
-        .then(() => sync.syncSoon());
+      void updatePreset(presetId, { slots: settings.slots }).then(() => sync.syncSoon());
     }, 800);
     return () => window.clearTimeout(timer);
   }, [settings.slots, presetId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -327,6 +328,9 @@ export function NotebookEditor({
         .then(() => sync.syncSoon());
     },
   };
+
+  const preset = presetState?.presets.find((x) => x.id === presetId);
+  const [customizing, setCustomizing] = useState(false);
 
   const update = (patch: Partial<ToolSettings>) => setSettings((s) => ({ ...s, ...patch }));
   const selectTool = useCallback((tool: ToolKind) => {
@@ -465,7 +469,7 @@ export function NotebookEditor({
         if (e.shiftKey) redo();
         else undo();
       } else if (!mod) {
-        const map: Record<string, ToolKind> = { p: 'pen', h: 'highlighter', e: 'eraser', l: 'lasso', k: 'laser', t: 'text', s: 'shape', a: 'tape' };
+        const map: Record<string, ToolKind> = { p: 'pen', h: 'highlighter', e: 'eraser', l: 'lasso', k: 'laser', t: 'text', s: 'shape', a: 'tape', g: 'hand' };
         const tool = map[e.key.toLowerCase()];
         if (tool) selectTool(tool);
       }
@@ -477,7 +481,7 @@ export function NotebookEditor({
         // Like Apple Notes: double-tap flips between the current tool and the eraser.
         const current = settingsRef.current.tool;
         if (current === 'eraser') {
-          if (previousTool.current === 'lasso') selectTool('lasso');
+          if (previousTool.current === 'lasso' || previousTool.current === 'hand') selectTool(previousTool.current);
           else selectSlot(settingsRef.current.activeSlot);
         } else {
           previousTool.current = current;
@@ -501,7 +505,7 @@ export function NotebookEditor({
   // cancels or breaks strokes); fingers are then scrolled here, with palm protection. Pinches are
   // always handled here. `touchOwner` decides for each touch.
   const updatePan = useRef<() => void>(() => {});
-  useEffect(() => updatePan.current(), [settings.fingerDraws, settings.systemScroll]);
+  useEffect(() => updatePan.current(), [settings.fingerDraws, settings.systemScroll, settings.tool]);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   /**
@@ -636,7 +640,7 @@ export function NotebookEditor({
     updatePan.current = () => {
       if (panTimer != null) clearTimeout(panTimer);
       panTimer = null;
-      const on = settingsRef.current.systemScroll !== false && !settingsRef.current.fingerDraws;
+      const on = settingsRef.current.systemScroll !== false && (!settingsRef.current.fingerDraws || settingsRef.current.tool === 'hand');
       // Touches beside fresh ink are kept from the iPad one by one (touchOwner), so it can take
       // over again as soon as the Pencil is gone.
       const penNear = penActiveWithin(250) || hoveredWithin(250);
@@ -720,9 +724,42 @@ export function NotebookEditor({
       setZoom(current);
     };
 
+    /** The hand tool: the Pencil or mouse holding the page. Only here does the Pencil move it. */
+    let grab: number | null = null;
+    let grabbedByPen = false;
+    const startGrab = (e: PointerEvent) => {
+      stopInertia();
+      grab = e.pointerId;
+      grabbedByPen = e.pointerType === 'pen';
+      const at = { x: e.clientX, y: e.clientY, t: performance.now() };
+      pan = { gate: new SwipeGate(at.x, at.y, at.t, 4, false), moving: false, ...at, vx: 0, vy: 0, samples: [at] };
+      window.addEventListener('pointermove', onGrabMove);
+      window.addEventListener('pointerup', endGrab);
+      window.addEventListener('pointercancel', endGrab);
+    };
+    const onGrabMove = (e: PointerEvent) => {
+      if (e.pointerId !== grab) return;
+      panTo(e);
+      if (pan?.moving) el.classList.add('grabbing');
+    };
+    const endGrab = (e?: PointerEvent) => {
+      if (grab === null || (e && e.pointerId !== grab)) return;
+      grab = null;
+      // It may lift anywhere, also between two pages.
+      if (grabbedByPen) notePen(false);
+      el.classList.remove('grabbing');
+      window.removeEventListener('pointermove', onGrabMove);
+      window.removeEventListener('pointerup', endGrab);
+      window.removeEventListener('pointercancel', endGrab);
+      if (e) letGo();
+      else pan = null;
+    };
+
     const onDown = (e: PointerEvent) => {
       // Touching a menu or slider on the page is not a scroll or the palm.
       if (isControl(e.target)) return;
+      const hand = settingsRef.current.tool === 'hand';
+      if (hand && e.pointerType === 'mouse' && e.button === 0) startGrab(e);
       if (e.pointerType === 'pen') {
         penNear();
         // The Pencil wins: any finger gesture still going stops. If it was the palm landing just
@@ -746,6 +783,7 @@ export function NotebookEditor({
           el.scrollTop = before.top;
         }
         before = null;
+        if (hand) startGrab(e);
         return;
       }
       // While writing, touches are the palm: ignore them. Beside fresh ink they may be: those
@@ -812,10 +850,15 @@ export function NotebookEditor({
         if (pinch.zooming) pinch.current = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.startZoom * (fingerDistance() / pinch.startDist)));
         // Both fingers report every frame: apply once per frame, not once per finger.
         if (pinchFrame == null) pinchFrame = requestAnimationFrame(showPinch);
-      } else if (pan) {
+      } else if (pan && (pan.moving || !isPalmSized(e))) panTo(e);
+    };
+    /** The page follows the finger (or, with the hand tool, the Pencil or mouse). */
+    const panTo = (e: Pick<PointerEvent, 'clientX' | 'clientY'>) => {
+      const p = { x: e.clientX, y: e.clientY };
+      if (pan) {
         const now = performance.now();
         if (!pan.moving) {
-          if (isPalmSized(e) || !pan.gate.opens(p.x, p.y, now)) return;
+          if (!pan.gate.opens(p.x, p.y, now)) return;
           pan = { gate: pan.gate, moving: true, x: p.x, y: p.y, t: now, vx: 0, vy: 0, samples: [{ x: p.x, y: p.y, t: now }] };
           return;
         }
@@ -836,6 +879,35 @@ export function NotebookEditor({
       }
     };
 
+    /** Let go of the page: it glides on. */
+    const letGo = () => {
+      if (!pan) return;
+      // Momentum, like native scrolling.
+      let { vx, vy } = pan;
+      if (performance.now() - pan.t > 60) vx = vy = 0; // finger stopped before lifting
+      pan = null;
+      // Like iPad scrolling: glide out with a gentle, steady slow-down.
+      const max = 6; // px per ms
+      vx = Math.max(-max, Math.min(max, vx));
+      vy = Math.max(-max, Math.min(max, vy));
+      let last = performance.now();
+      const step = (now: number) => {
+        const dt = Math.min(34, now - last);
+        last = now;
+        const beforeLeft = el.scrollLeft;
+        const beforeTop = el.scrollTop;
+        el.scrollLeft -= vx * dt;
+        el.scrollTop -= vy * dt;
+        // Hit the top / bottom: stop instead of pushing against the edge.
+        if (el.scrollTop === beforeTop) vy = 0;
+        if (el.scrollLeft === beforeLeft) vx = 0;
+        const decay = Math.pow(0.9975, dt);
+        vx *= decay;
+        vy *= decay;
+        inertia = Math.hypot(vx, vy) > 0.012 ? requestAnimationFrame(step) : null;
+      };
+      if (Math.hypot(vx, vy) > 0.04) inertia = requestAnimationFrame(step);
+    };
     const onUp = (e: PointerEvent) => {
       if (adopted || !fingers.has(e.pointerId)) return;
       if (e.type === 'pointercancel') {
@@ -847,33 +919,7 @@ export function NotebookEditor({
       if (pinch && fingers.size < 2) {
         endPinch();
         if (fingers.size === 1) startPan();
-      } else if (fingers.size === 0 && pan) {
-        // Momentum, like native scrolling.
-        let { vx, vy } = pan;
-        if (performance.now() - pan.t > 60) vx = vy = 0; // finger stopped before lifting
-        pan = null;
-        // Like iPad scrolling: glide out with a gentle, steady slow-down.
-        const max = 6; // px per ms
-        vx = Math.max(-max, Math.min(max, vx));
-        vy = Math.max(-max, Math.min(max, vy));
-        let last = performance.now();
-        const step = (now: number) => {
-          const dt = Math.min(34, now - last);
-          last = now;
-          const beforeLeft = el.scrollLeft;
-          const beforeTop = el.scrollTop;
-          el.scrollLeft -= vx * dt;
-          el.scrollTop -= vy * dt;
-          // Hit the top / bottom: stop instead of pushing against the edge.
-          if (el.scrollTop === beforeTop) vy = 0;
-          if (el.scrollLeft === beforeLeft) vx = 0;
-          const decay = Math.pow(0.9975, dt);
-          vx *= decay;
-          vy *= decay;
-          inertia = Math.hypot(vx, vy) > 0.012 ? requestAnimationFrame(step) : null;
-        };
-        if (Math.hypot(vx, vy) > 0.04) inertia = requestAnimationFrame(step);
-      }
+      } else if (fingers.size === 0 && pan) letGo();
       if (fingers.size === 0 && tap) {
         if (tap.travel < 12 && performance.now() - tap.start < 300) {
           if (tap.fingers === 2) undo();
@@ -952,6 +998,7 @@ export function NotebookEditor({
     el.addEventListener('pointercancel', onUp);
     return () => {
       stopInertia();
+      endGrab();
       if (pinchFrame != null) cancelAnimationFrame(pinchFrame);
       setPinching(false);
       el.removeEventListener('pointerdown', onDown);
@@ -1276,6 +1323,9 @@ export function NotebookEditor({
         addSlot={addSlot}
         removeSlot={removeSlot}
         moveSlot={moveSlot}
+        toolbar={toolbarOf(preset?.toolbar)}
+        onCustomize={() => setCustomizing(true)}
+        history={{ undo, redo, canUndo, canRedo }}
         guide={guideKind}
         onGuide={toggleGuide}
         layout={paletteLayout}
@@ -1290,7 +1340,7 @@ export function NotebookEditor({
       />
 
       <div
-        className="pages-scroll"
+        className={`pages-scroll${settings.tool === 'hand' ? ' hand' : ''}`}
         ref={attachScroll}
         // Pictures dropped beside or between pages go onto the page on screen.
         onDragEnter={(e) => e.preventDefault()}
@@ -1342,6 +1392,7 @@ export function NotebookEditor({
         <ZoomWindow pageId={zoomPage} settings={settings} onCommit={(id, strokes) => onChange(id, strokes, [])} onClose={() => setZoomPage(null)} />
       )}
 
+      {customizing && <CustomizeToolbar presetId={presetId} onClose={() => setCustomizing(false)} />}
       {presetDialog && (
         <PromptDialog
           title={presetDialog.kind === 'new' ? 'New toolbar preset' : 'Rename preset'}
@@ -1350,10 +1401,10 @@ export function NotebookEditor({
           onConfirm={(name) => {
             const clean = name.trim().slice(0, 40) || 'Preset';
             if (presetDialog.kind === 'new') {
-              // A new preset starts with the pens currently in the tray.
+              // A new preset starts with the pens and tools now in the toolbar.
               const id = makeId();
               void readPresets()
-                .then((st) => writePresets({ ...st, presets: [...st.presets, { id, name: clean, slots: settings.slots, updatedAt: Date.now() }] }))
+                .then((st) => writePresets({ ...st, presets: [...st.presets, { id, name: clean, slots: settings.slots, ...(preset?.toolbar && { toolbar: preset.toolbar }), updatedAt: Date.now() }] }))
                 .then(() => {
                   lastPresetWrite.current = JSON.stringify(settings.slots);
                   setActivePresetId(id);
@@ -1362,9 +1413,7 @@ export function NotebookEditor({
                 });
             } else {
               const id = presetDialog.id;
-              void readPresets()
-                .then((st) => writePresets({ ...st, presets: st.presets.map((x) => (x.id === id ? { ...x, name: clean, updatedAt: Date.now() } : x)) }))
-                .then(() => sync.syncSoon());
+              void updatePreset(id, { name: clean }).then(() => sync.syncSoon());
             }
           }}
           onClose={() => setPresetDialog(null)}

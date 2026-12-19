@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { db } from '../db/db';
 import { importBackup } from '../export/exporters';
 import { SecurityDialog } from '../security/SecurityDialog';
+import { CustomizeToolbar } from './CustomizeToolbar';
 import { Modal } from './Dialogs';
 import { Icon } from './Icon';
 import { SaveCopy } from './SaveCopy';
@@ -12,9 +13,12 @@ import { useTheme, type ThemeChoice } from './theme';
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [theme, setTheme] = useTheme();
   const [securityOpen, setSecurityOpen] = useState(false);
+  const [toolbarOpen, setToolbarOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   if (securityOpen) return <SecurityDialog onClose={() => setSecurityOpen(false)} />;
+
+  if (toolbarOpen) return <CustomizeToolbar onClose={() => setToolbarOpen(false)} />;
 
   const themes: { value: ThemeChoice; label: string; icon: 'display' | 'sun' | 'moon' }[] = [
     { value: 'system', label: 'Automatic', icon: 'display' },
@@ -38,6 +42,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             ))}
           </div>
           <p className="settings-hint">Automatic matches the iPad's appearance setting. Pages remain white so ink colours display accurately.</p>
+        </section>
+
+        <section>
+          <div className="field-label">Toolbar</div>
+          <div className="menu-list">
+            <button onClick={() => setToolbarOpen(true)}>
+              <Icon name="sliders" size={18} /> Customize toolbar
+            </button>
+          </div>
         </section>
 
         <section>

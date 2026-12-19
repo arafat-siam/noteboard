@@ -23,7 +23,7 @@
 import { glideDuration, HoverTracker } from './hoverTracker';
 
 export interface HoverCursorStyle {
-  tool: 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'laser' | 'text' | 'shape' | 'tape';
+  tool: 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'laser' | 'text' | 'shape' | 'tape' | 'hand';
   /** Diameter in CSS pixels. */
   size: number;
   color: string;
@@ -94,7 +94,7 @@ function frame(now: number): void {
 /** Feeds the cursor a Pencil hover event; it is drawn on the next frame. */
 export function showHoverCursor(event: PointerEvent, style: HoverCursorStyle): void {
   const cursor = element();
-  if (style.tool === 'lasso' || style.tool === 'text') {
+  if (style.tool === 'lasso' || style.tool === 'text' || style.tool === 'hand') {
     hideHoverCursor();
     return;
   }

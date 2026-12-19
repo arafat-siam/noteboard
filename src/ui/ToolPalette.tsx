@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
 import { BRUSHES, BRUSH_ORDER, resolveBrush, type BrushKind } from '../ink/brushes';
 import {
@@ -25,6 +25,7 @@ import type { PenStyle, Stroke } from '../model/types';
 import { DashSample, Icon, ShapeGlyph, type IconName } from './Icon';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import type { ToolPreset } from '../ink/presets';
+import { endOf, shownItems, TOOLBAR_ITEMS, type ToolbarItem } from '../ink/toolbar';
 import type { Guide } from '../ink/guides';
 import { displayColor } from '../ink/inkTheme';
 import { samplePaper } from './EditorBar';
@@ -87,6 +88,10 @@ interface Props {
   addSlot: () => void;
   removeSlot: (id: string) => void;
   selectTool: (tool: ToolKind) => void;
+  /** What is in the toolbar, in order (Customize toolbar). */
+  toolbar: ToolbarItem[];
+  onCustomize: () => void;
+  history: { undo: () => void; redo: () => void; canUndo: boolean; canRedo: boolean };
   /** The ruler or protractor on the page. */
   guide: Guide['kind'] | null;
   onGuide: (kind: Guide['kind']) => void;
@@ -114,17 +119,6 @@ interface Props {
 }
 
 type Popover = 'slot' | 'eraser' | 'lasso' | 'text' | 'shape' | 'tape' | 'laser' | 'tools' | 'more' | 'presets';
-const TOOLS: { tool: Exclude<ToolKind, 'pen' | 'highlighter'>; label: string }[] = [
-  { tool: 'eraser', label: 'Eraser' },
-  { tool: 'lasso', label: 'Lasso' },
-  { tool: 'text', label: 'Text' },
-  { tool: 'shape', label: 'Shapes' },
-];
-/** Behind "More tools"; the one in hand also shows in the toolbar. */
-const EXTRA_TOOLS: typeof TOOLS = [
-  { tool: 'tape', label: 'Tape' },
-  { tool: 'laser', label: 'Laser pointer' },
-];
 
 export const TOOL_ICONS: Record<Exclude<ToolKind, 'pen' | 'highlighter'>, IconName> = {
   eraser: 'eraser',
@@ -133,6 +127,23 @@ export const TOOL_ICONS: Record<Exclude<ToolKind, 'pen' | 'highlighter'>, IconNa
   shape: 'shapes',
   tape: 'tape',
   laser: 'laser',
+  hand: 'hand',
+};
+
+/** Name and icon of everything the toolbar can hold. */
+export const ITEM_LOOK: Record<ToolbarItem, { label: string; icon: IconName }> = {
+  pens: { label: 'Pens', icon: 'pen' },
+  hand: { label: 'Hand', icon: 'hand' },
+  eraser: { label: 'Eraser', icon: 'eraser' },
+  lasso: { label: 'Lasso', icon: 'lasso' },
+  text: { label: 'Text', icon: 'text' },
+  shape: { label: 'Shapes', icon: 'shapes' },
+  tape: { label: 'Tape', icon: 'tape' },
+  laser: { label: 'Laser pointer', icon: 'laser' },
+  ruler: { label: 'Ruler', icon: 'ruler' },
+  protractor: { label: 'Protractor', icon: 'protractor' },
+  history: { label: 'Undo, redo', icon: 'undo' },
+  colors: { label: 'Quick colours', icon: 'palette' },
 };
 
 export const slotIcon = (slot: PenSlot): PenIconKind => (slot.kind === 'highlighter' ? 'highlighter' : slot.brush);
@@ -264,6 +275,28 @@ export function ToolPalette(props: Props) {
   const activeSlot = settings.slots.find((s) => s.id === settings.activeSlot) ?? settings.slots[0];
   const penInHand = settings.tool === 'pen' || settings.tool === 'highlighter';
   const isMinimized = (minimized && style === 'floating') || barsHidden;
+
+  // ---- Tools that do not fit move under "…", the last ones first -----------------------------
+  const inHand = penInHand ? null : (settings.tool as ToolbarItem);
+  const [screen, setScreen] = useState(0);
+  useEffect(() => {
+    const on = () => setScreen((n) => n + 1);
+    window.addEventListener('resize', on);
+    return () => window.removeEventListener('resize', on);
+  }, []);
+  /** Counted for this toolbar on this screen; anything else starts again from everything. */
+  const fitKey = [screen, style, side, isMinimized, settings.slots.length, inHand, ...props.toolbar].join('|');
+  const [fit, setFit] = useState({ key: fitKey, folded: 0 });
+  const folded = fit.key === fitKey ? fit.folded : 0;
+  const shown = shownItems(props.toolbar, folded, inHand);
+  useLayoutEffect(() => {
+    const row = rootRef.current?.querySelector<HTMLElement>('.palette-row');
+    if (!row || folded >= props.toolbar.length) return;
+    const over = vertical ? row.scrollHeight > row.clientHeight + 1 : row.scrollWidth > row.clientWidth + 1;
+    if (over) setFit({ key: fitKey, folded: folded + 1 });
+  }, [fitKey, folded]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** In the "…" menu: every tool that is not in sight. */
+  const menuTools = TOOLBAR_ITEMS.filter((x) => !shown.includes(x) && x !== 'pens' && x !== 'history' && x !== 'colors');
 
   useEffect(() => writeStorage(MINIMIZED_KEY, minimized ? '1' : '0'), [minimized]);
 
@@ -900,9 +933,9 @@ export function ToolPalette(props: Props) {
           })}
         </div>
         <button className="preset-new" onClick={() => actions?.create()}>
-          <Icon name="plus" size={16} /> New preset from current pens
+          <Icon name="plus" size={16} /> New preset from the current toolbar
         </button>
-        <p className="popover-hint">Changes to the pens in the toolbar are saved to the selected preset. The default preset is used when Noteboard starts.</p>
+        <p className="popover-hint">Changes to the pens and tools in the toolbar are saved to the selected preset. The default preset is used when Noteboard starts.</p>
       </div>
     );
   } else if (popover === 'tools') {
@@ -912,12 +945,20 @@ export function ToolPalette(props: Props) {
     };
     content = (
       <div className="palette-popover tools-menu" role="menu" aria-label="More tools">
-        {EXTRA_TOOLS.map(({ tool, label }) => (
-          <MenuItem key={tool} icon={TOOL_ICONS[tool]} label={label} checked={settings.tool === tool} onClick={choose(() => props.selectTool(tool))} />
-        ))}
-        <MenuItem icon="ruler" label="Ruler" checked={props.guide === 'ruler'} onClick={choose(() => props.onGuide('ruler'))} />
-        <MenuItem icon="protractor" label="Protractor" checked={props.guide === 'protractor'} onClick={choose(() => props.onGuide('protractor'))} />
-        <MenuSeparator />
+        {menuTools.map((name) => {
+          const { icon, label } = ITEM_LOOK[name];
+          const guide = name === 'ruler' || name === 'protractor' ? name : null;
+          return (
+            <MenuItem
+              key={name}
+              icon={icon}
+              label={label}
+              checked={guide ? props.guide === guide : settings.tool === name}
+              onClick={choose(() => (guide ? props.onGuide(guide) : props.selectTool(name as ToolKind)))}
+            />
+          );
+        })}
+        {menuTools.length > 0 && <MenuSeparator />}
         <MenuItem
           icon="plus"
           label="Add a pen"
@@ -929,6 +970,7 @@ export function ToolPalette(props: Props) {
           }}
         />
         {props.presetActions && <MenuItem icon="palette" label="Toolbar presets" onClick={() => setPopover('presets')} />}
+        <MenuItem icon="edit" label="Customize toolbar" onClick={choose(props.onCustomize)} />
         <MenuItem icon="sliders" label="Toolbar and Pencil options" onClick={() => setPopover('more')} />
         {style === 'floating' && (
           <MenuItem
@@ -1032,7 +1074,8 @@ export function ToolPalette(props: Props) {
         title={label}
         aria-pressed={active}
         onClick={() => {
-          if (active) toggle(tool);
+          if (tool === 'hand' && active) props.selectSlot(settings.activeSlot); // nothing to set: back to the pen
+          else if (tool !== 'hand' && active) toggle(tool);
           else {
             setPopover(null);
             props.selectTool(tool);
@@ -1057,67 +1100,118 @@ export function ToolPalette(props: Props) {
     }
   };
 
+  const pens = (
+    <div className="pen-tray" ref={trayRef} style={{ '--pens': Math.min(3, settings.slots.length) } as CSSProperties}>
+      {settings.slots.map((slot) => {
+        const active = penInHand && slot.id === settings.activeSlot;
+        return (
+          <button
+            key={slot.id}
+            data-slot={slot.id}
+            className={`pen ${active ? 'active' : ''}`}
+            aria-label={`${slot.kind === 'highlighter' ? 'Highlighter' : BRUSHES[slot.brush]?.label ?? 'Pen'}, ${slot.color}`}
+            aria-pressed={active}
+            {...reorderProps(slot.id)}
+            onClick={() => {
+              // The press was a drag to reorder, not a tap.
+              if (justReordered.current) {
+                justReordered.current = false;
+                return;
+              }
+              if (active) toggle('slot');
+              else {
+                setPopover(null);
+                props.selectSlot(slot.id);
+              }
+            }}
+          >
+            <span className="pen-art">
+              <PenIcon kind={slotIcon(slot)} color={slot.color} />
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  const colours = (
+    <div className="palette-group quick-colors" role="group" aria-label="Quick colours">
+      {quick.map((c) => (
+        <button key={c} className={`tray-color${c === colorInHand?.toLowerCase() ? ' on' : ''}`} aria-label={`Colour ${c}`} onClick={() => setQuickColor(c)}>
+          <span style={{ background: displayColor(c) }} />
+        </button>
+      ))}
+    </div>
+  );
+  const moreButton = (
+    <button
+      key="more"
+      data-opens="tools"
+      className="tool-button"
+      aria-label="More tools"
+      title="More tools"
+      aria-haspopup="menu"
+      aria-expanded={popover === 'tools'}
+      onClick={() => toggle('tools')}
+    >
+      <Icon name="more" size={23} />
+    </button>
+  );
+  /** One tool of the toolbar (undo and redo are two buttons). */
+  const buttons = (name: ToolbarItem): ReactNode[] => {
+    if (name === 'ruler' || name === 'protractor') {
+      const { icon, label } = ITEM_LOOK[name];
+      const on = props.guide === name;
+      return [
+        <button key={name} className={`tool-button${on ? ' on' : ''}`} aria-label={label} title={label} aria-pressed={on} onClick={() => props.onGuide(name)}>
+          <Icon name={icon} size={23} />
+        </button>,
+      ];
+    }
+    if (name === 'history') {
+      const { undo, redo, canUndo, canRedo } = props.history;
+      return [
+        <button key="undo" className="tool-button" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={undo}>
+          <Icon name="undo" size={23} />
+        </button>,
+        <button key="redo" className="tool-button" aria-label="Redo" title="Redo" disabled={!canRedo} onClick={redo}>
+          <Icon name="redo" size={23} />
+        </button>,
+      ];
+    }
+    return [toolButton(name as Exclude<ToolKind, 'pen' | 'highlighter'>, ITEM_LOOK[name].label)];
+  };
+  // Pens and colours are blocks of their own, with a line between them and the tools. "…" comes
+  // after the last tool, before the colours if those are at the end.
+  const blocks: { key: string; content: ReactNode }[] = [];
+  let group: ReactNode[] = [];
+  const closeGroup = () => {
+    if (group.length) blocks.push({ key: `tools-${blocks.length}`, content: <div className="palette-group">{group}</div> });
+    group = [];
+  };
+  for (let i = 0; i <= shown.length; i++) {
+    const name = shown[i];
+    if (i === endOf(shown)) {
+      group.push(moreButton);
+    }
+    if (!name) break;
+    if (name === 'pens' || name === 'colors') {
+      closeGroup();
+      blocks.push({ key: name, content: name === 'pens' ? pens : colours });
+    } else group.push(...buttons(name));
+  }
+  closeGroup();
+
   return (
     <div ref={rootRef} className={classes} {...dragProps}>
       {content}
       <div className="palette-row">
-        <div className="pen-tray" ref={trayRef}>
-          {settings.slots.map((slot) => {
-            const active = penInHand && slot.id === settings.activeSlot;
-            return (
-              <button
-                key={slot.id}
-                data-slot={slot.id}
-                className={`pen ${active ? 'active' : ''}`}
-                aria-label={`${slot.kind === 'highlighter' ? 'Highlighter' : BRUSHES[slot.brush]?.label ?? 'Pen'}, ${slot.color}`}
-                aria-pressed={active}
-                {...reorderProps(slot.id)}
-                onClick={() => {
-                  // The press was a drag to reorder, not a tap.
-                  if (justReordered.current) {
-                    justReordered.current = false;
-                    return;
-                  }
-                  if (active) toggle('slot');
-                  else {
-                    setPopover(null);
-                    props.selectSlot(slot.id);
-                  }
-                }}
-              >
-                <span className="pen-art">
-                  <PenIcon kind={slotIcon(slot)} color={slot.color} />
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <span className="tray-divider" />
-        <div className="palette-group">
-          {TOOLS.map(({ tool, label }) => toolButton(tool, label))}
-          {EXTRA_TOOLS.filter(({ tool }) => tool === settings.tool).map(({ tool, label }) => toolButton(tool, label))}
-          <button
-            data-opens="tools"
-            className="tool-button"
-            aria-label="More tools"
-            title="More tools"
-            aria-haspopup="menu"
-            aria-expanded={popover === 'tools'}
-            onClick={() => toggle('tools')}
-          >
-            <Icon name="more" size={23} />
-          </button>
-        </div>
-
-        <span className="tray-divider quick-colors" />
-        <div className="palette-group quick-colors" role="group" aria-label="Quick colours">
-          {quick.map((c) => (
-            <button key={c} className={`tray-color${c === colorInHand?.toLowerCase() ? ' on' : ''}`} aria-label={`Colour ${c}`} onClick={() => setQuickColor(c)}>
-              <span style={{ background: displayColor(c) }} />
-            </button>
-          ))}
-        </div>
+        {blocks.map((b, i) => (
+          <Fragment key={b.key}>
+            {/* The line beside the colours is hidden with them on narrow screens. */}
+            {i > 0 && <span className={`tray-divider${b.key === 'colors' || (i === 1 && blocks[0]!.key === 'colors') ? ' quick-colors' : ''}`} />}
+            {b.content}
+          </Fragment>
+        ))}
       </div>
     </div>
   );

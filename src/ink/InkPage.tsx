@@ -44,9 +44,9 @@ import { arrange, type ArrangeAction } from "./layers";
 import { getClip, inkForPaste, onClipChange, setClip } from "./clipboard";
 import { Slider } from "./Slider";
 import {
-  dragVertex,
+  reshape,
   shapeVertices,
-  strokeThrough,
+  strokeAlong,
   type ShapeVertices,
 } from "./shapeEdit";
 import {
@@ -180,7 +180,9 @@ export type ToolKind =
   | "laser"
   | "text"
   | "shape"
-  | "tape";
+  | "tape"
+  /** Moves the page; changes nothing on it. */
+  | "hand";
 
 export interface ToolSettings {
   tool: ToolKind;
@@ -301,6 +303,8 @@ interface Gesture {
     shape: ShapeVertices;
     stroke: Stroke;
     current: Point[];
+    /** The line through the points in their new places (missing: nothing moved yet). */
+    line?: Point[];
   } | null;
   /** Rotating a selection: pointer angle at start and current rotation (radians). */
   startAngle: number;
@@ -1141,7 +1145,8 @@ export function InkPage({
   }, [page.strokes, paintInk]);
 
   useEffect(() => {
-    if (settings.tool === "eraser") setSelection(null);
+    if (settings.tool === "eraser" || settings.tool === "hand") setSelection(null);
+    if (settings.tool === "hand") setLockedPick(null);
   }, [settings.tool]);
 
   // Playback moved on: ink appears as the recording reaches it.
@@ -1256,14 +1261,11 @@ export function InkPage({
   const placeVertexHandles = (
     vertices: Point[],
     stroke?: Stroke,
-    closed = false,
   ) => {
     const box = selectionBoxRef.current;
     if (!box || !selection) return;
     // The frame (and the menu on it) follows the shape while a point is dragged.
-    const b = stroke
-      ? strokeBounds(strokeThrough(stroke, vertices, closed, stroke.id))
-      : selection.bounds;
+    const b = stroke ? strokeBounds(stroke) : selection.bounds;
     box.style.left = `${b.x * scale}px`;
     box.style.top = `${b.y * scale}px`;
     box.style.width = `${b.width * scale}px`;
@@ -1621,7 +1623,7 @@ export function InkPage({
       // live = true: draw the new outline (the saved outline for this id is the old shape).
       drawStroke(
         ctx,
-        strokeThrough(v.stroke, v.current, v.shape.closed, v.stroke.id),
+        v.line ? strokeAlong(v.stroke, v.line, v.stroke.id) : v.stroke,
         true,
       );
       if (g.snap) {
@@ -2062,6 +2064,20 @@ export function InkPage({
       x: (e.clientX - box.left) / scale,
       y: (e.clientY - box.top) / scale,
     };
+    // The hand only moves the page (NotebookEditor does that). A tap may follow a link or peek
+    // under tape, but nothing is drawn, selected or changed.
+    if (settings.tool === "hand") {
+      cancelPress();
+      if (
+        e.pointerType === "touch" &&
+        (isPalmSized(e) || penActiveWithin(PALM_GUARD_MS))
+      )
+        return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const { clientX: x, clientY: y, pointerId: id } = e;
+      pressRef.current = { id, x, y, at, t: performance.now(), timer: 0 };
+      return;
+    }
     const onSelection =
       !!selection && (!!handle || rectContains(selection.bounds, at));
     // The writing hand: never selects, opens menus or draws. A finger may still grab the
@@ -2428,7 +2444,7 @@ export function InkPage({
           const v = g.vertex;
           if (!v) break;
           let to = p;
-          if (v.shape.vertices.length === 2 && !v.shape.closed && g.guides) {
+          if (v.shape.vertices.length === 2 && g.guides) {
             // A line's end snaps like when drawing it (ends, midpoints, perpendicular, angles).
             const fixed = v.shape.vertices[1 - v.index]!;
             const snap = snapLineEnd(fixed, p, g.guides, snapRadius());
@@ -2437,8 +2453,10 @@ export function InkPage({
             g.snap = snap;
             to = snap?.point ?? p;
           }
-          v.current = dragVertex(v.shape, v.index, to);
-          placeVertexHandles(v.current, v.stroke, v.shape.closed);
+          const bent = reshape(v.shape, v.index, to);
+          v.current = bent.vertices;
+          v.line = bent.line;
+          placeVertexHandles(v.current, strokeAlong(v.stroke, v.line, v.stroke.id));
           break;
         }
       }
@@ -2485,13 +2503,14 @@ export function InkPage({
     cancelled: boolean,
   ) => {
     const press = pressRef.current;
+    const hand = settings.tool === "hand";
     if (press?.id === e.pointerId) {
       cancelPress();
       // A quick finger tap that didn't move (moving cancels the press): select the ink under it.
       if (
         !cancelled &&
         performance.now() - press.t < TAP_MS &&
-        !penActiveWithin(0)
+        (hand || !penActiveWithin(0))
       ) {
         // A link in the imported PDF: follow it.
         const pdfLink = pdfLinkAreas.find((a) => rectContains(a, press.at));
@@ -2522,7 +2541,7 @@ export function InkPage({
         const locked = unlockableAt(press.at, hit);
         // A day of the planner: tapping its square opens it.
         const day =
-          !tape && !hit && !locked && !lockedPick && !selection
+          !tape && (hand || (!hit && !locked && !lockedPick && !selection))
             ? page.strokes.find((s) => s.link && isPlannerLayout(s) && rectContains(strokeBounds(s), press.at))
             : undefined;
         if (day) {
@@ -2530,6 +2549,11 @@ export function InkPage({
           followLink(day.link!);
           return;
         }
+        if (tape && hand) {
+          noteTapHandled();
+          toggleTape(tape);
+        }
+        if (hand) return;
         if (tape || hit || locked || lockedPick) noteTapHandled();
         if (lockedPick) setLockedPick(null);
         if (
@@ -2713,18 +2737,13 @@ export function InkPage({
                 q.y - v.shape.vertices[i]!.y,
               ) > 0.3,
           );
-          if (!moved) {
+          if (!moved || !v.line) {
             hiddenRef.current = new Set();
             paintInk(true);
             placeVertexHandles(v.shape.vertices);
             break;
           }
-          const edited = strokeThrough(
-            v.stroke,
-            v.current,
-            v.shape.closed,
-            newId(),
-          );
+          const edited = strokeAlong(v.stroke, v.line, newId());
           paintNow([edited]);
           onChange(page.id, [edited], [v.stroke.id]);
           setSelection({
@@ -4223,7 +4242,9 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
                       ? `Corner ${i + 1}`
                       : i === 0
                         ? "Start of line"
-                        : "End of line"
+                        : i === editShape.shape.vertices.length - 1
+                          ? "End of line"
+                          : "Bend the line"
                   }
                   style={{
                     left: (q.x - selection.bounds.x) * scale,

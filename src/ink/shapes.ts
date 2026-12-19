@@ -1,6 +1,7 @@
+import { arcPoints, evenly, fitArc, fitCurve } from './curves';
 import { boundsOf, distance, distanceToSegment, type Point } from './geometry';
 
-export type ShapeKind = 'line' | 'polyline' | 'circle' | 'ellipse' | 'triangle' | 'rectangle' | 'polygon';
+export type ShapeKind = 'line' | 'polyline' | 'arc' | 'curve' | 'circle' | 'ellipse' | 'triangle' | 'rectangle' | 'polygon';
 
 export interface RecognizedShape {
   kind: ShapeKind;
@@ -139,6 +140,60 @@ function cleanCorners(vertices: Point[], minGap: number): Point[] {
   return v;
 }
 
+/**
+ * Is there a real corner here, or is it a point of a bend? At a corner the line turns all at once;
+ * along a bend only a small part of the turn between the two sides happens nearby.
+ */
+function isSharp(points: Point[], at: number, before: Point, after: Point, size: number): boolean {
+  const turn = (a: Point, b: Point, c: Point) => {
+    const ux = b.x - a.x;
+    const uy = b.y - a.y;
+    const wx = c.x - b.x;
+    const wy = c.y - b.y;
+    return Math.abs(Math.atan2(ux * wy - uy * wx, ux * wx + uy * wy));
+  };
+  const whole = turn(before, points[at]!, after);
+  const reach = Math.max(3, Math.round(Math.min(0.1 * points.length, Math.max(10, 0.045 * size) / RESAMPLE_STEP)));
+  let near = 0;
+  for (let i = Math.max(reach, at - reach); i <= Math.min(points.length - 1 - reach, at + reach); i++)
+    near = Math.max(near, turn(points[i - reach]!, points[i]!, points[i + reach]!));
+  return near > 0.62 * whole && near > 0.4; // 0.4: a wobble is not a corner
+}
+
+/** How far the line turns in all, left and right added up. Handwriting turns a lot. */
+function totalTurn(points: Point[], step: number): number {
+  const p = evenly(points, step);
+  let sum = 0;
+  for (let i = 2; i < p.length; i++) {
+    const a = Math.atan2(p[i - 1]!.y - p[i - 2]!.y, p[i - 1]!.x - p[i - 2]!.x);
+    const b = Math.atan2(p[i]!.y - p[i - 1]!.y, p[i]!.x - p[i - 1]!.x);
+    const d = Math.abs(b - a);
+    sum += Math.min(d, Math.PI * 2 - d);
+  }
+  return sum;
+}
+
+/** An open line with at least one bend: an arc, or smooth curves joined at its real corners. */
+function recognizeCurve(points: Point[], sharp: number[], diagonal: number): RecognizedShape | null {
+  if (diagonal < 24 || sharp.length > 2 || totalTurn(points, Math.max(8, diagonal / 16)) > 3.2 * Math.PI) return null;
+  if (!sharp.length) {
+    const arc = fitArc(points);
+    if (arc && arc.error < Math.max(2, 0.025 * diagonal)) return { kind: 'arc', points: arcPoints(arc) };
+  }
+  const out: Point[] = [];
+  const stops = [0, ...sharp, points.length - 1];
+  for (let i = 1; i < stops.length; i++) {
+    const piece = points.slice(stops[i - 1]!, stops[i]! + 1);
+    const a = piece[0]!;
+    const b = piece[piece.length - 1]!;
+    const straight = Math.max(...piece.map((p) => distanceToSegment(p, a, b))) < Math.max(3, 0.06 * distance(a, b));
+    const part = straight ? evenly([a, b]) : fitCurve(piece, Math.max(2, 0.025 * diagonal)) ?? fitCurve(piece, Math.max(3.5, 0.05 * diagonal));
+    if (!part) return null;
+    out.push(...(i > 1 ? part.slice(1) : part));
+  }
+  return { kind: 'curve', points: out };
+}
+
 interface EllipseFit {
   cx: number;
   cy: number;
@@ -236,7 +291,7 @@ function rectangleFrom(points: Point[], corners: Point[]): Point[] {
 }
 
 /**
- * Recognizes a hand-drawn line, polyline, circle, ellipse, triangle, rectangle or polygon.
+ * Recognizes a hand-drawn line, polyline, arc, curve, circle, ellipse, triangle, rectangle or polygon.
  * Returns null when the stroke doesn't look like a clean shape (it stays freehand).
  */
 export function recognizeShape(rawPoints: Point[]): RecognizedShape | null {
@@ -268,14 +323,19 @@ export function recognizeShape(rawPoints: Point[]): RecognizedShape | null {
   if (!closed) {
     // Open polyline (an "L", a "V", a zig-zag of up to 3 straight segments).
     const vertices = simplify(points, Math.max(3, 0.05 * diagonal));
-    const straight = vertices.length >= 3 && vertices.length <= 4;
+    const sharp = vertices
+      .slice(1, -1)
+      .map((v, i) => ({ at: points.indexOf(v), before: vertices[i]!, after: vertices[i + 2]! }))
+      .filter((v) => isSharp(points, v.at, v.before, v.after, diagonal))
+      .map((v) => v.at);
+    const straight = vertices.length >= 3 && vertices.length <= 4 && sharp.length === vertices.length - 2;
     if (straight) {
       const worst = Math.max(
         ...rawPath.map((p) => Math.min(...vertices.slice(1).map((v, i) => distanceToSegment(p, vertices[i]!, v)))),
       );
       if (worst < Math.max(3, 0.05 * diagonal)) return { kind: 'polyline', points: polylinePoints(vertices, false) };
     }
-    return null;
+    return recognizeCurve(points, sharp, diagonal);
   }
 
   // Closed shapes.
@@ -308,12 +368,12 @@ export function recognizeShape(rawPoints: Point[]): RecognizedShape | null {
 
 /**
  * Drawboard / Apple Notes behaviour: after a shape snaps, keep the Pencil down and move it to
- * adjust the shape. Lines and open polylines swing and stretch around their start point;
+ * adjust the shape. Lines, open polylines and curves swing and stretch around their start point;
  * closed shapes stretch from the corner opposite the Pencil (circles stay round).
  */
 export function adjustShape(kind: ShapeKind, base: Point[], from: Point, to: Point): Point[] {
   if (base.length < 2) return base;
-  if (kind === 'line' || kind === 'polyline') {
+  if (kind === 'line' || kind === 'polyline' || kind === 'arc' || kind === 'curve') {
     const a = base[0]!;
     const v0x = from.x - a.x;
     const v0y = from.y - a.y;
