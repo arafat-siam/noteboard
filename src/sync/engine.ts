@@ -8,6 +8,8 @@ import { loadPage, writePage, removePages } from '../db/pages';
 import { clearRemovalQueue, expandLocalOnly, getLocalOnlyRoots, takeRemovalQueue } from './localOnly';
 import { hiddenChangesWaiting, syncHidden } from '../hidden/sync';
 import { filesInUse, GONE_FILES, HIDDEN_HERE, isHiddenTombstone, rescuePages, rescueUnsynced } from '../hidden/transfer';
+import { cleanUp, cleanupDue, filesMissing, heal, type Cleaned } from './cleanup';
+import { stopSharesOfDeleted } from '../share/share';
 import { ensureToken, forgetToken, getToken, hasSession, isConfigured, wasConnected } from './auth';
 
 /**
@@ -138,6 +140,8 @@ export class SyncEngine {
   private lastSyncedAt: number | null = null;
   /** While this returns true (e.g. the user is writing), syncing waits so it never steals frames. */
   private busy: () => boolean = () => false;
+  /** Files in use outside the notes (on the clipboard): never cleaned up. */
+  private keep: () => Iterable<string> = () => [];
   /** Automatic syncing switched off by the user (kept across launches). */
   private paused = readPaused();
   /** When the last complete sync finished (a full one is still done every so often). */
@@ -221,6 +225,29 @@ export class SyncEngine {
 
   deferWhile(busy: () => boolean): void {
     this.busy = busy;
+  }
+
+  keepFiles(keep: () => Iterable<string>): void {
+    this.keep = keep;
+  }
+
+  /**
+   * "Free up space": removes everything deleted notes left behind, at once and for good.
+   * `dryRun` only counts it. Syncs first, so that what other devices use is known.
+   */
+  async freeSpace(dryRun: boolean): Promise<Cleaned> {
+    await this.syncNow(true);
+    const state = this.status.state;
+    const token = state === 'idle' || state === 'paused' ? await ensureToken() : null;
+    if (!token) throw new Error('Noteboard could not sync with Google Drive.');
+    return this.exclusive(async () => {
+      const client = new DriveClient(token);
+      const rootId = await this.rootFolder(client);
+      const [files, trashed] = [await client.listFolder(rootId), await client.listFolder(rootId, true)];
+      // Read again by the next sync, as files are removed here.
+      if (!dryRun) this.listing = null;
+      return cleanUp(this.db, { drive: { client, files, trashed }, now: true, dryRun, keep: this.keep() });
+    });
   }
 
   /** Call after any local edit; batches rapid edits into one sync. */
@@ -643,6 +670,7 @@ export class SyncEngine {
           // For good, as the Drive trash would keep a readable copy.
           await drive.deleteFile(file.id);
         } else await drive.trash(file.id);
+        this.listing?.delete(file.id);
         await db.sync.delete(file.name);
         continue;
       }
@@ -704,6 +732,7 @@ export class SyncEngine {
         fileId: file.id,
         name: file.name.slice(0, 100),
       });
+      this.listing?.set(saved.id, saved);
       await db.sync.put({ key: `${FILE_PREFIX}${file.id}`, fileId: saved.id, remoteModified: saved.modifiedTime });
       await db.files.update(file.id, { uploaded: 1 });
       step();
@@ -754,5 +783,25 @@ export class SyncEngine {
         });
       step();
     });
+
+    // 5. Give back the space of what was deleted. The notes themselves are synced by now, so a
+    // failure here only means that it is tried again next time.
+    try {
+      await stopSharesOfDeleted(db, drive);
+      await this.tidy(drive);
+    } catch (error) {
+      if (error instanceof DriveAuthError) throw error;
+    }
+  }
+
+  private async tidy(drive: DriveClient): Promise<void> {
+    const db = this.db;
+    const files = () => [...(this.listing?.values() ?? [])];
+    const missing = await filesMissing(db, files());
+    if (!missing && !(await cleanupDue(db))) return;
+    const pause = () => this.pauseWhileBusy();
+    const { used } = await cleanUp(db, { drive: { client: drive, files: files() }, keep: this.keep(), pause, onRemoved: (id) => this.listing?.delete(id) });
+    const uploadAgain = await heal(db, drive, files(), used);
+    if (uploadAgain) this.again = true;
   }
 }

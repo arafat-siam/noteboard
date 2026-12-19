@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { db, mainDb } from './db/db';
 import { markOpened, purgeExpiredTrash } from './db/library';
+import { cleanUpOffline } from './sync/cleanup';
 import { sync } from './sync/instance';
 import { startIndexer } from './search/indexer';
 import { useHiddenState } from './hidden';
@@ -21,7 +22,9 @@ export function App() {
   const hidden = useHiddenState();
 
   useEffect(() => {
-    void purgeExpiredTrash(mainDb);
+    void purgeExpiredTrash(mainDb)
+      .then(() => cleanUpOffline(mainDb))
+      .catch(() => undefined);
     const stopSync = sync.start();
     const stopIndex = startIndexer();
     return () => {

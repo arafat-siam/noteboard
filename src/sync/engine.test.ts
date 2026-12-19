@@ -35,7 +35,7 @@ let folderLists = 0;
 let account = 'a@example.com';
 let clock = 0;
 const stamp = () => new Date(1_700_000_000_000 + ++clock * 1000).toISOString();
-const meta = (f: FakeFile) => ({ id: f.id, name: f.name, modifiedTime: f.modifiedTime, appProperties: f.appProperties });
+const meta = (f: FakeFile) => ({ id: f.id, name: f.name, modifiedTime: f.modifiedTime, appProperties: f.appProperties, size: String(f.data.length) });
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
 async function parseMultipart(body: Blob, contentType: string) {
@@ -84,7 +84,8 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
     if (q.includes('in parents')) folderLists++;
     const folder = q.match(/'([^']+)' in parents/)?.[1];
     if (folder && !files.has(folder)) return new Response('File not found', { status: 404 });
-    let list = [...files.values()].filter((f) => !f.trashed);
+    let list = [...files.values()].filter((f) => f.trashed === q.includes('trashed=true'));
+    if (q.includes("value='share'")) list = list.filter((f) => f.appProperties.kind === 'share');
     if (q.includes('noteboardRoot')) list = list.filter((f) => f.appProperties.noteboardRoot === '1');
     const parent = q.match(/'([^']+)' in parents/)?.[1];
     if (parent) list = list.filter((f) => f.parents.includes(parent));
@@ -120,7 +121,7 @@ async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Prom
     return json({ id });
   }
   if (url.searchParams.get('alt') === 'media') return new Response(f.data, { status: 200 });
-  return json(meta(f));
+  return json({ ...meta(f), trashed: f.trashed });
 }
 
 const syncDevice = (db: NoteboardDB) =>
@@ -970,5 +971,210 @@ describe('syncing comes to an end', () => {
     vi.stubGlobal('fetch', fakeFetch);
     await engine.syncNow();
     expect(engine.current.state).toBe('idle');
+  });
+});
+
+describe('giving back the space of deleted things', () => {
+  const DAY = 86_400_000;
+  const picture = (id: string, fileId: string): Stroke => ({
+    id, tool: 'image', color: '#000000', size: 0, hasPressure: false, createdAt: 2,
+    points: [10, 10, 0, 110, 10, 0, 110, 60, 0, 10, 60, 0], image: { fileId },
+  });
+  const file = (id: string) => ({
+    id, name: id, mime: 'image/jpeg', size: 1000, data: new Blob([new Uint8Array(1000)], { type: 'image/jpeg' }), createdAt: 1, uploaded: 0 as const,
+  });
+  const inDrive = (name: string) => [...files.values()].filter((f) => !f.trashed && f.name.startsWith(name)).length;
+  /** The daily clean-up `days` from now. */
+  const syncLater = async (db: NoteboardDB, days: number) => {
+    const real = Date.now();
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => real + days * DAY);
+    try {
+      await syncDevice(db);
+    } finally {
+      spy.mockRestore();
+    }
+  };
+  const open = (db: NoteboardDB) => {
+    const engine = new SyncEngine(db);
+    engine.setPaused(true); // no syncing by itself during the test
+    return engine;
+  };
+  /** Physics: a picture on page 1, a second page with a picture of its own, a recording. */
+  const physics = async () => {
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const { addPage } = await import('../db/pages');
+    const nb = await createNotebook(db, 'Physics', null);
+    const second = (await addPage(db, nb.id))!.id;
+    await db.files.bulkPut([file('photo'), file('second'), file('voice')]);
+    await applyStrokeChange(db, nb.pageIds[0]!, [stroke(`ink-${nb.id}`), picture(`p1-${nb.id}`, 'photo')], []);
+    await applyStrokeChange(db, second, [picture(`p2-${nb.id}`, 'second')], []);
+    await db.items.update(nb.id, { recordings: [{ id: 'r', fileId: 'voice', name: 'x', createdAt: 1, durationMs: 5 }] } as Partial<Notebook>);
+    await syncDevice(db);
+    expect(inDrive('file_')).toBe(3);
+    return { db, nb, first: nb.pageIds[0]!, second };
+  };
+
+  it('keeps everything that is in use or in the trash, however long', async () => {
+    const { db, nb } = await physics();
+    await syncLater(db, 40);
+    await syncLater(db, 80);
+    await trashItems(db, [nb.id]);
+    await syncLater(db, 120);
+    await syncLater(db, 200);
+    expect(inDrive('file_')).toBe(3);
+    expect(inDrive('page_')).toBe(2);
+    expect(await db.files.count()).toBe(3);
+  });
+
+  it('removes the files of a deleted notebook after 30 days, not before', async () => {
+    const { purgeItems } = await import('../db/library');
+    const { db, nb } = await physics();
+    await purgeItems(db, [nb.id]);
+    await syncLater(db, 2);
+    await syncLater(db, 20);
+    expect(inDrive('file_')).toBe(3);
+    await syncLater(db, 33);
+    expect(inDrive('file_')).toBe(0);
+    expect(await db.files.count()).toBe(0);
+    await syncLater(db, 35);
+    expect(inDrive('file_')).toBe(0);
+  });
+
+  it('a deleted page, picture and recording go, the rest stays', async () => {
+    const { deletePage } = await import('../db/pages');
+    const { deleteRecording } = await import('../db/library');
+    const { db, nb, first, second } = await physics();
+    await deletePage(db, nb.id, second);
+    await deleteRecording(db, nb.id, 'r');
+    await syncLater(db, 2);
+    await syncLater(db, 33);
+    expect([inDrive(`page_${first}`), inDrive(`page_${second}`)]).toEqual([1, 0]);
+    expect([inDrive('file_photo'), inDrive('file_second'), inDrive('file_voice')]).toEqual([1, 0, 0]);
+    expect((await loadPage(db, first))!.strokes).toHaveLength(2);
+    expect(await db.pages.count()).toBe(1);
+    await applyStrokeChange(db, first, [], [`p1-${nb.id}`]);
+    await syncLater(db, 35);
+    await syncLater(db, 66);
+    expect(inDrive('file_')).toBe(0);
+    expect((await loadPage(db, first))!.strokes).toHaveLength(1);
+  });
+
+  it('a picture that is used again within the 30 days stays', async () => {
+    const { db, nb, first } = await physics();
+    await applyStrokeChange(db, first, [], [`p1-${nb.id}`]);
+    await syncLater(db, 2);
+    await applyStrokeChange(db, first, [picture('undone', 'photo')], []);
+    await syncLater(db, 33);
+    expect(inDrive('file_photo')).toBe(1);
+    // The 30 days start again when it is deleted again.
+    await applyStrokeChange(db, first, [], ['undone']);
+    await syncLater(db, 35);
+    await syncLater(db, 40);
+    expect(inDrive('file_photo')).toBe(1);
+  });
+
+  it('a file used by another notebook, or only on the clipboard, stays', async () => {
+    const { purgeItems } = await import('../db/library');
+    const { db, nb } = await physics();
+    const other = await createNotebook(db, 'Copy', null);
+    await applyStrokeChange(db, other.pageIds[0]!, [picture('copy', 'photo')], []);
+    await purgeItems(db, [nb.id]);
+    const engine = open(db);
+    engine.keepFiles(() => ['second']);
+    for (const f of files.values()) f.modifiedTime = new Date(1).toISOString();
+    await engine.freeSpace(false);
+    expect([inDrive('file_photo'), inDrive('file_second'), inDrive('file_voice')]).toEqual([1, 1, 0]);
+  });
+
+  it('"Free up space" counts first, then removes at once, also from the Drive trash', async () => {
+    const { purgeItems } = await import('../db/library');
+    const { db, nb } = await physics();
+    const other = await createNotebook(db, 'Chemistry', null);
+    await applyStrokeChange(db, other.pageIds[0]!, [stroke('chem')], []);
+    await purgeItems(db, [nb.id]);
+    const engine = open(db);
+    const found = await engine.freeSpace(true);
+    expect(found).toMatchObject({ files: 3, pages: 2, deviceBytes: 3000 });
+    expect(found.driveBytes).toBeGreaterThan(3000);
+    expect(inDrive('file_')).toBe(3);
+    expect(await engine.freeSpace(false)).toMatchObject({ files: 3, pages: 2, driveBytes: found.driveBytes });
+    expect([...files.values()].filter((f) => f.name.startsWith('file_') || f.trashed)).toEqual([]);
+    expect(await engine.freeSpace(true)).toMatchObject({ files: 0, pages: 0, driveBytes: 0 });
+    expect((await loadPage(db, other.pageIds[0]!))!.strokes).toHaveLength(1);
+    await syncDevice(db);
+    expect(inDrive('page_')).toBe(1);
+  });
+
+  it('another device that still used the file offline gives it back', async () => {
+    const { db: a, nb, first } = await physics();
+    const b = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    await syncDevice(b);
+    // On B, offline: the picture is copied to a new notebook. On A it is deleted and cleaned up.
+    const mine = await createNotebook(b, 'Mine', null);
+    await applyStrokeChange(b, mine.pageIds[0]!, [picture('on-b', 'photo')], []);
+    await applyStrokeChange(a, first, [], [`p1-${nb.id}`]);
+    const engine = open(a);
+    await engine.freeSpace(false);
+    expect(inDrive('file_photo')).toBe(0);
+    await syncDevice(b);
+    await syncDevice(b);
+    expect(inDrive('file_photo')).toBe(1);
+    await syncDevice(a);
+    expect(await a.files.get('photo')).toBeTruthy();
+    expect((await loadPage(a, mine.pageIds[0]!))!.strokes).toHaveLength(1);
+    // And it comes to rest: no second copy.
+    await syncLater(b, 2);
+    await syncLater(a, 2);
+    expect(inDrive('file_photo')).toBe(1);
+  });
+
+  it('a file just uploaded by another device, whose page is still on its way, stays', async () => {
+    const { db } = await physics();
+    const root = [...files.values()].find((f) => f.appProperties.noteboardRoot)!;
+    files.set('x', { id: 'x', name: 'file_fresh.pdf', parents: [root.id], mimeType: 'application/pdf', appProperties: { kind: 'file', fileId: 'fresh' }, data: new Uint8Array(5), modifiedTime: new Date().toISOString(), trashed: false });
+    await open(db).freeSpace(false);
+    expect(inDrive('file_fresh')).toBe(1);
+  });
+
+  it('without Google Drive, this device is tidied as well', async () => {
+    const { cleanUpOffline } = await import('./cleanup');
+    const { purgeItems } = await import('../db/library');
+    const db = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const nb = await createNotebook(db, 'N', null);
+    await db.files.bulkPut([file('photo'), file('kept')]);
+    const other = await createNotebook(db, 'M', null);
+    await applyStrokeChange(db, nb.pageIds[0]!, [picture('a1', 'photo')], []);
+    await applyStrokeChange(db, other.pageIds[0]!, [picture('a2', 'kept')], []);
+    await purgeItems(db, [nb.id]);
+    await cleanUpOffline(db);
+    expect(await db.files.count()).toBe(2);
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * DAY);
+    await cleanUpOffline(db);
+    spy.mockRestore();
+    expect(await db.files.toCollection().primaryKeys()).toEqual(['kept']);
+  });
+
+  it('deleting a shared notebook stops its link, also one made on another device', async () => {
+    const { createShare, listShares } = await import('../share/share');
+    const { purgeItems } = await import('../db/library');
+    const { db: a, nb } = await physics();
+    const other = await createNotebook(a, 'Still shared', null);
+    await syncDevice(a);
+    const drive = new DriveClient('test-token');
+    await createShare(a, drive, nb.id, new Map());
+    // As made by an older version: nothing on the copies says what they belong to.
+    for (const f of files.values()) delete f.appProperties.of;
+    await createShare(a, drive, nb.id, new Map());
+    const kept = await createShare(a, drive, other.id, new Map());
+    const b = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    await syncDevice(b);
+    await trashItems(b, [nb.id]);
+    await syncDevice(b);
+    expect(inDrive('share_')).toBe(3);
+    await purgeItems(b, [nb.id]);
+    await syncDevice(b);
+    expect([...files.values()].filter((f) => f.appProperties.kind === 'share').map((f) => f.id)).toEqual([kept.manifestId]);
+    await syncDevice(a);
+    expect((await listShares(a)).map((s) => s.itemId)).toEqual([other.id]);
   });
 });

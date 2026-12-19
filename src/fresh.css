@@ -1836,6 +1836,7 @@ button.paper-choice:hover:not(:disabled) {
 
 /* Another Google account, disconnecting, access ended */
 .account-choice { display: flex; flex-direction: column; gap: 12px; }
+.dialog-text + .dialog-text { margin-top: 10px !important; }
 .account-choice p, .dialog-text { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
 .account-choice ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .account-choice li { display: flex; gap: 10px; line-height: 1.4; overflow-wrap: anywhere; }

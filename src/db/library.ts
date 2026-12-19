@@ -392,5 +392,7 @@ export async function deleteRecording(db: NoteboardDB, notebookId: ID, recording
     item.recordings = (item.recordings ?? []).filter((r) => r.id !== recordingId);
     item.deletedRecordingIds = [...new Set([...(item.deletedRecordingIds ?? []), recordingId])];
   });
-  if (fileId) await db.files.delete(fileId);
+  // One that is in Google Drive is removed by the clean-up (sync/cleanup.ts); deleted only here, it
+  // would be downloaded again.
+  if (fileId && !(await db.sync.get(`file_${fileId}`))) await db.files.delete(fileId);
 }

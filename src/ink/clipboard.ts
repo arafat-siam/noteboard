@@ -25,6 +25,14 @@ export function getClip(): Clip | null {
   return current;
 }
 
+/** Pictures and PDFs that the clipboard refers to. */
+export function clipFiles(): string[] {
+  if (!current) return [];
+  const pages = current.kind === 'pages' ? current.pages : [];
+  const strokes = current.kind === 'ink' ? current.strokes : pages.flatMap((p) => p.strokes);
+  return [...strokes.map((s) => s.image?.fileId), ...pages.map((p) => p.background?.fileId)].filter((id): id is string => !!id);
+}
+
 export function setClip(clip: Clip): void {
   current = clip;
   try {

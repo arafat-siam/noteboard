@@ -2,7 +2,7 @@ import type { NoteboardDB } from '../db/db';
 import { notebookPages } from '../db/pages';
 import type { ID, LibraryItem, Notebook, Page } from '../model/types';
 import { compactPage, gzipJson, readJson } from '../sync/compact';
-import { DriveClient } from '../sync/drive';
+import { DriveClient, DriveError } from '../sync/drive';
 import { fromBase64, seal, toBase64, unseal } from './seal';
 
 /**
@@ -126,7 +126,7 @@ export async function createShare(
   const driveIds: string[] = [];
   const upload = async (name: string, data: Blob | Uint8Array, mime: string) => {
     const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
-    const file = await drive.createBinary(folderId, name, blob, mime, { kind: 'share' });
+    const file = await drive.createBinary(folderId, name, blob, mime, { kind: 'share', of: root.id });
     driveIds.push(file.id);
     await drive.makePublic(file.id);
     return file.id;
@@ -192,6 +192,32 @@ export async function stopShare(db: NoteboardDB, drive: DriveClient, manifestId:
     SHARES_KEY,
     shares.filter((s) => s.manifestId !== manifestId),
   );
+}
+
+/** Deleted items whose share links were already looked for. */
+const CHECKED_KEY = 'sharesOfDeletedChecked';
+
+/** A notebook or folder deleted for good takes its share links with it, also ones made on another device. */
+export async function stopSharesOfDeleted(db: NoteboardDB, drive: DriveClient): Promise<void> {
+  const deleted = (await db.items.filter((i) => i.deleted).primaryKeys()) as ID[];
+  const gone = new Set(deleted);
+  for (const record of (await listShares(db)).filter((s) => gone.has(s.itemId))) await stopShare(db, drive, record.manifestId);
+  const checked = new Set((await db.getMeta<ID[]>(CHECKED_KEY)) ?? []);
+  if (deleted.every((id) => checked.has(id))) return;
+  for (const file of await drive.listShareFiles()) {
+    const manifestOf = /^share_(.+)\.json\.gz$/.exec(file.name)?.[1];
+    const item = file.appProperties?.of ?? manifestOf;
+    if (!item || !gone.has(item)) continue;
+    // Links from older versions: only the list inside says which copies belong to them.
+    const old = !file.appProperties?.of && manifestOf ? await drive.downloadJson<ShareManifest>(file.id).catch((error: unknown) => {
+      if (error instanceof DriveError) throw error; // tried again next time
+      return null;
+    }) : null;
+    const copies = (old?.notebooks ?? []).flatMap((n) => (n.locked ? [] : Object.values(n.content.assets).map((a) => a.driveId)));
+    await drive.deleteFile(file.id);
+    for (const id of copies) await drive.deleteFile(id);
+  }
+  await db.setMeta(CHECKED_KEY, deleted);
 }
 
 // ---- Viewer side ---------------------------------------------------------------------------

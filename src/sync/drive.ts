@@ -5,6 +5,8 @@ export interface DriveFile {
   id: string;
   name: string;
   modifiedTime: string;
+  /** Bytes. */
+  size?: string;
   appProperties?: Record<string, string>;
 }
 
@@ -25,7 +27,7 @@ export class DriveError extends Error {
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const FILE_FIELDS = 'id,name,modifiedTime,appProperties';
+const FILE_FIELDS = 'id,name,modifiedTime,size,appProperties';
 const ROOT_FOLDER_NAME = 'Noteboard';
 
 /** Reads a publicly shared file without signing in (needs the app's public API key). */
@@ -99,12 +101,32 @@ export class DriveClient {
     return ((await created.json()) as { id: string }).id;
   }
 
-  async listFolder(folderId: string): Promise<DriveFile[]> {
+  listFolder(folderId: string, trashed = false): Promise<DriveFile[]> {
+    return this.list(`'${folderId}' in parents and trashed=${trashed}`);
+  }
+
+  /** Every file made for share links, in the "Noteboard shared links" folder. */
+  listShareFiles(): Promise<DriveFile[]> {
+    return this.list("appProperties has { key='kind' and value='share' } and trashed=false");
+  }
+
+  /** Is this file still there, and not in the Drive trash? */
+  async exists(fileId: string): Promise<boolean> {
+    try {
+      const res = await this.request(`${API}/files/${fileId}?fields=id,trashed`);
+      return !((await res.json()) as { trashed?: boolean }).trashed;
+    } catch (error) {
+      if (error instanceof DriveError && error.status === 404) return false;
+      throw error;
+    }
+  }
+
+  private async list(q: string): Promise<DriveFile[]> {
     const files: DriveFile[] = [];
     let pageToken: string | undefined;
     do {
       const params = new URLSearchParams({
-        q: `'${folderId}' in parents and trashed=false`,
+        q,
         fields: `nextPageToken,files(${FILE_FIELDS})`,
         pageSize: '1000',
         spaces: 'drive',
