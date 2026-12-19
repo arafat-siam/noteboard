@@ -10,7 +10,7 @@ import { clearRemovalQueue, expandLocalOnly, getLocalOnlyRoots, takeRemovalQueue
 import { hiddenChangesWaiting, syncHidden } from '../hidden/sync';
 import { filesInUse, GONE_FILES, HIDDEN_HERE, isHiddenTombstone, rescuePages, rescueUnsynced } from '../hidden/transfer';
 import { cleanUp, cleanupDue, filesMissing, heal, type Cleaned, type CleanupOptions } from './cleanup';
-import { stopSharesOfDeleted } from '../share/share';
+import { stopSharesOfDeleted, syncShares } from '../share/share';
 import { inParallel } from './pool';
 import { ensureToken, forgetToken, getToken, hasSession, isConfigured, wasConnected } from './auth';
 
@@ -75,6 +75,8 @@ const AUTO_SYNC_DELAY_MS = 4_000;
 const CHANGES_TOKEN = 'driveChangesToken';
 /** Even when the changes feed says nothing changed, list the folder this often. */
 const FULL_SYNC_EVERY_MS = 15 * 60_000;
+/** Share links made on other devices are looked for this often, and at launch. */
+const SHARES_EVERY_MS = 10 * 60_000;
 /** Files transferred at the same time. */
 const PARALLEL = 6;
 const PERIODIC_SYNC_MS = 60_000;
@@ -153,6 +155,7 @@ export class SyncEngine {
   private paused = readPaused();
   /** When the last complete sync finished (a full one is still done every so often). */
   private lastFullSync = 0;
+  private sharesSeen = 0;
   /** What is in the Noteboard folder: listed once, then kept up to date from the changes feed. */
   private listing: Map<string, DriveFile> | null = null;
   /** The sign-in whose Google account was already checked. */
@@ -520,6 +523,7 @@ export class SyncEngine {
     const db = this.db;
     this.listing = null;
     this.lastFullSync = 0;
+    this.sharesSeen = 0;
     await db.transaction('rw', [db.sync, db.meta, db.pages, db.files, db.vault], async () => {
       await db.sync.clear();
       await db.meta.bulkDelete(['driveRootId', CHANGES_TOKEN, 'libraryPushedRev', 'driveRemovalQueue']);
@@ -841,6 +845,10 @@ export class SyncEngine {
     // failure here only means that it is tried again next time.
     try {
       await stopSharesOfDeleted(db, drive);
+      if (Date.now() - this.sharesSeen > SHARES_EVERY_MS) {
+        await syncShares(db, drive);
+        this.sharesSeen = Date.now();
+      }
       await this.tidy(drive);
     } catch (error) {
       if (error instanceof DriveAuthError) throw error;

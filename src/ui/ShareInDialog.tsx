@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { createShareKey, removeShareKey, savedShareKey, shareKeyStatus, type ShareKeyStatus } from '../sync/shareKey';
 import { Modal } from './Dialogs';
 import { Icon } from './Icon';
+import { ShortcutSteps } from './ShortcutSteps';
 
 function CopyRow({ label, value, secret }: { label: string; value: string; secret?: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -88,24 +89,7 @@ export function ShareInDialog({ onClose }: { onClose: () => void }) {
         </p>
       )}
       {status?.on && key && (
-        <details className="sharein-steps">
-          <summary>How to set up the shortcut</summary>
-          <ol>
-            <li>Open the Shortcuts app and tap +. Tap the name at the top, choose Rename and type “Add to Noteboard”.</li>
-            <li>
-              Tap the information button (i) and turn on “Show in Share Sheet”. Return, tap the input types in the first block, choose Clear, and select only “PDFs”.
-            </li>
-            <li>
-              Add the action “Get Contents of URL” and paste the address. Open its options: Method “POST”, Request Body “JSON”. Add a text field <b>key</b> with your key, and a text field{' '}
-              <b>name</b> with the variable “Shortcut Input”. Tap that variable and choose “Name”.
-            </li>
-            <li>
-              Add the action “Get Dictionary Value”. Set it to get the value for <b>upload</b> in “Contents of URL”.
-            </li>
-            <li>Add “Get Contents of URL” again, with “Dictionary Value” as its address. Method “PUT”, Request Body “File”, and as the file “Shortcut Input”.</li>
-            <li>Add the action “Show Notification” and type “Added to Noteboard”. Tap Done.</li>
-          </ol>
-        </details>
+        <ShortcutSteps address={<CopyRow label="Address" value={address} />} copy={<CopyRow label="Key" value={key} secret />} />
       )}
       {error && (
         <p className="form-error" role="alert">

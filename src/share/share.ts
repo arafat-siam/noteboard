@@ -65,9 +65,15 @@ export interface ShareRecord {
   createdAt: number;
   link: string;
   allowDownload?: boolean;
+  /** Drive's time of the manifest this record was read from (syncShares). */
+  modified?: string;
 }
 
-const SHARES_KEY = 'shares';
+export const SHARES_KEY = 'shares';
+
+/** Changes the list in one go, as the sync may change it at the same time. */
+const updateShares = (db: NoteboardDB, change: (shares: ShareRecord[]) => ShareRecord[]) =>
+  db.transaction('rw', db.meta, async () => db.setMeta(SHARES_KEY, change(await listShares(db))));
 
 export async function listShares(db: NoteboardDB): Promise<ShareRecord[]> {
   return (await db.getMeta<ShareRecord[]>(SHARES_KEY)) ?? [];
@@ -179,7 +185,7 @@ export async function createShare(
     };
     const manifestId = await upload(`share_${root.id}.json.gz`, await gzipJson(manifest), 'application/gzip');
     const record: ShareRecord = { itemId, name: root.name, kind: root.kind, manifestId, driveIds, createdAt: Date.now(), link: shareLink(manifestId), allowDownload };
-    await db.setMeta(SHARES_KEY, [...(await listShares(db)), record]);
+    await updateShares(db, (all) => [...all.filter((s) => s.manifestId !== manifestId), record]);
     return record;
   } catch (error) {
     // Don't leave half a share public.
@@ -192,10 +198,7 @@ export async function createShare(
 export async function setShareDownload(db: NoteboardDB, drive: DriveClient, manifestId: string, allowDownload: boolean): Promise<void> {
   const manifest = await drive.downloadJson<ShareManifest>(manifestId);
   await drive.updateJson(manifestId, { ...manifest, allowDownload });
-  await db.setMeta(
-    SHARES_KEY,
-    (await listShares(db)).map((s) => (s.manifestId === manifestId ? { ...s, allowDownload } : s)),
-  );
+  await updateShares(db, (all) => all.map((s) => (s.manifestId === manifestId ? { ...s, allowDownload } : s)));
 }
 
 /** Stops a share: its files are deleted from Drive, so the link stops working at once. */
@@ -203,10 +206,60 @@ export async function stopShare(db: NoteboardDB, drive: DriveClient, manifestId:
   const shares = await listShares(db);
   const record = shares.find((s) => s.manifestId === manifestId);
   for (const id of record?.driveIds ?? [manifestId]) await drive.deleteFile(id);
-  await db.setMeta(
-    SHARES_KEY,
-    shares.filter((s) => s.manifestId !== manifestId),
-  );
+  await updateShares(db, (all) => all.filter((s) => s.manifestId !== manifestId));
+}
+
+const MANIFEST = /^share_(.+)\.json\.gz$/;
+
+/**
+ * Links made, changed or stopped on other devices: the list is compared with the files in Drive,
+ * so that every device shows what is shared and can stop it. One small request when nothing changed.
+ */
+export async function syncShares(db: NoteboardDB, drive: DriveClient): Promise<void> {
+  const started = Date.now();
+  const before = new Map((await listShares(db)).map((s) => [s.manifestId, s]));
+  const files = await drive.listShareFiles();
+  const manifests = files.flatMap((f) => {
+    const itemId = f.appProperties?.of ?? MANIFEST.exec(f.name)?.[1];
+    return MANIFEST.test(f.name) && itemId ? [{ file: f, itemId }] : [];
+  });
+  const read: ShareRecord[] = [];
+  for (const { file, itemId } of manifests) {
+    const known = before.get(file.id);
+    if (known?.modified === file.modifiedTime) continue;
+    const m = await drive.downloadJson<ShareManifest>(file.id).catch((error: unknown) => {
+      if (error instanceof DriveError && error.status === 404) return null; // stopped just now
+      throw error;
+    });
+    if (!m) continue;
+    // The manifest names the copies of pictures and PDFs, except in locked notebooks. Those are
+    // found by the item they belong to, when this is its only link.
+    const copies = m.notebooks.flatMap((n) => (n.locked ? [] : Object.values(n.content.assets).map((a) => a.driveId)));
+    const only = manifests.filter((x) => x.itemId === itemId).length === 1;
+    const ofItem = only ? files.filter((f) => f.appProperties?.of === itemId).map((f) => f.id) : [];
+    read.push({
+      itemId,
+      name: m.name,
+      kind: m.kind,
+      manifestId: file.id,
+      driveIds: known?.driveIds ?? [...new Set([file.id, ...copies, ...ofItem])],
+      createdAt: known?.createdAt ?? m.sharedAt,
+      link: known?.link ?? shareLink(file.id),
+      allowDownload: !!m.allowDownload,
+      modified: file.modifiedTime,
+    });
+  }
+  const there = new Set(manifests.map((x) => x.file.id));
+  // Stopped elsewhere. One made while this was running is not in the answer yet.
+  const gone = (s: ShareRecord) => !there.has(s.manifestId) && before.has(s.manifestId) && s.createdAt < started;
+  if (!read.length && ![...before.values()].some(gone)) return;
+  const fresh = new Map(read.map((r) => [r.manifestId, r]));
+  await updateShares(db, (all) => {
+    const here = new Set(all.map((s) => s.manifestId));
+    // One that this device stopped meanwhile does not come back.
+    const added = read.filter((r) => !here.has(r.manifestId) && !before.has(r.manifestId));
+    return [...all.filter((s) => !gone(s)).map((s) => fresh.get(s.manifestId) ?? s), ...added];
+  });
 }
 
 /** Deleted items whose share links were already looked for. */

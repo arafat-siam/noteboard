@@ -1440,3 +1440,38 @@ describe('PDFs from the "Add to Noteboard" shortcut', () => {
     expect(propertyText('Lecture.pdf')).toBe('Lecture.pdf');
   });
 });
+
+describe('share links on other devices', () => {
+  it('appear, change and disappear there, and can be stopped from there', async () => {
+    const { createShare, listShares, setShareDownload, stopShare, syncShares } = await import('../share/share');
+    const drive = new DriveClient('test-token');
+    const a = new NoteboardDB(`la-${crypto.randomUUID()}`);
+    const b = new NoteboardDB(`lb-${crypto.randomUUID()}`);
+    const nb = await createNotebook(a, 'Physics', null);
+    await a.files.put({ id: 'pic', name: 'p', mime: 'image/png', size: 3, data: new Blob(['PIC']), createdAt: 1, uploaded: 0 });
+    await applyStrokeChange(a, nb.pageIds[0]!, [{ ...stroke('img'), tool: 'image', image: { fileId: 'pic' } } as Stroke], []);
+    const first = await createShare(a, drive, nb.id, new Map());
+    const shareFiles = () => [...files.values()].filter((f) => f.appProperties.kind === 'share').length;
+    expect(shareFiles()).toBe(2);
+
+    await syncDevice(b);
+    expect(await listShares(b)).toMatchObject([{ itemId: nb.id, manifestId: first.manifestId, name: 'Physics', allowDownload: false }]);
+    await setShareDownload(a, drive, first.manifestId, true);
+    await syncShares(b, drive);
+    expect((await listShares(b))[0]!.allowDownload).toBe(true);
+
+    // Stopped on the other device: the copies go too, and the first device notices.
+    await stopShare(b, drive, first.manifestId);
+    expect(shareFiles()).toBe(0);
+    await syncShares(a, drive);
+    expect(await listShares(a)).toEqual([]);
+
+    // Nothing changed: the list only, no downloads.
+    const second = await createShare(a, drive, nb.id, new Map());
+    await syncShares(a, drive);
+    const spy = vi.spyOn(drive, 'downloadJson');
+    await syncShares(a, drive);
+    expect(spy).not.toHaveBeenCalled();
+    expect((await listShares(a)).map((s) => s.manifestId)).toEqual([second.manifestId]);
+  });
+});

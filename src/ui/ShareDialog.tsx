@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { MenuItem } from './Menu';
 import { GOOGLE_API_KEY } from '../config';
 import { db } from '../db/db';
 import type { LibraryItem, Notebook } from '../model/types';
 import { checkNotebookPasscode, sessionPasscode } from '../security/notebookLock';
-import { createShare, listShares, lockedNotebooksIn, setShareDownload, stopShare, type ShareRecord } from '../share/share';
+import { createShare, listShares, lockedNotebooksIn, setShareDownload, stopShare, syncShares, type ShareRecord } from '../share/share';
 import { getToken, signIn } from '../sync/auth';
 import { DriveClient } from '../sync/drive';
 import { Modal } from './Dialogs';
@@ -30,8 +32,14 @@ function DownloadSwitch({ on, busy, onChange }: { on: boolean; busy?: boolean; o
   );
 }
 
+/** The menu entry: says whether there is a link already. */
+export function ShareMenuItem({ itemId, onClick }: { itemId: string; onClick: () => void }) {
+  const shared = useLiveQuery(async () => (await listShares(db)).some((s) => s.itemId === itemId), [itemId]);
+  return <MenuItem icon="link" label={shared ? 'Manage shared link' : 'Share by link'} onClick={onClick} />;
+}
+
 /** One link: copy, send, or stop sharing. */
-function LinkRow({ record, onStopped, onChanged }: { record: ShareRecord; onStopped: () => void; onChanged: () => void }) {
+function LinkRow({ record }: { record: ShareRecord }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
@@ -62,7 +70,6 @@ function LinkRow({ record, onStopped, onChanged }: { record: ShareRecord; onStop
             if (!token) return alert('Connect Google Drive from the account menu, then try again.');
             setBusy(true);
             void stopShare(db, new DriveClient(token), record.manifestId)
-              .then(onStopped)
               .catch(() => alert('Could not stop sharing. Check the internet connection and try again.'))
               .finally(() => setBusy(false));
           }}
@@ -78,7 +85,6 @@ function LinkRow({ record, onStopped, onChanged }: { record: ShareRecord; onStop
           if (!token) return alert('Connect Google Drive from the account menu, then try again.');
           setBusy(true);
           void setShareDownload(db, new DriveClient(token), record.manifestId, on)
-            .then(onChanged)
             .catch(() => alert('This could not be changed. Check the internet connection and try again.'))
             .finally(() => setBusy(false));
         }}
@@ -93,16 +99,19 @@ function LinkRow({ record, onStopped, onChanged }: { record: ShareRecord; onStop
  * Locked notebooks are encrypted with their passcode, so viewers must know it.
  */
 export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
-  const [shares, setShares] = useState<ShareRecord[] | null>(null);
+  const shares = useLiveQuery(async () => (await listShares(db)).filter((s) => s.itemId === item.id), [item.id]);
+  /** There is a link, and the user wants another one. */
+  const [another, setAnother] = useState(false);
   const [locked, setLocked] = useState<Notebook[]>([]);
   const [passcodes, setPasscodes] = useState<Record<string, string>>({});
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [allowDownload, setAllowDownload] = useState(false);
-  const reload = () => void listShares(db).then((all) => setShares(all.filter((s) => s.itemId === item.id)));
 
   useEffect(() => {
-    reload();
+    // A link made or stopped on another device a moment ago.
+    const token = getToken();
+    if (token) void syncShares(db, new DriveClient(token)).catch(() => undefined);
     void lockedNotebooksIn(db, item.id).then((list) => {
       setLocked(list);
       setPasscodes(Object.fromEntries(list.map((n) => [n.id, sessionPasscode(n.id) ?? ''])));
@@ -122,7 +131,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
     setProgress('Starting');
     try {
       await createShare(db, new DriveClient(token), item.id, codes, setProgress, allowDownload);
-      reload();
+      setAnother(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sharing failed. Please try again.');
     } finally {
@@ -138,11 +147,27 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
           Sharing by link needs a one-time setup (a free Google API key). Follow docs/SHARING_SETUP.md, then this button
           works.
         </p>
+      ) : !shares ? null : shares.length > 0 && !another ? (
+        <>
+          <p className="settings-hint">
+            {item.kind === 'folder' ? 'This folder' : 'This notebook'} is shared. Anyone with the link can view the copy made on the date shown below, but cannot edit it.
+          </p>
+          {shares
+            .slice()
+            .reverse()
+            .map((r) => (
+              <LinkRow key={r.manifestId} record={r} />
+            ))}
+          <p className="settings-hint">Changes made after that date are not included. To share them, create another link. The links above keep working until you stop them.</p>
+          <button className="secondary wide-button" onClick={() => setAnother(true)}>
+            <Icon name="plus" size={18} /> Create another link
+          </button>
+        </>
       ) : (
         <>
           <p className="settings-hint">
             Anyone with the link can view a copy of {what} as it is now. They cannot edit it, and later changes are not
-            included: share again for a new copy.
+            included.
           </p>
           {locked.length > 0 && (
             <div className="share-locked">
@@ -173,23 +198,17 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
             </button>
           ) : (
             <button className="primary wide-button" disabled={!!progress} onClick={() => void create()}>
-              <Icon name="link" size={18} /> {progress ?? (shares?.length ? 'Create a new link' : 'Create link')}
+              <Icon name="link" size={18} /> {progress ?? 'Create link'}
             </button>
-          )}
-          {!!shares?.length && (
-            <>
-              <div className="field-label">Links</div>
-              {shares
-                .slice()
-                .reverse()
-                .map((r) => (
-                  <LinkRow key={r.manifestId} record={r} onStopped={reload} onChanged={reload} />
-                ))}
-            </>
           )}
         </>
       )}
       <div className="modal-actions">
+        {another && (
+          <button onClick={() => setAnother(false)} disabled={!!progress}>
+            Back
+          </button>
+        )}
         <button onClick={onClose}>Done</button>
       </div>
     </Modal>

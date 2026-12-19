@@ -1985,7 +1985,24 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
 .sharein-copy > span { flex: none; width: 58px; color: var(--muted); }
 .sharein-copy code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .sharein-copy button { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; }
-.sharein-steps { margin-bottom: 12px; font-size: 14px; line-height: 1.5; }
-.sharein-steps summary { min-height: 40px; line-height: 40px; font-weight: 600; cursor: pointer; }
-.sharein-steps ol { margin: 0; padding-left: 22px; }
-.sharein-steps li { margin-bottom: 8px; }
+.modal:has(> .sharein-steps) { width: min(600px, 100%); }
+.sharein-steps { margin-bottom: 14px; font-size: 15px; line-height: 1.5; }
+.sharein-steps h3 { margin: 18px 0 4px; font-size: 16px; font-weight: 650; }
+.sharein-steps > p { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
+.sharein-step { border-top: 1px solid var(--hairline); }
+.sharein-step summary { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 0; font-weight: 600; cursor: pointer; list-style: none; }
+.sharein-step summary::-webkit-details-marker { display: none; }
+.sharein-step summary small { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+.sharein-n { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--fill-strong); font-size: 14px; }
+.sharein-step[open] .sharein-n { background: var(--accent); color: var(--surface); }
+.sharein-step :is(ol, ul) { margin: 0 0 12px; padding-left: 62px; }
+.sharein-step li { margin-bottom: 8px; padding-left: 2px; }
+.sharein-step li .sharein-copy { margin-top: 6px; }
+.sharein-step li code, .sharein-check code { padding: 1px 6px; border-radius: 6px; background: var(--fill); }
+.sharein-step li .sharein-copy code { padding: 0; background: none; }
+.sharein-check { margin: 0 0 16px 40px; padding: 10px 14px; border-radius: 12px; background: var(--fill); font-size: 14px; }
+@media (max-width: 560px) {
+  .sharein-step :is(ol, ul) { padding-left: 24px; }
+  .sharein-check { margin-left: 0; }
+}
+.share-link { margin: 12px 0; }

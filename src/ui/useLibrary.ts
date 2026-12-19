@@ -1,4 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
+import { listShares } from '../share/share';
 import { useMemo } from 'react';
 import { db } from '../db/db';
 import { isVisible } from '../db/library';
@@ -17,11 +18,14 @@ export interface LibraryState {
   localOnly: Set<ID>;
   /** The items the user marked themselves. */
   localOnlyRoots: Set<ID>;
+  /** Items with a share link. */
+  shared: Set<ID>;
 }
 
 export function useLibrary(): LibraryState | undefined {
   const items = useLiveQuery(() => db.items.toArray(), []);
   const roots = useLiveQuery(async () => new Set((await db.getMeta<ID[]>('localOnlyIds')) ?? []), []);
+  const links = useLiveQuery(() => listShares(db), []);
   return useMemo(() => {
     if (!items) return undefined;
     const byId = new Map(items.map((i) => [i.id, i]));
@@ -36,8 +40,8 @@ export function useLibrary(): LibraryState | undefined {
       .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0));
     const localOnlyRoots = roots ?? new Set<ID>();
     const localOnly = expandLocalOnly(items, localOnlyRoots);
-    return { all: items, byId, visible, folders, tags, trashed, localOnly, localOnlyRoots };
-  }, [items, roots]);
+    return { all: items, byId, visible, folders, tags, trashed, localOnly, localOnlyRoots, shared: new Set((links ?? []).map((s) => s.itemId)) };
+  }, [items, roots, links]);
 }
 
 /** Runs a library action, reports failures, and schedules a Drive sync. */

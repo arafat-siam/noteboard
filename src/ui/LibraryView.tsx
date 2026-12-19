@@ -36,7 +36,7 @@ import { createMonthPlanner, plannerMonth } from '../ink/planner';
 import { TemplateDialog } from './TemplateDialog';
 import { onIndexChange } from '../search/indexer';
 import { NotebookLockDialog, UnlockNotebook } from './NotebookLockDialogs';
-import { ShareDialog } from './ShareDialog';
+import { ShareDialog, ShareMenuItem } from './ShareDialog';
 import { HideDialog } from './HiddenNotes';
 import { hiddenIsOpen, unhideItems } from '../hidden';
 import { PageThumbnail } from './PageManager';
@@ -728,6 +728,11 @@ function Tile(props: {
                 <Icon name="tablet" size={14} />
               </span>
             )}
+            {props.library.shared.has(item.id) && (
+              <span className="local-badge" role="img" title="Shared by link" aria-label="Shared by link">
+                <Icon name="link" size={14} />
+              </span>
+            )}
             {item.name}
           </div>
           <div className="tile-sub">
@@ -883,7 +888,7 @@ function ItemMenu(props: {
             <MenuItem icon="move" label="Move to folder" onClick={run(() => props.onDialog({ kind: 'move', ids: [item.id] }))} />
             <MenuSeparator />
             {item.kind === 'notebook' && <MenuItem icon="download" label="Export as PDF" onClick={run(() => void props.onExportPdf(item))} />}
-            {!hiddenIsOpen() && <MenuItem icon="link" label="Share view-only link" onClick={run(() => props.onDialog({ kind: 'share', item }))} />}
+            {!hiddenIsOpen() && <ShareMenuItem itemId={item.id} onClick={run(() => props.onDialog({ kind: 'share', item }))} />}
             {item.kind === 'notebook' && (
               <MenuItem icon="lock" label={item.lock ? 'Passcode settings' : 'Lock with passcode'} onClick={run(() => props.onDialog({ kind: 'lock', item }))} />
             )}

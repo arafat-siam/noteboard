@@ -10,7 +10,7 @@ import { UnlockNotebook } from './NotebookLockDialogs';
 import { isNotebookUnlocked, notebookClosed } from '../security/notebookLock';
 import { PageOptions } from './PageOptions';
 import { PageSizeDialog } from './PageSizePicker';
-import { ShareDialog } from './ShareDialog';
+import { ShareDialog, ShareMenuItem } from './ShareDialog';
 import { RecordingsButton } from './RecordingsPanel';
 import { describeSize } from '../model/pageSizes';
 import { PageManager } from './PageManager';
@@ -1270,7 +1270,7 @@ export function NotebookEditor({
                   <MenuItem icon="pages" label="Export selected pages" onClick={() => { close(); setExporting({}); }} />
                   <MenuItem icon="image" label="Export current page as image" onClick={() => { close(); void exportVisiblePagePng(); }} />
                   {!hiddenIsOpen() && <MenuSeparator />}
-                  {!hiddenIsOpen() && <MenuItem icon="link" label="Share view-only link" onClick={() => { close(); setSharing(true); }} />}
+                  {!hiddenIsOpen() && <ShareMenuItem itemId={notebook.id} onClick={() => { close(); setSharing(true); }} />}
                 </>
               )}
             >
