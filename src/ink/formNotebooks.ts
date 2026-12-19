@@ -32,7 +32,7 @@ import {
   type FormId,
   type LinkedFormId,
 } from './forms';
-import { atScale, changeHeadings, headingKind, isPrinted, layoutScale, listOf, maxRows, rowName, rowsOf, titleOf, withHeadings, type FormRow } from './formEdit';
+import { atScale, changeHeadings, filledRows, headingKind, isPrinted, layoutScale, listOf, maxRows, moveRow, renumbered, rowName, rowsOf, titleOf, withHeadings, type FormRow } from './formEdit';
 
 /** Making notebooks and pages from the templates in forms.ts, and adding to them later. */
 
@@ -210,7 +210,7 @@ const opens = (page: Page, ids: Set<ID>) => page.strokes.some((s) => isPrinted(s
  */
 function pagesOf(row: FormRow, rows: FormRow[], listId: ID, pages: Page[]): Page[] {
   const own = new Set(row.pageIds);
-  const others = new Set(rows.filter((r) => r !== row).flatMap((r) => r.pageIds));
+  const others = new Set(rows.filter((r) => r.index !== row.index).flatMap((r) => r.pageIds));
   const mine = (p: Page) => p.id !== listId && !others.has(p.id) && listOf(p.strokes)?.kind !== row.kind;
   if (row.kind === 'chapter' || row.kind === 'type') return pages.filter((p) => mine(p) && (own.has(p.id) || opens(p, own)));
   const out: Page[] = [];
@@ -244,6 +244,8 @@ export interface RowContent {
   written: number;
   /** Pages that are not on this device yet, so it cannot tell. */
   unknown: number;
+  /** Rows after it get a new number. */
+  later: boolean;
 }
 /** What deleting a row would delete. */
 export async function rowContent(db: NoteboardDB, pageId: ID, index: number): Promise<RowContent | null> {
@@ -252,10 +254,35 @@ export async function rowContent(db: NoteboardDB, pageId: ID, index: number): Pr
   const { row, pages, notebook, all } = found;
   const unknown = row.pageIds.filter((id) => notebook.pageIds.includes(id) && !all.some((p) => p.id === id)).length;
   const written = pages.filter((p) => !!p.background || p.strokes.some((s) => !isPrinted(s))).length;
-  return { row, pages: pages.length + unknown, written, unknown };
+  return { row, pages: pages.length + unknown, written, unknown, later: filledRows(found.page.strokes).some((r) => r.index > index) };
 }
 
-/** Deletes a row with its pages and what is written in the row. The numbers of the others stay. */
+/** Moves rows to new places: `to` gives the new place of each (from 0). Their pages show the new numbers. */
+async function moveRows(db: NoteboardDB, pageId: ID, to: (row: FormRow, position: number) => number): Promise<void> {
+  const page = await loadPage(db, pageId);
+  const notebook = page && (await db.items.get(page.notebookId));
+  if (!page || notebook?.kind !== 'notebook') return;
+  const rows = rowsOf(page.strokes);
+  const moving = filledRows(page.strokes).map((row, i) => ({ row, to: to(row, i) })).filter((m) => m.to !== m.row.index);
+  if (!moving.length) return;
+  const k = layoutScale(page.strokes);
+  const changes = moving.map((m) => moveRow(m.row, m.to, k));
+  await applyStrokeChange(db, pageId, changes.flatMap((c) => c.added), changes.flatMap((c) => c.removedIds));
+  if (moving[0]!.row.kind === 'exam') return;
+  const type = listOf(page.strokes)!.type;
+  const all = (await loadPages(db, notebook.pageIds)).filter((p): p is Page => !!p);
+  for (const m of moving) {
+    for (const p of pagesOf(m.row, rows, pageId, all)) {
+      const { added, removedIds } = renumbered(p.strokes, m.row.kind, m.row.index, m.to, type);
+      if (added.length) await applyStrokeChange(db, p.id, added, removedIds);
+    }
+  }
+}
+
+/** Closes the empty places between the rows and numbers them 1, 2, 3 … */
+export const closeGaps = (db: NoteboardDB, pageId: ID) => db.transaction('rw', everything(db), () => moveRows(db, pageId, (_, position) => position));
+
+/** Deletes a row with its pages and what is written in the row. The rows after it move up and get new numbers. */
 export async function deleteFormRow(db: NoteboardDB, pageId: ID, index: number): Promise<boolean> {
   return db.transaction('rw', everything(db), async () => {
     const found = await readRow(db, pageId, index);
@@ -276,6 +303,8 @@ export async function deleteFormRow(db: NoteboardDB, pageId: ID, index: number):
         if (p.strokes.some((s) => dead(s) && isPrevious(s))) await reprint(db, p.id, isPrevious, previous ? previousProblem(previous) : []);
       }
     }
+    // In a syllabus, places that were left empty on purpose stay.
+    await moveRows(db, pageId, (r, position) => (r.kind !== 'exam' ? position : r.index > index ? r.index - 1 : r.index));
     return true;
   });
 }

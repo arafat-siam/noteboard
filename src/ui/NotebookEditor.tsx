@@ -32,7 +32,7 @@ import { History } from '../ink/history';
 import { flatten } from '../ink/selection';
 import { PromptDialog } from './Dialogs';
 import { TemplateDialog } from './TemplateDialog';
-import { addFormPage, addToForm, deleteFormRow, renameFormRow, rowContent, shareHeadings } from '../ink/formNotebooks';
+import { addFormPage, addToForm, closeGaps, deleteFormRow, renameFormRow, rowContent, shareHeadings } from '../ink/formNotebooks';
 import { changeHeadings, headingKind, type WantedHeading } from '../ink/formEdit';
 import { EditTemplateDialog, isEditableTemplate } from './EditTemplateDialog';
 import { addKeeper } from '../sync/keep';
@@ -1136,6 +1136,12 @@ export function NotebookEditor({
       .run(job)
       .then(() => sync.syncSoon())
       .catch(() => setNotice('The template could not be changed. Please try again.'));
+  /** Rows move with the writing in them, so older undo steps of that page no longer fit. */
+  const moveFormRows = (pageId: string, job: () => Promise<unknown>) =>
+    templateEdit(async () => {
+      await job();
+      history.forgetPages([pageId]);
+    });
   const onFormAction = async ({ action, pageId, index }: FormAction) => {
     if (action === 'edit') {
       const page = await loadPage(db, pageId);
@@ -1144,7 +1150,7 @@ export function NotebookEditor({
     }
     const content = await rowContent(db, pageId, index);
     if (!content) return;
-    const { row, pages, written, unknown } = content;
+    const { row, pages, written, unknown, later } = content;
     if (action === 'rename') {
       setRenamingRow({ pageId, index, name: row.name });
       return;
@@ -1155,9 +1161,10 @@ export function NotebookEditor({
       written ? `${written === pages ? (pages === 1 ? 'It has' : 'All of them have') : `${written} of them ${written === 1 ? 'has' : 'have'}`} writing on ${written === 1 ? 'it' : 'them'}.` : pages && !unknown ? `There is no writing on ${pages === 1 ? 'it' : 'them'}.` : '',
       unknown ? `${unknown} of them ${unknown === 1 ? 'is' : 'are'} not on this device yet and may have writing.` : '',
       row.ink.length ? 'Your writing in this row will be deleted as well.' : '',
-      pages || row.ink.length ? 'This cannot be undone.' : '',
+      later ? `The ${{ chapter: 'chapters', topic: 'topics', exam: 'topics', type: 'types', problem: 'problems' }[row.kind]} after it will move up${row.kind === 'exam' ? '' : ' and get new numbers'}.` : '',
+      pages || row.ink.length || later ? 'This cannot be undone.' : '',
     ].filter(Boolean);
-    if (confirm(`Delete ${what}?${details.length ? `\n\n${details.join(' ')}` : ''}`)) templateEdit(() => deleteFormRow(db, pageId, index));
+    if (confirm(`Delete ${what}?${details.length ? `\n\n${details.join(' ')}` : ''}`)) moveFormRows(pageId, () => deleteFormRow(db, pageId, index));
   };
   const onFormActionRef = useRef(onFormAction);
   onFormActionRef.current = onFormAction;
@@ -1523,6 +1530,7 @@ export function NotebookEditor({
           page={editingTemplate}
           onSave={(headings, everywhere) => void saveHeadings(editingTemplate.id, headings, everywhere)}
           onRow={(action) => void onFormAction(action)}
+          onCloseGaps={() => moveFormRows(editingTemplate.id, () => closeGaps(db, editingTemplate.id))}
           onClose={() => setEditingTemplate(null)}
         />
       )}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { canAddHeadings, canName, headingKind, listOf, readHeadings, rowsOf, type FormRow, type WantedHeading } from '../ink/formEdit';
+import { canAddHeadings, canName, hasGaps, headingKind, listOf, readHeadings, rowsOf, type FormRow, type WantedHeading } from '../ink/formEdit';
 import type { FormAction } from '../ink/links';
 import type { Page } from '../model/types';
 import { Modal } from './Dialogs';
@@ -24,6 +24,8 @@ export function EditTemplateDialog(props: {
   page: Page;
   onSave: (headings: WantedHeading[], everywhere: boolean) => void;
   onRow: (action: FormAction) => void;
+  /** Close the empty places between the rows. */
+  onCloseGaps: () => void;
   onClose: () => void;
 }) {
   const { page, onClose } = props;
@@ -72,6 +74,17 @@ export function EditTemplateDialog(props: {
                 </button>
               </div>
             ))}
+            {hasGaps(page.strokes) && (
+              <button
+                className="form-edit-add"
+                onClick={() => {
+                  onClose();
+                  props.onCloseGaps();
+                }}
+              >
+                <Icon name="list" size={18} /> {list.kind === 'exam' ? 'Close the empty spaces' : 'Close the empty spaces and renumber'}
+              </button>
+            )}
             {emptyRow && (
               <button className="form-edit-add" onClick={() => act('rename', emptyRow)}>
                 <Icon name="plus" size={18} /> Add topic

@@ -16,7 +16,8 @@ import {
   SECTIONS,
   typePage,
 } from './forms';
-import { scaleStrokeXY, strokeBounds, type Point, type Rect } from './geometry';
+import { newId } from '../model/types';
+import { scaleStrokeXY, strokeBounds, translateStroke, type Point, type Rect } from './geometry';
 import { INK, line, MARGIN as M, RIGHT } from './printed';
 import { isPlannerLayout } from './selection';
 import { paddingFor } from './text';
@@ -139,6 +140,49 @@ export function rowName(kind: RowKind, index: number, name: string): Stroke[] {
     : kind === 'exam' ? examTopic(index, name)
     : [];
   return all.filter((s) => s.text?.content && !s.text.bold && !s.link);
+}
+
+/** Rows with something in them (a syllabus also has empty ones). */
+export const filledRows = (strokes: Stroke[]) => rowsOf(strokes).filter((r) => r.kind !== 'exam' || r.name || r.ink.length);
+/** Whether there are empty places between the rows. */
+export const hasGaps = (strokes: Stroke[]) => filledRows(strokes).some((r, i) => r.index !== i);
+
+/** Moves a row to another place in the list, with the writing in it, and gives it that number. */
+export function moveRow(row: FormRow, to: number, k: number): { added: Stroke[]; removedIds: ID[] } {
+  const a = ROWS[row.kind].rect(row.index);
+  const b = ROWS[row.kind].rect(to);
+  const items = [...row.printed, ...row.ink];
+  return {
+    added: items.map((s) => {
+      const moved = translateStroke(s, (b.x - a.x) * k, (b.y - a.y) * k, newId());
+      const number = isPrinted(s) && s.text?.bold && !s.link && /^(\d+\.)?\d+$/.exec(s.text.content);
+      return number ? { ...moved, text: { ...s.text!, content: `${number[1] ?? ''}${to + 1}` } } : moved;
+    }),
+    removedIds: items.map((s) => s.id),
+  };
+}
+
+/** The printed items of a row's page that show its old number, with the new one. */
+export function renumbered(strokes: Stroke[], kind: RowKind, from: number, to: number, type: number): { added: Stroke[]; removedIds: ID[] } {
+  const swap = (content: string): string => {
+    const [a, b] = [from + 1, to + 1];
+    if (kind === 'chapter') return content.replace(new RegExp(`^Chapter ${a}(?=:|$)`), `Chapter ${b}`);
+    if (kind === 'topic') return content === `Topic ${a}` ? `Topic ${b}` : content;
+    if (kind === 'problem') return content === `Problem ${type + 1}.${a}` ? `Problem ${type + 1}.${b}` : content;
+    if (kind === 'type') return content === `Type ${a}` ? `Type ${b}` : content.replace(new RegExp(`^(Problem )?${a}\\.(?=\\d+$)`), `$1${b}.`);
+    return content;
+  };
+  const added: Stroke[] = [];
+  const removedIds: ID[] = [];
+  for (const s of strokes) {
+    if (!isPrinted(s) || !s.text?.content) continue;
+    const content = swap(s.text.content);
+    const addsHere = kind === 'type' && s.link?.kind === 'add' && s.link.what === 'problem';
+    if (content === s.text.content && !addsHere) continue;
+    added.push({ ...s, id: newId(), text: { ...s.text, content }, ...(addsHere ? { link: { ...s.link!, n: to + 1 } as Stroke['link'] } : {}) });
+    removedIds.push(s.id);
+  }
+  return { added, removedIds };
 }
 
 // ---- Headings ------------------------------------------------------------------------------

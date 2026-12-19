@@ -4,8 +4,8 @@ import { NoteboardDB } from '../db/db';
 import { applyStrokeChange, loadPage, loadPages, setPageSize } from '../db/pages';
 import { mergeLibrary } from '../sync/merge';
 import { PAGE_WIDTH, type AddLink, type Notebook, type Page, type Stroke } from '../model/types';
-import { changeHeadings, headingKind, isPrinted, readHeadings, rowAt, rowsOf } from './formEdit';
-import { addToForm, createLinkedNotebook, deleteFormRow, renameFormRow, rowContent, shareHeadings } from './formNotebooks';
+import { changeHeadings, hasGaps, headingKind, isPrinted, readHeadings, rowAt, rowsOf } from './formEdit';
+import { addToForm, createLinkedNotebook, closeGaps, deleteFormRow, renameFormRow, rowContent, shareHeadings } from './formNotebooks';
 import { coursePage, FORMS, type LinkedFormId } from './forms';
 import { strokeBounds } from './geometry';
 
@@ -50,7 +50,9 @@ describe('rows of template pages', () => {
     await write(db, b[1]!, 100, 400);
     const inRow = await write(db, index, 400, 136 + 94 + 30);
     const other = await write(db, index, 400, 136 + 30);
-    expect(await rowContent(db, index, 1)).toMatchObject({ pages: 6, written: 1, unknown: 0, row: { name: 'B', title: 'Chapter 2' } });
+    const later = await write(db, index, 410, 136 + 2 * 94 + 30);
+    const onC = await write(db, rest[10]!, 100, 400);
+    expect(await rowContent(db, index, 1)).toMatchObject({ pages: 6, written: 1, unknown: 0, later: true, row: { name: 'B', title: 'Chapter 2' } });
     expect(await deleteFormRow(db, index, 1)).toBe(true);
     const pages = await noDeadLinks(db, nb);
     expect(pages.map((p) => p.id)).toEqual([index, ...rest.slice(0, 5), ...rest.slice(10)]);
@@ -58,14 +60,24 @@ describe('rows of template pages', () => {
     const ids = pages[0]!.strokes.map((s) => s.id);
     expect(ids).not.toContain(inRow);
     expect(ids).toContain(other);
-    expect(rowsOf(pages[0]!.strokes).map((r) => r.title)).toEqual(['Chapter 1', 'Chapter 3']);
+    // The chapter after it moves up with the writing in its row, and its pages show the new number.
+    const left = rowsOf(pages[0]!.strokes);
+    expect(left.map((r) => `${r.title} ${r.name}`)).toEqual(['Chapter 1 A', 'Chapter 2 C']);
+    expect(left[1]!.pageIds).toEqual(rest.slice(10));
+    expect(ids).not.toContain(later);
+    expect(left[1]!.ink[0]!.points.slice(0, 2)).toEqual([410, 136 + 94 + 30]);
+    for (const p of pages.slice(6)) expect(texts(p)).toContain('Chapter 2: C');
+    expect(pages[6]!.strokes.map((s) => s.id)).toContain(onC);
 
-    // The next chapter takes the free place, in the list and among the pages.
+    // A gap from before: the next chapter takes the free place, in the list and among the pages.
+    const gap = rowsOf(pages[0]!.strokes)[0]!;
+    await applyStrokeChange(db, index, [], [...gap.printed, ...gap.ink].map((s) => s.id));
+    expect(hasGaps((await loadPage(db, index))!.strokes)).toBe(true);
     const added = (await addToForm(db, index, { kind: 'add', what: 'chapter' }, 'New')) as { pageId: string };
     const after = await noDeadLinks(db, nb);
     expect(after.findIndex((p) => p.id === added.pageId)).toBe(6);
-    expect(rowsOf(after[0]!.strokes).map((r) => r.name)).toEqual(['A', 'New', 'C']);
-    expect(texts(after[6]!)).toContain('Chapter 2: New');
+    expect(rowsOf(after[0]!.strokes).map((r) => r.name)).toEqual(['New', 'C']);
+    expect(texts(after[6]!)).toContain('Chapter 1: New');
   });
 
   it('a row whose pages are already gone can be deleted', async () => {
@@ -91,15 +103,48 @@ describe('rows of template pages', () => {
     const link = (await loadPage(db, type!))!.strokes.find((s) => s.link?.kind === 'add')!.link as AddLink;
     const { pageId } = (await addToForm(db, type!, link)) as { pageId: string };
     const pages = await noDeadLinks(db, nb);
-    expect(pages.map((p) => p.id).slice(1, 6)).toEqual([type, p1, pageId, p3, type2]);
-    expect(links((await loadPage(db, p1!))!)).not.toContain(p3);
-    expect(links((await loadPage(db, pageId))!)).toEqual(expect.arrayContaining([p1, p3]));
+    expect(pages.map((p) => p.id).slice(1, 6)).toEqual([type, p1, p3, pageId, type2]);
+    expect(texts(pages[3]!)).toContain('Problem 1.2');
+    expect(texts(pages[4]!)).toContain('Problem 1.3');
+    expect(links((await loadPage(db, p3!))!)).toEqual(expect.arrayContaining([p1, pageId]));
+    expect(links((await loadPage(db, pageId))!)).toContain(p3);
     // The first and the last one leave no link behind, and a type takes all its problems.
     await deleteFormRow(db, type!, 0);
-    await deleteFormRow(db, type!, 2);
+    await deleteFormRow(db, type!, 1);
     await noDeadLinks(db, nb);
     await deleteFormRow(db, nb.pageIds[0]!, 0);
     expect((await noDeadLinks(db, nb)).map((p) => p.id)).toEqual([nb.pageIds[0], ...nb.pageIds.slice(5)]);
+  });
+
+  it('closes gaps and renumbers types with their problems, topics and syllabus rows', async () => {
+    const db = open();
+    const bank = await make(db, 'bank', ['Limits', 'Middle', 'Series'], 2);
+    const index = bank.pageIds[0]!;
+    await deleteFormRow(db, index, 0);
+    const pages = await noDeadLinks(db, bank);
+    expect(rowsOf(pages[0]!.strokes).map((r) => `${r.title} ${r.name}`)).toEqual(['Type 1 Middle', 'Type 2 Series']);
+    expect(rowsOf(pages[4]!.strokes).map((r) => r.title)).toEqual(['Problem 2.1', 'Problem 2.2']);
+    expect(texts(pages[2]!)).toEqual(expect.arrayContaining(['Problem 1.1', 'Middle']));
+    expect(texts(pages[5]!)).toContain('Problem 2.1');
+    const link = pages[4]!.strokes.find((s) => s.link?.kind === 'add')!.link as AddLink;
+    expect(link).toMatchObject({ n: 2, name: 'Series' });
+    const { pageId } = (await addToForm(db, pages[4]!.id, link)) as { pageId: string };
+    expect(texts((await loadPage(db, pageId))!)).toContain('Problem 2.3');
+
+    const book1 = await make(db, 'formulas', ['A', 'B', 'C']);
+    const list = (await loadPage(db, book1.pageIds[0]!))!.strokes;
+    await applyStrokeChange(db, book1.pageIds[0]!, [], rowsOf(list)[0]!.printed.map((s) => s.id));
+    await closeGaps(db, book1.pageIds[0]!);
+    const closed = (await loadPage(db, book1.pageIds[0]!))!.strokes;
+    expect(rowsOf(closed).map((r) => `${r.title} ${r.name}`)).toEqual(['Topic 1 B', 'Topic 2 C']);
+    expect(closed.filter(isPrinted)).toHaveLength(list.length - rowsOf(list)[0]!.printed.length);
+    expect(hasGaps(closed)).toBe(false);
+
+    const exam = await make(db, 'exam', ['A', 'B', 'C']);
+    await write(db, exam.pageIds[0]!, 420, 206 + 2 * 43 + 15);
+    await deleteFormRow(db, exam.pageIds[0]!, 0);
+    const rows = rowsOf((await loadPage(db, exam.pageIds[0]!))!.strokes);
+    expect(rows.slice(0, 3).map((r) => [r.name, r.ink.length])).toEqual([['B', 0], ['C', 1], ['', 0]]);
   });
 
   it('renames a row and the pages it leads to', async () => {
@@ -126,7 +171,8 @@ describe('rows of template pages', () => {
     await deleteFormRow(db, index, 1);
     const page = (await loadPage(db, index))!;
     expect(rowsOf(page.strokes).map((r) => r.name)).toEqual(['A', 'Third']);
-    expect(strokeBounds(page.strokes.find((s) => s.text?.content === 'Third')!).x).toBeLessThan(60);
+    expect(hasGaps(page.strokes)).toBe(false);
+    expect(strokeBounds(page.strokes.find((s) => s.text?.content === 'Third')!).x).toBeCloseTo((48 + 358) / 2, -1); // moved up to the second place
   });
 });
 
