@@ -1,34 +1,38 @@
 import type { NoteboardDB } from '../db/db';
-import { createNotebookFromPages } from '../db/library';
-import { addPage, applyStrokeChange, loadPage } from '../db/pages';
-import { newId, PAGE_HEIGHT, PAGE_WIDTH, type AddLink, type ID, type Notebook, type Stroke } from '../model/types';
+import { createNotebookFromPages, setNotebookSettings } from '../db/library';
+import { addPage, applyStrokeChange, deletePages, loadPage, loadPages } from '../db/pages';
+import { newId, PAGE_HEIGHT, PAGE_WIDTH, type AddLink, type FormHeading, type ID, type Notebook, type Page, type Stroke } from '../model/types';
 import {
+  addProblemLink,
   bankIndex,
   bankIndexRow,
   courseChapter,
+  courseHead,
   courseIndex,
   coursePage,
   examPapers,
   examSyllabus,
   formById,
+  formulaHead,
   formulaIndex,
   formulaSheet,
   formulaTopic,
   MAX_CHAPTERS,
   MAX_EXAM_TOPICS,
-  MAX_PROBLEMS,
   MAX_TOPICS,
   MAX_TYPES,
   nextProblem,
+  previousProblem,
+  problemHead,
   problemPage,
   problemRow,
   SECTIONS,
+  typeHead,
   typePage,
   type FormId,
   type LinkedFormId,
 } from './forms';
-import { scaleStrokeXY } from './geometry';
-import { isPlannerLayout } from './selection';
+import { atScale, changeHeadings, headingKind, isPrinted, layoutScale, listOf, maxRows, rowName, rowsOf, titleOf, withHeadings, type FormRow } from './formEdit';
 
 /** Making notebooks and pages from the templates in forms.ts, and adding to them later. */
 
@@ -128,58 +132,200 @@ export async function addToForm(db: NoteboardDB, pageId: ID, link: AddLink, name
     const page = await loadPage(db, pageId);
     const notebook = page && (await db.items.get(page.notebookId));
     if (!page || notebook?.kind !== 'notebook' || !notebook.pageIds.includes(pageId)) return null;
-    const printed = page.strokes.filter((s) => s.locked && isPlannerLayout(s));
 
     if (link.what === 'page') {
       const copy = await addPage(db, notebook.id, pageId);
       if (!copy) return null;
-      await applyStrokeChange(db, copy.id, printed.map((s) => ({ ...s, id: newId() })), []);
+      await applyStrokeChange(db, copy.id, page.strokes.filter(isPrinted).map((s) => ({ ...s, id: newId() })), []);
       return { pageId: copy.id };
     }
 
-    // The rows are numbered: "4", or "2.4" for the fourth problem of type 2.
-    const t = (link.n ?? 1) - 1;
-    const row = link.what === 'problem' ? new RegExp(`^${t + 1}\\.(\\d+)$`) : /^(\d+)$/;
-    const numbers = printed.filter((s) => s.text?.bold && s.text.size <= 18); // names are not bold, titles are larger
-    const next = Math.max(0, ...numbers.map((s) => Number(row.exec(s.text?.content ?? '')?.[1] ?? 0)));
-    const most = { problem: MAX_PROBLEMS, type: MAX_TYPES, topic: MAX_TOPICS, chapter: MAX_CHAPTERS }[link.what];
-    if (next >= most) return 'full';
-
-    // The page may have been made larger or smaller since: the new row follows its scale.
-    const button = printed.find((s) => s.link?.kind === 'add' && s.link.what === link.what);
-    const k = button?.text ? (button.points[3]! - button.points[0]!) / button.text.width : 1;
-    const print = (strokes: Stroke[]) =>
-      applyStrokeChange(db, pageId, Math.abs(k - 1) < 0.005 ? strokes : strokes.map((s) => ({ ...scaleStrokeXY(s, { x: 0, y: 0 }, k, k, s.id), createdAt: s.createdAt })), []);
+    // The first free row: behind the last one, or where one was deleted.
+    const rows = rowsOf(page.strokes);
+    const list = listOf(page.strokes);
+    if (list?.kind !== link.what) return null;
+    let next = 0;
+    while (rows.some((r) => r.index === next)) next++;
+    if (next >= maxRows(link.what)) return 'full';
+    const t = list.type;
+    const order = notebook.pageIds;
+    const alive = (row: FormRow) => row.pageIds.filter((id) => order.includes(id));
+    const before = [...rows].reverse().find((r) => r.index < next && alive(r).length);
+    const after = rows.find((r) => r.index > next && alive(r).length);
+    /** New pages go in front of the pages of the next row, otherwise to the end. */
+    const behind = after ? order[Math.max(0, Math.min(...alive(after).map((id) => order.indexOf(id))) - 1)] : order[order.length - 1];
+    const print = (strokes: Stroke[]) => applyStrokeChange(db, pageId, atScale(strokes, layoutScale(page.strokes)), []);
+    const chosen = (strokes: Stroke[]) => withHeadings(strokes, notebook.formHeadings);
     const clean = name.trim();
 
     if (link.what === 'problem') {
       // Behind the last problem of this type that is still in the notebook.
-      const own = printed.filter((s) => s.link?.kind === 'page' && !s.text?.content).sort((a, b) => a.points[1]! - b.points[1]!).map((s) => (s.link as { pageId: ID }).pageId);
-      const order = notebook.pageIds;
-      const last = own.reduce((best, id) => (order.indexOf(id) > order.indexOf(best) ? id : best), pageId);
-      const previous = own[own.length - 1];
-      const hasPrevious = previous !== undefined && order.includes(previous);
-      const id = await addPrinted(db, notebook.id, last, problemPage(t, next, link.name ?? '', pageId, hasPrevious ? previous : undefined));
+      const last = rows.flatMap(alive).reduce((best, id) => (order.indexOf(id) > order.indexOf(best) ? id : best), pageId);
+      const [previous] = before ? alive(before) : [];
+      const [following] = after ? alive(after) : [];
+      const strokes = [...problemPage(t, next, link.name ?? '', pageId, previous), ...(following ? nextProblem(following) : [])];
+      const id = await addPrinted(db, notebook.id, after ? behind : last, chosen(strokes));
       if (!id) return null;
-      if (hasPrevious) await applyStrokeChange(db, previous, nextProblem(id), []);
+      if (previous) await reprint(db, previous, isNext, nextProblem(id));
+      if (following) await reprint(db, following, isPrevious, previousProblem(id));
       await print(problemRow(t, next, id));
       return { pageId: id };
     }
-    const end = notebook.pageIds[notebook.pageIds.length - 1];
     if (link.what === 'chapter') {
       const ids: ID[] = [];
       for (let i = 0; i < SECTIONS.length; i++) {
-        const id = await addPrinted(db, notebook.id, ids[i - 1] ?? end, []);
+        const id = await addPrinted(db, notebook.id, ids[i - 1] ?? behind, []);
         if (!id) return null;
         ids.push(id);
       }
-      for (const [i, id] of ids.entries()) await applyStrokeChange(db, id, coursePage(next, i, clean, pageId, ids), []);
+      for (const [i, id] of ids.entries()) await applyStrokeChange(db, id, chosen(coursePage(next, i, clean, pageId, ids)), []);
       await print(courseChapter(next, clean, ids));
       return { pageId: ids[0]! };
     }
-    const id = await addPrinted(db, notebook.id, end, link.what === 'type' ? typePage(next, clean, pageId) : formulaSheet(next, clean, pageId));
+    const id = await addPrinted(db, notebook.id, behind, chosen(link.what === 'type' ? typePage(next, clean, pageId) : formulaSheet(next, clean, pageId)));
     if (!id) return null;
     await print(link.what === 'type' ? bankIndexRow(next, clean, id) : formulaTopic(next, clean, id));
     return { pageId: id };
+  });
+}
+
+// ---- Changing what is there -----------------------------------------------------------------
+
+const isNext = (s: Stroke) => s.text?.content === 'Next problem ›';
+const isPrevious = (s: Stroke) => s.text?.content === '‹ Previous problem';
+
+/** Replaces printed items of a page. */
+async function reprint(db: NoteboardDB, pageId: ID, which: (s: Stroke) => boolean, strokes: Stroke[]): Promise<void> {
+  const page = await loadPage(db, pageId);
+  if (!page) return;
+  const old = page.strokes.filter((s) => isPrinted(s) && which(s)).map((s) => s.id);
+  if (old.length || strokes.length) await applyStrokeChange(db, pageId, atScale(strokes, layoutScale(page.strokes)), old);
+}
+
+const opens = (page: Page, ids: Set<ID>) => page.strokes.some((s) => isPrinted(s) && s.link?.kind === 'page' && ids.has(s.link.pageId));
+
+/**
+ * The pages that belong to a row: those it opens, the problems of a type, and copies made with
+ * "+ Add page". Pages that the user put in between, and copies of the list itself, are not.
+ */
+function pagesOf(row: FormRow, rows: FormRow[], listId: ID, pages: Page[]): Page[] {
+  const own = new Set(row.pageIds);
+  const others = new Set(rows.filter((r) => r !== row).flatMap((r) => r.pageIds));
+  const mine = (p: Page) => p.id !== listId && !others.has(p.id) && listOf(p.strokes)?.kind !== row.kind;
+  if (row.kind === 'chapter' || row.kind === 'type') return pages.filter((p) => mine(p) && (own.has(p.id) || opens(p, own)));
+  const out: Page[] = [];
+  for (const [i, page] of pages.entries()) {
+    if (!own.has(page.id)) continue;
+    out.push(page);
+    // Copies of a problem or formula sheet follow it, with the same title.
+    for (const copy of pages.slice(i + 1)) {
+      if (!mine(copy) || titleOf(copy.strokes) !== titleOf(page.strokes) || !opens(copy, new Set([listId]))) break;
+      out.push(copy);
+    }
+  }
+  return out;
+}
+
+async function readRow(db: NoteboardDB, pageId: ID, index: number) {
+  const page = await loadPage(db, pageId);
+  const notebook = page && (await db.items.get(page.notebookId));
+  if (!page || notebook?.kind !== 'notebook' || !notebook.pageIds.includes(pageId)) return null;
+  const rows = rowsOf(page.strokes);
+  const row = rows.find((r) => r.index === index);
+  if (!row) return null;
+  const all = row.kind === 'exam' ? [] : (await loadPages(db, notebook.pageIds)).filter((p): p is Page => !!p);
+  return { page, notebook, rows, row, all, pages: pagesOf(row, rows, pageId, all) };
+}
+
+export interface RowContent {
+  row: FormRow;
+  pages: number;
+  /** Pages with something on them. */
+  written: number;
+  /** Pages that are not on this device yet, so it cannot tell. */
+  unknown: number;
+}
+/** What deleting a row would delete. */
+export async function rowContent(db: NoteboardDB, pageId: ID, index: number): Promise<RowContent | null> {
+  const found = await readRow(db, pageId, index);
+  if (!found) return null;
+  const { row, pages, notebook, all } = found;
+  const unknown = row.pageIds.filter((id) => notebook.pageIds.includes(id) && !all.some((p) => p.id === id)).length;
+  const written = pages.filter((p) => !!p.background || p.strokes.some((s) => !isPrinted(s))).length;
+  return { row, pages: pages.length + unknown, written, unknown };
+}
+
+/** Deletes a row with its pages and what is written in the row. The numbers of the others stay. */
+export async function deleteFormRow(db: NoteboardDB, pageId: ID, index: number): Promise<boolean> {
+  return db.transaction('rw', everything(db), async () => {
+    const found = await readRow(db, pageId, index);
+    if (!found) return false;
+    const { row, rows, pages, notebook, all } = found;
+    const gone = new Set([...row.pageIds, ...pages.map((p) => p.id)]);
+    if (gone.size) await deletePages(db, notebook.id, [...gone]);
+    await applyStrokeChange(db, pageId, [], [...row.printed, ...row.ink].map((s) => s.id));
+    if (row.kind === 'problem') {
+      // The problems before and after it lead to each other now.
+      const alive = (r: FormRow) => r.pageIds.find((id) => notebook.pageIds.includes(id) && !gone.has(id));
+      const previous = rows.filter((r) => r.index < index).map(alive).filter(Boolean).pop();
+      const following = rows.filter((r) => r.index > index).map(alive).find(Boolean);
+      const dead = (s: Stroke) => s.link?.kind === 'page' && gone.has(s.link.pageId);
+      for (const p of all) {
+        if (gone.has(p.id) || p.id === pageId) continue;
+        if (p.strokes.some((s) => dead(s) && isNext(s))) await reprint(db, p.id, isNext, following ? nextProblem(following) : []);
+        if (p.strokes.some((s) => dead(s) && isPrevious(s))) await reprint(db, p.id, isPrevious, previous ? previousProblem(previous) : []);
+      }
+    }
+    return true;
+  });
+}
+
+/** Gives a type, topic or chapter a new name: in the list and on top of its pages. */
+export async function renameFormRow(db: NoteboardDB, pageId: ID, index: number, newName: string): Promise<boolean> {
+  const name = newName.trim();
+  if (!name) return false;
+  return db.transaction('rw', everything(db), async () => {
+    const found = await readRow(db, pageId, index);
+    if (!found || found.row.kind === 'problem') return false;
+    const { row, page, pages } = found;
+    const old = row.printed.filter((s) => s.text?.content && !s.text.bold && !s.link).map((s) => s.id);
+    await applyStrokeChange(db, pageId, atScale(rowName(row.kind, index, name), layoutScale(page.strokes)), old);
+    for (const p of pages) {
+      const title = titleOf(p.strokes);
+      const isType = listOf(p.strokes)?.kind === 'problem';
+      const head =
+        row.kind === 'chapter' ? courseHead(index, title, name)
+        : row.kind === 'topic' ? formulaHead(index, name)
+        : isType ? typeHead(index, name)
+        : problemHead(index, Number(/\.(\d+)$/.exec(title)?.[1] ?? 1) - 1, name);
+      const k = layoutScale(p.strokes);
+      // The title and the small text above it; the line below them stays.
+      const inHead = (s: Stroke) => !!s.text?.content && !s.link && s.points[1]! / k < 100 && s.points[0]! / k < 60;
+      await reprint(db, p.id, inHead, head.filter((s) => s.text));
+      if (isType) await reprint(db, p.id, (s) => s.link?.kind === 'add' && s.link.what === 'problem', [addProblemLink(index, name)]);
+    }
+    return true;
+  });
+}
+
+/**
+ * Gives all pages of this kind in the notebook these headings, also those added later. Returns how
+ * many pages had no free place for one of them. `except`: the page that has them already.
+ */
+export async function shareHeadings(db: NoteboardDB, notebookId: ID, key: string, headings: FormHeading[], except: ID): Promise<number> {
+  return db.transaction('rw', everything(db), async () => {
+    const notebook = await db.items.get(notebookId);
+    if (notebook?.kind !== 'notebook') return 0;
+    let full = 0;
+    for (const page of await loadPages(db, notebook.pageIds)) {
+      if (!page || page.id === except) continue;
+      const kind = headingKind(page.strokes);
+      if (kind?.key !== key) continue;
+      const { added, removedIds, skipped } = changeHeadings(page.strokes, kind, headings);
+      if (added.length || removedIds.length) await applyStrokeChange(db, page.id, added, removedIds);
+      if (skipped) full++;
+    }
+    await setNotebookSettings(db, notebookId, { formHeadings: { ...notebook.formHeadings, [key]: headings } });
+    return full;
   });
 }

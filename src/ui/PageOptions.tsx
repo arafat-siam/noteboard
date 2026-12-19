@@ -22,6 +22,8 @@ export function PageOptions(props: {
   total: number;
   onPaper: (template: PaperTemplate) => void;
   onSize: () => void;
+  /** Change the headings and rows of a template page (missing: not such a page). */
+  onEditTemplate?: () => void;
   onInsert: () => void;
   onCopy: () => void;
   /** How many copied pages can be pasted. */
@@ -57,6 +59,7 @@ export function PageOptions(props: {
             ))}
           </div>
         )}
+        {props.onEditTemplate && <MenuItem icon="template" label="Edit template" onClick={then(props.onEditTemplate)} />}
         <button className="menu-row" onClick={then(props.onSize)}>
           <Icon name="template" size={18} />
           <span className="menu-row-label">Page size</span>

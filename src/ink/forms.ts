@@ -33,7 +33,7 @@ function text(x: number, baseline: number, content: string, o: TextOptions = {})
     link: o.link,
   });
 }
-const label = (x: number, baseline: number, content: string) => text(x, baseline, content, { bold: true });
+export const label = (x: number, baseline: number, content: string) => text(x, baseline, content, { bold: true });
 const small = (x: number, baseline: number, content: string) => text(x, baseline, content, { size: 13, muted: true });
 const box = (x: number, y: number, w: number, h: number, strong = false) =>
   path([x, y, 0.5, x + w, y, 0.5, x + w, y + h, 0.5, x, y + h, 0.5, x, y, 0.5], strong);
@@ -48,13 +48,13 @@ const toPage = (x: number, baseline: number, content: string, pageId: ID, align:
   text(x, baseline, content, { bold: true, muted: true, align, width, link: { kind: 'page', pageId } });
 
 /** Names come from the user: they must stay on one line. */
-const cut = (name: string, max: number) => (name.length > max ? `${name.slice(0, max - 1).trimEnd()}…` : name);
+export const cutName = (name: string, max: number) => (name.length > max ? `${name.slice(0, max - 1).trimEnd()}…` : name);
 
 function head(title: string, above = ''): Stroke[] {
   const long = title.length > 24;
   return [
-    text(M, 90, cut(title, 36), { size: long ? 23 : 32, bold: true, width: 520 }),
-    ...(above ? [text(M, 54, cut(above, 60), { size: 14, muted: true, width: 500 })] : []),
+    text(M, 90, cutName(title, 36), { size: long ? 23 : 32, bold: true, width: 520 }),
+    ...(above ? [text(M, 54, cutName(above, 60), { size: 14, muted: true, width: 500 })] : []),
     line(M, 112, R, 112, true),
   ];
 }
@@ -216,17 +216,24 @@ export const bankIndex = () => [
 ];
 export function bankIndexRow(i: number, name: string, pageId: ID): Stroke[] {
   const y = 176 + i * 62;
-  return [area(M, y + 3, 698, 56, pageId), text(M + 10, y + 38, String(i + 1), { size: 17, bold: true, width: 40 }), ...(name ? [text(M + 64, y + 38, cut(name, 44), { size: 18, width: 420 })] : [])];
+  return [area(M, y + 3, 698, 56, pageId), text(M + 10, y + 38, String(i + 1), { size: 17, bold: true, width: 40 }), ...(name ? [text(M + 64, y + 38, cutName(name, 44), { size: 18, width: 420 })] : [])];
 }
 
+/** The heads of linked pages, which change with the name. */
+export const typeHead = (t: number, name: string) => head(name || `Type ${t + 1}`, name ? `Type ${t + 1}` : 'Maths problem bank');
+export const problemHead = (t: number, q: number, name: string) => head(`Problem ${t + 1}.${q + 1}`, name || `Type ${t + 1}`);
+export const formulaHead = (i: number, name: string) => head(name || `Topic ${i + 1}`, 'Formulas');
+export const courseHead = (c: number, section: string, name: string) => head(section, `Chapter ${c + 1}${name ? `: ${name}` : ''}`);
+
+export const addProblemLink = (t: number, name: string) => addLink(324, '+ Add problem', { kind: 'add', what: 'problem', n: t + 1, ...(name ? { name } : {}) });
 /** The page of one type: its method and the list of similar problems. `t` counts from 0. */
 export const typePage = (t: number, name: string, indexId: ID) => [
-  ...head(name || `Type ${t + 1}`, name ? `Type ${t + 1}` : 'Maths problem bank'),
+  ...typeHead(t, name),
   toPage(R, 84, '‹ Topic index', indexId, 'right'),
   box(M, 136, 698, 150, true),
   label(M + 16, 164, 'Method'),
   label(M, 324, 'Problems of the same type'),
-  addLink(324, '+ Add problem', { kind: 'add', what: 'problem', n: t + 1, ...(name ? { name } : {}) }),
+  addProblemLink(t, name),
   ...table(372, [56, 312, 170, 90, 70], MAX_PROBLEMS, 44, ['No.', 'Problem', 'Reference', 'Difficulty', 'Solved']),
 ];
 const difficulty = (x: number, y: number) => [0, 1, 2].map((i) => circle(x + i * 20, y, 7));
@@ -236,7 +243,7 @@ export function problemRow(t: number, q: number, pageId: ID): Stroke[] {
 }
 
 export const problemPage = (t: number, q: number, name: string, typeId: ID, previous?: ID) => [
-  ...head(`Problem ${t + 1}.${q + 1}`, name || `Type ${t + 1}`),
+  ...problemHead(t, q, name),
   addPageLink(),
   toPage(R, 84, '‹ Same type', typeId, 'right'),
   ...field(M, 146, 'Reference', M + 74, 340),
@@ -244,8 +251,9 @@ export const problemPage = (t: number, q: number, name: string, typeId: ID, prev
   small(540, 146, 'Difficulty'),
   ...difficulty(622, 141),
   ...solution(966),
-  ...(previous ? [toPage(M, 1073, '‹ Previous problem', previous, 'left')] : []),
+  ...(previous ? previousProblem(previous) : []),
 ];
+export const previousProblem = (pageId: ID) => [toPage(M, 1073, '‹ Previous problem', pageId, 'left')];
 export const nextProblem = (pageId: ID) => [toPage(R, 1073, 'Next problem ›', pageId, 'right')];
 
 /** Formula book. */
@@ -253,10 +261,10 @@ export const formulaIndex = () => [...head('Formula book', 'Index'), addLink(84,
 export function formulaTopic(i: number, name: string, pageId: ID): Stroke[] {
   const x = M + (i % 2) * 358;
   const y = 144 + Math.floor(i / 2) * 152;
-  return [area(x, y, 340, 132, pageId), box(x, y, 340, 132), text(x + 16, y + 34, String(i + 1), { size: 17, bold: true, width: 40 }), ...(name ? [text(x + 16, y + 78, cut(name, 28), { size: 20, width: 312 })] : [])];
+  return [area(x, y, 340, 132, pageId), box(x, y, 340, 132), text(x + 16, y + 34, String(i + 1), { size: 17, bold: true, width: 40 }), ...(name ? [text(x + 16, y + 78, cutName(name, 28), { size: 20, width: 312 })] : [])];
 }
 export const formulaSheet = (i: number, name: string, indexId: ID) => [
-  ...head(name || `Topic ${i + 1}`, 'Formulas'),
+  ...formulaHead(i, name),
   addPageLink(),
   toPage(R, 84, '‹ Index', indexId, 'right', 90),
   ...Array.from({ length: 8 }, (_, k) => {
@@ -272,7 +280,7 @@ export function courseChapter(i: number, name: string, sectionIds: ID[]): Stroke
   const y = 136 + i * 94;
   return [
     text(M, y + 36, String(i + 1), { size: 18, bold: true, width: 40 }),
-    ...(name ? [text(M + 42, y + 36, cut(name, 56), { size: 18, width: 640 })] : []),
+    ...(name ? [text(M + 42, y + 36, cutName(name, 56), { size: 18, width: 640 })] : []),
     ...SECTIONS.map((section, k) => text(M + 42 + k * 108, y + 72, section, { size: 14, bold: true, muted: true, width: 92, link: { kind: 'page', pageId: sectionIds[k]! } })),
     line(M, y + 88, R, y + 88),
   ];
@@ -286,7 +294,7 @@ export function coursePage(c: number, k: number, name: string, indexId: ID, sect
     Array.from({ length: 4 }, (_, n) => [box(M, 172 + n * 228, 698, 208), label(M + 14, 200 + n * 228, 'My mistake'), line(397, 172 + n * 228, 397, 380 + n * 228), label(411, 200 + n * 228, 'Correct way')]).flat(),
   ];
   return [
-    ...head(SECTIONS[k]!, `Chapter ${c + 1}${name ? `: ${name}` : ''}`),
+    ...courseHead(c, SECTIONS[k]!, name),
     addPageLink(),
     toPage(R, 84, '‹ Contents', indexId, 'right', 110),
     ...SECTIONS.map((section, j) => text(M + j * 108, 144, section, { size: 14, bold: j === k, muted: j !== k, width: 96, link: { kind: 'page', pageId: sectionIds[j]! } })),
@@ -294,6 +302,7 @@ export function coursePage(c: number, k: number, name: string, indexId: ID, sect
   ];
 }
 
+export const examTopic = (i: number, name: string) => (name ? [text(M + 8, 206 + i * 43 + 28, cutName(name, 38), { size: 17, width: 336 })] : []);
 /** Exam preparation: the syllabus and the past papers. */
 export function examSyllabus(topics: string[], papersId: ID): Stroke[] {
   const widths = [348, 70, 80, 66, 66, 68];
@@ -305,7 +314,7 @@ export function examSyllabus(topics: string[], papersId: ID): Stroke[] {
     ...field(M + 300, 146, 'Target', M + 350, M + 500),
     ...table(206, widths, MAX_EXAM_TOPICS, 43, ['Topic', 'Learned', 'Practised', 'Rev. 1', 'Rev. 2', 'Rev. 3']),
     ...Array.from({ length: MAX_EXAM_TOPICS }, (_, i) => [
-      ...(topics[i] ? [text(M + 8, 206 + i * 43 + 28, cut(topics[i]!, 38), { size: 17, width: 336 })] : []),
+      ...examTopic(i, topics[i] ?? ''),
       ...middles.map((x) => tickBox(x - 9, 206 + i * 43 + 12)),
     ]).flat(),
   ];

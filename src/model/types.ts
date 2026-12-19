@@ -221,8 +221,17 @@ export interface Notebook extends LibraryBase {
   deletedRecordingIds?: ID[];
   /** Bookmarked pages (the notebook's contents). Merged like recordings. */
   bookmarks?: Bookmark[];
+  /** Headings chosen for all pages of a kind in a template notebook, also later ones (ink/formEdit.ts). Last change wins. */
+  formHeadings?: Record<string, FormHeading[]>;
   /** Removed bookmarks, so another device doesn't bring them back. */
   deletedBookmarkIds?: ID[];
+}
+
+/** A printed heading of a template page: its left edge and baseline, at the layout's own size. */
+export interface FormHeading {
+  text: string;
+  x: number;
+  y: number;
 }
 
 export interface Recording {
@@ -243,7 +252,7 @@ export interface NotebookLock {
 }
 
 /** Notebook settings changed through setNotebookSettings (last change wins when syncing). */
-export type NotebookSettings = Partial<Pick<Notebook, 'pageTheme' | 'invertPdf' | 'pageSize' | 'lock' | 'bookmarks' | 'deletedBookmarkIds' | 'cover' | 'paper'>>;
+export type NotebookSettings = Partial<Pick<Notebook, 'pageTheme' | 'invertPdf' | 'pageSize' | 'lock' | 'bookmarks' | 'deletedBookmarkIds' | 'cover' | 'paper' | 'formHeadings'>>;
 
 /** A bookmarked page with its title (shown in the notebook's contents). */
 export interface Bookmark {

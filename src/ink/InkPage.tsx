@@ -105,6 +105,8 @@ import {
   TEXT_FONT_ORDER,
   TEXT_FONTS,
 } from "./text";
+import { canName, rowAt, type FormRow } from "./formEdit";
+import { askFormAction } from "./links";
 import { laserSamples, traceLaser } from "./laser";
 import { makeShapeStroke, makeTapeStroke } from "./shapeTool";
 import { isPrepared, revealedTape, TAPE_CHANGE } from "./render";
@@ -390,6 +392,29 @@ const MAX_CANVAS_PIXELS = 10_000_000;
 const VIEW_LEAD = 0.1;
 
 /** Menus, buttons and sliders on the page (the Pencil and fingers operate them, not write). */
+/** What can be done with a row of a template page. */
+function RowMenu({ row, onOpen, onAction }: { row: FormRow; onOpen: () => void; onAction: (action: "rename" | "delete") => void }) {
+  return (
+    <>
+      {row.pageIds.length > 0 && (
+        <button role="menuitem" onClick={onOpen}>
+          Open
+        </button>
+      )}
+      {canName(row) && (
+        <button role="menuitem" onClick={() => onAction("rename")}>
+          {row.name ? "Rename" : "Add name"}
+        </button>
+      )}
+      {(row.kind !== "exam" || row.name) && (
+        <button role="menuitem" onClick={() => onAction("delete")}>
+          Delete
+        </button>
+      )}
+    </>
+  );
+}
+
 export function isControl(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.(
     'button, input, select, textarea, label, [role="slider"], .selection-menu, .canvas-menu, .text-editor',
@@ -2034,6 +2059,22 @@ export function InkPage({
 
   useEffect(() => endHover, []);
 
+  /** Press and hold on a row of a template page: open, rename or delete it. */
+  const openRowMenu = (at: Point): boolean => {
+    const row = rowAt(page.strokes, at);
+    if (!row || (row.kind === "exam" && !row.name && !canName(row))) return false;
+    navigator.vibrate?.(10);
+    const side = 130 / scale;
+    setCanvasMenu({ x: Math.min(page.width - side, Math.max(side, at.x)), y: at.y, row });
+    return true;
+  };
+  /** Holding the number or name in a row: the buttons over them do not reach onPointerDown. */
+  const linkHold = useRef<{ timer: number; x: number; y: number; held: boolean } | null>(null);
+  const endLinkHold = () => {
+    if (linkHold.current) clearTimeout(linkHold.current.timer);
+  };
+  useEffect(() => endLinkHold, []);
+
   // ---- Pointer input (on the page itself; canvases only display) --------------------------
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isControl(e.target)) return; // menus, buttons, sliders: not writing
@@ -2096,6 +2137,7 @@ export function InkPage({
           if (resting || penActiveWithin(PALM_GUARD_MS)) return;
           const hit = strokeAt(at);
           if (!hit) {
+            if (openRowMenu(at)) return;
             const locked = lockedAt(at);
             setCanvasMenu({ ...at, lockedId: locked?.id });
             return;
@@ -3004,7 +3046,7 @@ export function InkPage({
   // ---- Copy / cut / paste, layering, pictures ------------------------------------------------
   /** Long-press menu on the paper (with the locked item under the finger, if any). */
   const [canvasMenu, setCanvasMenu] = useState<
-    (Point & { lockedId?: string }) | null
+    (Point & { lockedId?: string; row?: FormRow }) | null
   >(null);
   const [clipKind, setClipKind] = useState(() => getClip()?.kind ?? null);
   useEffect(() => onClipChange(() => setClipKind(getClip()?.kind ?? null)), []);
@@ -3699,6 +3741,21 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
           role="menu"
           style={{ left: canvasMenu.x * scale, top: canvasMenu.y * scale }}
         >
+          {canvasMenu.row ? (
+            <RowMenu
+              row={canvasMenu.row}
+              onOpen={() => {
+                const target = canvasMenu.row!.pageIds[0]!;
+                setCanvasMenu(null);
+                followLink({ kind: "page", pageId: target });
+              }}
+              onAction={(action) => {
+                const index = canvasMenu.row!.index;
+                setCanvasMenu(null);
+                askFormAction({ action, pageId: page.id, index });
+              }}
+            />
+          ) : (<>
           {canvasMenu.lockedId && (
             <button
               role="menuitem"
@@ -3773,6 +3830,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
               Flatten page
             </button>
           )}
+          </>)}
         </div>
       )}
       {background && (
@@ -4326,7 +4384,25 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
               className="planner-link"
               style={{ left: b.x * scale, top: b.y * scale, width: (day ? 40 : b.width) * scale, height: (tall ? 34 : b.height) * scale }}
               aria-label={s.link.kind === 'add' ? s.text?.content : `Open ${s.text?.content || "page"}`}
-              onClick={() => followLink(linkFrom(s.link!, page.id))}
+              onPointerDown={(e) => {
+                endLinkHold();
+                const box = containerRef.current!.getBoundingClientRect();
+                const at = { x: (e.clientX - box.left) / scale, y: (e.clientY - box.top) / scale };
+                const hold = { timer: 0, x: e.clientX, y: e.clientY, held: false };
+                hold.timer = window.setTimeout(() => (hold.held = openRowMenu(at)), LONG_PRESS_MS);
+                linkHold.current = hold;
+              }}
+              onPointerMove={(e) => {
+                const h = linkHold.current;
+                if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) > 10) endLinkHold();
+              }}
+              onPointerUp={endLinkHold}
+              onPointerCancel={endLinkHold}
+              onPointerLeave={endLinkHold}
+              onClick={() => {
+                if (linkHold.current?.held) linkHold.current = null; // the menu is open
+                else followLink(linkFrom(s.link!, page.id));
+              }}
             />
           );
         }

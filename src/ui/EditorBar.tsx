@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { inkIsDark } from '../ink/inkTheme';
+import type { Page } from '../model/types';
 import { Icon } from './Icon';
 import { MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { PageThumbnail } from './PageManager';
@@ -157,6 +158,9 @@ export function EditorMenu(props: {
   onZoomWindow: () => void;
   onPresent: () => void;
   onBookmark: () => void;
+  /** The page on screen, if it is a template page that can be changed. */
+  templatePage: () => Promise<Page | null>;
+  onEditTemplate: (page: Page) => void;
   onRename: () => void;
   onPageOptions: () => void;
   pageTheme: 'light' | 'dark' | undefined;
@@ -174,6 +178,12 @@ export function EditorMenu(props: {
   onDiagnostics: () => void;
 }) {
   const [page, setPage] = useState<'main' | 'look' | 'pencil'>('main');
+  const [template, setTemplate] = useState<Page | null>(null);
+  useEffect(() => {
+    let open = true;
+    void props.templatePage().then((p) => open && setTemplate(p));
+    return () => void (open = false);
+  }, []); // the page on screen does not change while the menu is open
   const then = (run: () => void) => () => {
     props.close();
     run();
@@ -232,6 +242,7 @@ export function EditorMenu(props: {
       <MenuItem icon="present" label="Present" onClick={then(props.onPresent)} />
       <MenuSeparator />
       <MenuItem icon="bookmark" label="Bookmark this page" onClick={then(props.onBookmark)} />
+      {template && <MenuItem icon="template" label="Edit template" onClick={then(() => props.onEditTemplate(template))} />}
       <MenuItem icon="edit" label="Rename notebook" onClick={then(props.onRename)} />
       <MenuSeparator />
       <MoreRow icon="sun" label="Paper and appearance" onClick={() => setPage('look')} />

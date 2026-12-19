@@ -2007,3 +2007,17 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
 }
 .share-link { margin: 12px 0; }
 .pen-panel > .slider-row { margin: 2px 0 8px; }
+
+/* ---- Edit template ---- */
+.modal:has(> .form-edit) { width: min(480px, 100%); }
+.form-edit { max-height: 62vh; overflow-y: auto; margin: 0 -8px; padding: 0 8px; }
+.form-edit section + section { margin-top: 22px; }
+.form-edit h3 { margin: 0 0 2px; font-size: 16px; font-weight: 650; }
+.form-edit-row { display: flex; align-items: center; gap: 8px; min-height: 52px; }
+.form-edit-row .text-input { flex: 1; min-width: 0; margin: 0; }
+.form-edit-row.off .text-input { opacity: 0.5; }
+.form-edit-row .icon-button { flex: none; width: 44px; height: 44px; }
+.form-edit-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.form-edit-switch { flex: none; min-height: 44px; padding: 0 2px; background: none; }
+.form-edit-add { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 4px 0; padding: 0 12px; }
+.form-edit .segmented { margin-top: 14px; }

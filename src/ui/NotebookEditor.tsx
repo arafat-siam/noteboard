@@ -32,7 +32,9 @@ import { History } from '../ink/history';
 import { flatten } from '../ink/selection';
 import { PromptDialog } from './Dialogs';
 import { TemplateDialog } from './TemplateDialog';
-import { addFormPage, addToForm } from '../ink/formNotebooks';
+import { addFormPage, addToForm, deleteFormRow, renameFormRow, rowContent, shareHeadings } from '../ink/formNotebooks';
+import { changeHeadings, headingKind, type WantedHeading } from '../ink/formEdit';
+import { EditTemplateDialog, isEditableTemplate } from './EditTemplateDialog';
 import { addKeeper } from '../sync/keep';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
@@ -50,7 +52,7 @@ import { ZoomWindow } from './ZoomWindow';
 import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
 import { useAppIsDark } from './theme';
 import { GuideOverlay, toggleGuide } from './GuideOverlay';
-import { FOLLOW_LINK, type FollowRequest } from '../ink/links';
+import { FOLLOW_LINK, FORM_ACTION, type FormAction, type FollowRequest } from '../ink/links';
 import { getGuide, onGuideChange, setGuide } from '../ink/guides';
 import { setInkDark } from '../ink/inkTheme';
 import { setNotebookSettings } from '../db/library';
@@ -1126,6 +1128,58 @@ export function NotebookEditor({
     window.addEventListener(FOLLOW_LINK, on);
     return () => window.removeEventListener(FOLLOW_LINK, on);
   }, []);
+  // ---- Templates: rename or delete a row, change the headings ----
+  const [editingTemplate, setEditingTemplate] = useState<Page | null>(null);
+  const [renamingRow, setRenamingRow] = useState<{ pageId: string; index: number; name: string } | null>(null);
+  const templateEdit = (job: () => Promise<unknown>) =>
+    void history
+      .run(job)
+      .then(() => sync.syncSoon())
+      .catch(() => setNotice('The template could not be changed. Please try again.'));
+  const onFormAction = async ({ action, pageId, index }: FormAction) => {
+    if (action === 'edit') {
+      const page = await loadPage(db, pageId);
+      if (page) setEditingTemplate(page);
+      return;
+    }
+    const content = await rowContent(db, pageId, index);
+    if (!content) return;
+    const { row, pages, written, unknown } = content;
+    if (action === 'rename') {
+      setRenamingRow({ pageId, index, name: row.name });
+      return;
+    }
+    const what = row.kind === 'exam' ? `“${row.name}”` : row.name ? `${row.title.replace(/^./, (c) => c.toLowerCase())}, “${row.name}”` : row.title.replace(/^./, (c) => c.toLowerCase());
+    const details = [
+      pages ? `${pages} page${pages === 1 ? '' : 's'} will be deleted.` : '',
+      written ? `${written === pages ? (pages === 1 ? 'It has' : 'All of them have') : `${written} of them ${written === 1 ? 'has' : 'have'}`} writing on ${written === 1 ? 'it' : 'them'}.` : pages && !unknown ? `There is no writing on ${pages === 1 ? 'it' : 'them'}.` : '',
+      unknown ? `${unknown} of them ${unknown === 1 ? 'is' : 'are'} not on this device yet and may have writing.` : '',
+      row.ink.length ? 'Your writing in this row will be deleted as well.' : '',
+      pages || row.ink.length ? 'This cannot be undone.' : '',
+    ].filter(Boolean);
+    if (confirm(`Delete ${what}?${details.length ? `\n\n${details.join(' ')}` : ''}`)) templateEdit(() => deleteFormRow(db, pageId, index));
+  };
+  const onFormActionRef = useRef(onFormAction);
+  onFormActionRef.current = onFormAction;
+  useEffect(() => {
+    const on = (e: Event) => void onFormActionRef.current((e as CustomEvent<FormAction>).detail);
+    window.addEventListener(FORM_ACTION, on);
+    return () => window.removeEventListener(FORM_ACTION, on);
+  }, []);
+  const saveHeadings = async (pageId: string, headings: WantedHeading[], everywhere: boolean) => {
+    const page = await loadPage(db, pageId); // as it is now
+    const kind = page && headingKind(page.strokes);
+    if (!page || !kind) return;
+    const change = changeHeadings(page.strokes, kind, headings);
+    if (change.added.length || change.removedIds.length) void history.change(pageId, change.added, change.removedIds);
+    const full = (n: number) => `There was no free space for a heading on ${n === 1 ? 'one page' : `${n} pages`}.`;
+    if (change.skipped) setNotice(full(1));
+    if (everywhere)
+      templateEdit(async () => {
+        const n = (await shareHeadings(db, page.notebookId, kind.key, change.headings, pageId)) + (change.skipped ? 1 : 0);
+        setNotice(n ? full(n) : 'The headings were changed on all pages of this kind.');
+      });
+  };
   const goBack = () => {
     const top = backStack[backStack.length - 1];
     setBackStack((s) => s.slice(0, -1));
@@ -1290,6 +1344,12 @@ export function NotebookEditor({
                   onZoomWindow={() => setZoomPage((z) => (z ? null : visiblePageId() ?? null))}
                   onPresent={startPresenting}
                   onBookmark={() => addBookmark(notebook, visiblePageId())}
+                  templatePage={async () => {
+                    const id = visiblePageId();
+                    const page = id ? await loadPage(db, id) : undefined;
+                    return page && isEditableTemplate(page) ? page : null;
+                  }}
+                  onEditTemplate={setEditingTemplate}
                   onRename={() => setRenaming(true)}
                   onPageOptions={() => {
                     const id = visiblePageId();
@@ -1458,6 +1518,24 @@ export function NotebookEditor({
         />
       )}
 
+      {editingTemplate && (
+        <EditTemplateDialog
+          page={editingTemplate}
+          onSave={(headings, everywhere) => void saveHeadings(editingTemplate.id, headings, everywhere)}
+          onRow={(action) => void onFormAction(action)}
+          onClose={() => setEditingTemplate(null)}
+        />
+      )}
+      {renamingRow && (
+        <PromptDialog
+          title={renamingRow.name ? 'Rename' : 'Add name'}
+          initial={renamingRow.name}
+          confirmLabel="Save"
+          onConfirm={(name) => templateEdit(() => renameFormRow(db, renamingRow.pageId, renamingRow.index, name))}
+          onClose={() => setRenamingRow(null)}
+        />
+      )}
+
       {customizing && <CustomizeToolbar presetId={presetId} onClose={() => setCustomizing(false)} />}
       {presetDialog && (
         <PromptDialog
@@ -1611,6 +1689,7 @@ export function NotebookEditor({
           total={pageIds.length}
           onPaper={(t) => void setPageTemplate(db, pageMenu.id, t).then(() => sync.syncSoon())}
           onSize={() => setSizingPage(pageMenu)}
+          onEditTemplate={isEditableTemplate(pageMenu) ? () => setEditingTemplate(pageMenu) : undefined}
           onInsert={() => void addPage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon())}
           onCopy={() =>
             void loadPage(db, pageMenu.id).then((full) => {

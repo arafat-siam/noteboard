@@ -54,6 +54,15 @@ export function followLink(link: FollowRequest): void {
   window.dispatchEvent(new CustomEvent<FollowRequest>(FOLLOW_LINK, { detail: link }));
 }
 
+/** A change to a row of a template page, or "Edit template" for the whole page (handled by the notebook editor). */
+export const FORM_ACTION = 'noteboard-form-action';
+export interface FormAction {
+  action: 'rename' | 'delete' | 'edit';
+  pageId: ID;
+  index: number;
+}
+export const askFormAction = (detail: FormAction) => void window.dispatchEvent(new CustomEvent<FormAction>(FORM_ACTION, { detail }));
+
 /** A link area of an imported PDF page, in page units. */
 export interface PdfLinkArea {
   x: number;
