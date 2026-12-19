@@ -108,6 +108,8 @@ interface Props {
   onSelectAll?: () => void;
   /** The bars are hidden (tap on empty space): show only the small pen button. */
   barsHidden?: boolean;
+  /** The Back button is in the bottom left corner: a toolbar at the bottom leaves room for it. */
+  backShown?: boolean;
   /** Moves a pen to another place in the tray (drag to reorder). */
   moveSlot?: (id: string, toIndex: number) => void;
   /** The small pen button was tapped while the bars are hidden. */
@@ -292,7 +294,7 @@ export function ToolPalette(props: Props) {
     return () => window.removeEventListener('resize', on);
   }, []);
   /** Counted for this toolbar on this screen; anything else starts again from everything. */
-  const fitKey = [screen, style, side, isMinimized, settings.slots.length, inHand, ...props.toolbar].join('|');
+  const fitKey = [screen, style, side, isMinimized, side === 'bottom' && props.backShown, settings.slots.length, inHand, ...props.toolbar].join('|');
   const [fit, setFit] = useState({ key: fitKey, folded: 0 });
   const folded = fit.key === fitKey ? fit.folded : 0;
   const shown = shownItems(props.toolbar, folded, inHand);
@@ -413,7 +415,7 @@ export function ToolPalette(props: Props) {
   };
   const dragProps = { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp };
 
-  const classes = `tool-palette ${style} side-${side}${vertical ? ' vertical' : ''}`;
+  const classes = `tool-palette${props.backShown ? ' with-back' : ''} ${style} side-${side}${vertical ? ' vertical' : ''}`;
 
   // ---- Press and hold a pen, then drag it to reorder the tray (saved in the toolbar preset) ----
   const reorder = useRef<{

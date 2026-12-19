@@ -1444,6 +1444,7 @@ export function NotebookEditor({
         setLayout={setPaletteLayout}
         onSelectAll={() => pageAction({ action: 'selectAll', files: [] })}
         barsHidden={barsHidden}
+        backShown={backStack.length > 0}
         presets={presetState?.presets ?? []}
         presetId={presetId}
         defaultPresetId={presetState?.defaultId ?? null}
@@ -1605,8 +1606,8 @@ export function NotebookEditor({
       {showDiagnostics && <DiagnosticsOverlay />}
       {sharing && <ShareDialog item={notebook} onClose={() => setSharing(false)} />}
       {backStack.length > 0 && (
-        <button className="link-back" onClick={goBack}>
-          <Icon name="chevronLeft" size={18} /> Back
+        <button className="link-back" aria-label="Back" onClick={goBack}>
+          <Icon name="chevronLeft" size={18} /> <span>Back</span>
         </button>
       )}
       <GuideOverlay scale={scale} />

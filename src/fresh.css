@@ -2027,5 +2027,23 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
   left: calc(16px + env(safe-area-inset-left));
   bottom: max(16px, calc(4px + env(safe-area-inset-bottom)));
 }
-.editor-body:has(> .tool-palette.side-bottom:not(.minimized)) ~ .link-back { bottom: calc(96px + env(safe-area-inset-bottom)); }
+/* A toolbar at the bottom: the same corner, in line with the toolbar, which makes room. */
+.editor { --back-room: 114px; }
+.editor-body:has(> .tool-palette.floating.side-bottom:not(.minimized)) ~ .link-back { bottom: calc(32px + env(safe-area-inset-bottom)); }
+.editor-body:has(> .tool-palette.docked.side-bottom) ~ .link-back { bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 41; background: var(--fill-strong); box-shadow: none; }
+.tool-palette.floating.side-bottom.with-back:not(.minimized) {
+  left: calc(var(--back-room) + env(safe-area-inset-left));
+  right: 12px;
+  max-width: calc(100vw - var(--back-room) - 12px - env(safe-area-inset-left));
+}
+.tool-palette.docked.side-bottom.with-back { padding-left: calc(var(--back-room) + env(safe-area-inset-left)); }
+@media (min-width: 1000px) {
+  /* Room on both sides: the toolbar stays in the middle. */
+  .tool-palette.floating.side-bottom.with-back:not(.minimized) { right: var(--back-room); max-width: calc(100vw - 2 * var(--back-room)); }
+}
+@media (max-width: 560px) {
+  .editor { --back-room: 72px; }
+  .link-back { padding: 10px 12px; }
+  .link-back span { display: none; }
+}
 .editor-body:has(> .tool-palette.side-left:not(.minimized)) ~ .link-back { left: calc(98px + env(safe-area-inset-left)); }
