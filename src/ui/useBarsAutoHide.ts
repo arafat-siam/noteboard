@@ -11,7 +11,7 @@ const SLIDE_MS = 200;
 /** While any of these is open, a tap only closes or clears it (it never hides the bars). */
 const BUSY = '.selection-box, .canvas-menu, .palette-popover, .quick-palette, .text-editor.open, .modal-backdrop';
 /** Taps on these are never "empty space". */
-const NOT_EMPTY = '.tool-palette, .editor-top, .guide-layer, .selection-box, [data-handle]';
+const NOT_EMPTY = '.tool-palette, .editor-top, .guide-layer, .guide-panel, .selection-box, [data-handle]';
 
 /**
  * Drawboard-style "tap empty space to hide the bars": calls `onTap` for a single-finger tap

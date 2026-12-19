@@ -125,7 +125,9 @@ import { DashSample } from "../ui/Icon";
 import { describeLink, followLink, pdfLinks, type PdfLinkArea } from "./links";
 import { LinkDialog, LinkGlyph } from "../ui/LinkDialog";
 import {
+  chooseRay,
   edgeNear,
+  formatLength,
   getGuide,
   projectOnEdge,
   protractorDegrees,
@@ -2355,6 +2357,11 @@ export function InkPage({
             break;
           }
           if (g.guideEdge) {
+            if (g.guideEdge.kind === "corner") {
+              // From the protractor's centre: along the arm or the flat side, whichever way it goes.
+              g.guideEdge = chooseRay(g.guideEdge, { x: ev.clientX, y: ev.clientY });
+              if (g.guideEdge.kind === "corner") break;
+            }
             const q = guidedPoint(g, ev.clientX, ev.clientY);
             g.points.push(q.x, q.y, pressureOf(ev));
             growDirty(g, q.x, q.y);
@@ -2472,9 +2479,9 @@ export function InkPage({
       const last = { x: g.points[n - 3]!, y: g.points[n - 2]! };
       const guide = getGuide();
       const text =
-        guide?.kind === "protractor"
+        g.guideEdge.kind === "arc" && guide?.kind === "protractor"
           ? `${protractorDegrees(guide, { x: g.origin.left + last.x * scale, y: g.origin.top + last.y * scale })}°`
-          : `${((Math.hypot(last.x - g.points[0]!, last.y - g.points[1]!) * (25.4 / 96)) / 10).toFixed(1)} cm`;
+          : formatLength(Math.hypot(last.x - g.points[0]!, last.y - g.points[1]!));
       showBadge(text, last.x * scale, last.y * scale - 36);
     } else if (g.kind === "ink") {
       const predicted = native.getPredictedEvents?.() ?? [];

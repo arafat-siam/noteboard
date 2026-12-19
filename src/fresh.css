@@ -1159,6 +1159,212 @@ button.tray-color:hover:not(:disabled) {
   cursor: grabbing;
 }
 
+/* ---- Ruler and protractor: see-through, so the ink under them stays visible ---- */
+.guide-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 33;
+  overflow: hidden;
+  pointer-events: none;
+  --guide: color-mix(in srgb, var(--surface-2) 76%, transparent);
+  --guide-edge: color-mix(in srgb, var(--text) 38%, transparent);
+  color: var(--text);
+}
+/* Placed over ink to measure it. */
+.protractor {
+  --guide: color-mix(in srgb, var(--surface-2) 58%, transparent);
+}
+.ruler,
+.protractor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.ruler {
+  pointer-events: auto;
+  cursor: grab;
+  background: var(--guide);
+  box-shadow: 0 0 0 1px var(--guide-edge), 0 2px 12px rgba(0, 0, 0, 0.14);
+}
+.ruler-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ruler-ticks path,
+.protractor-marks,
+.protractor-svg line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+.ruler-ticks text,
+.protractor-svg text {
+  fill: currentColor;
+  font: 600 10px -apple-system, system-ui, sans-serif;
+  text-anchor: middle;
+}
+.protractor-svg {
+  display: block;
+  overflow: visible;
+}
+.protractor-svg > * {
+  pointer-events: none;
+}
+.protractor-svg .protractor-body {
+  fill: var(--guide);
+  stroke: var(--guide-edge);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.protractor-svg circle {
+  fill: var(--danger);
+}
+.protractor-svg .protractor-line {
+  stroke: var(--danger);
+  stroke-width: 1.5;
+}
+.protractor-turn {
+  fill: none;
+  stroke: var(--danger);
+  stroke-width: 1.5;
+}
+.guide-dial {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--guide-edge), 0 1px 5px rgba(0, 0, 0, 0.16);
+  font: 600 14px -apple-system, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+.ruler-dial {
+  left: 50%;
+  top: 50%;
+}
+.guide-dial.protractor-arm {
+  width: 48px;
+  height: 48px;
+  margin: -24px 0 0 -24px;
+  box-shadow: 0 0 0 1.5px var(--danger), 0 1px 5px rgba(0, 0, 0, 0.16);
+}
+.protractor-strip {
+  position: absolute;
+  left: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+/* Close at one end; turn and resize at the other, far from the corner of the angle. */
+.protractor-strip .guide-close {
+  margin-right: auto;
+}
+.guide-button {
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--guide-edge);
+  pointer-events: auto;
+  touch-action: none;
+  position: relative;
+  cursor: pointer;
+}
+/* A larger area to touch than is drawn. */
+.guide-button::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+div.guide-button {
+  cursor: grab;
+}
+.ruler .guide-close {
+  position: absolute;
+  left: calc(50% + 44px);
+  top: calc(50% - 16px);
+}
+.guide-dial:focus-visible,
+.guide-button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.guide-panel {
+  position: fixed;
+  z-index: 46;
+  width: 276px;
+  padding: 14px;
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+}
+.guide-panel .field-label {
+  margin: 0 0 8px;
+}
+.guide-value,
+.guide-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.guide-value button,
+.guide-presets button {
+  flex: 1;
+  min-height: 42px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 12px;
+  background: var(--fill);
+  color: var(--text);
+}
+.guide-presets button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.guide-value label {
+  flex: 1.6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 600;
+}
+.guide-value input {
+  width: 64px;
+  padding: 4px 2px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+}
+
 /* ---- Customize toolbar ---- */
 .modal:has(> .tb-custom) {
   width: min(560px, 100%);
