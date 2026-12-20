@@ -804,7 +804,7 @@ function Tile(props: {
 /** Whether the notebook's pages are shown in night mode when it is opened. */
 const isNight = (nb: Notebook, appDark: boolean) => (nb.pageTheme ?? (appDark ? 'dark' : 'light')) === 'dark';
 
-const pagesLabel = (nb: Notebook) => `${nb.pageIds.length} page${nb.pageIds.length === 1 ? '' : 's'}`;
+export const pagesLabel = (nb: Notebook) => `${nb.pageIds.length} page${nb.pageIds.length === 1 ? '' : 's'}`;
 
 const GRID_GAP = 26;
 const MIN_TILE = 180;
@@ -828,7 +828,7 @@ function useTileSize(): [(el: HTMLDivElement | null) => void, number, number] {
 }
 
 /** When something was last edited, short: "today", "yesterday", "14 Nov", "14 Nov 2025". */
-function editedLabel(time: number): string {
+export function editedLabel(time: number): string {
   const then = new Date(time);
   const now = new Date();
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -868,7 +868,7 @@ function NotebookCover({ notebook, size }: { notebook: Notebook; size: number })
   );
 }
 
-function NotebookListIcon({ notebook }: { notebook: Notebook }) {
+export function NotebookListIcon({ notebook }: { notebook: Notebook }) {
   const first = notebook.lock ? undefined : notebook.pageIds[0];
   const month = useLiveQuery(async () => (first ? await plannerMonth(db, first) : null), [first]);
   return month ? <PlannerGlyph color={notebook.coverColor} month={month} size={34} /> : <NotebookGlyph color={notebook.coverColor} size={34} />;

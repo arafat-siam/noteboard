@@ -162,6 +162,8 @@ export function EditorMenu(props: {
   onPresent?: () => void;
   /** Open side by side (missing where it is not possible). */
   onBeside?: () => void;
+  /** With two notebooks: this one fills the screen, or both are shown again. */
+  solo?: { on: boolean; toggle: () => void };
   onBookmark: () => void;
   /** The page on screen, if it is a template page that can be changed. */
   templatePage: () => Promise<Page | null>;
@@ -245,6 +247,7 @@ export function EditorMenu(props: {
       <MenuItem icon="mic" label="Audio recordings" onClick={then(props.onRecord)} />
       <MenuItem icon="zoomIn" label="Zoom writing window" onClick={then(props.onZoomWindow)} />
       {props.onBeside && <MenuItem icon="split" label="Open side by side" onClick={then(props.onBeside)} />}
+      {props.solo && <MenuItem icon={props.solo.on ? 'split' : 'expand'} label={props.solo.on ? 'Show both notebooks' : 'Full screen'} onClick={then(props.solo.toggle)} />}
       {props.onPresent && <MenuItem icon="present" label="Present" onClick={then(props.onPresent)} />}
       <MenuSeparator />
       <MenuItem icon="bookmark" label="Bookmark this page" onClick={then(props.onBookmark)} />

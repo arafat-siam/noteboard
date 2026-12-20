@@ -61,7 +61,15 @@ describe('where a notebook was left', () => {
 
 describe('side by side', () => {
   it('keeps each side between one and two thirds, and wide enough', async () => {
-    const { clampShare, readPair, writePair } = await import('./sideBySide');
+    const { clampShare, pullToHalf, readLinksBeside, readPair, sideToHide, writeLinksBeside, writePair } = await import('./sideBySide');
+    // Close to the middle it stays there; only almost at the edge a side goes.
+    expect([pullToHalf(0.51, 1000), pullToHalf(0.49, 1000), pullToHalf(0.52, 1000)]).toEqual([0.5, 0.5, 0.52]);
+    expect([0.05, 0.2, 0.5, 0.8, 0.95].map(sideToHide)).toEqual(['first', null, null, null, 'second']);
+    expect(readLinksBeside()).toBe(false);
+    writeLinksBeside(true);
+    expect(readLinksBeside()).toBe(true);
+    writeLinksBeside(false);
+    expect(readLinksBeside()).toBe(false);
     expect(clampShare(0.1, 1600)).toBeCloseTo(1 / 3);
     expect(clampShare(0.9, 1600)).toBeCloseTo(2 / 3);
     expect(clampShare(0.45, 1600)).toBe(0.45);

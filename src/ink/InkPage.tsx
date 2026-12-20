@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -127,7 +128,8 @@ import {
   seekRecording,
 } from "./recording";
 import { DashSample } from "../ui/Icon";
-import { describeLink, followLink, linkFrom, pdfLinks, type PdfLinkArea } from "./links";
+import { describeLink, followLink, linkFrom, OpenBeside, pdfLinks, type FollowRequest, type PdfLinkArea } from "./links";
+import { DragAcross, INK_DRAG, type InkDrag } from "./dragAcross";
 import { LinkDialog, LinkGlyph } from "../ui/LinkDialog";
 import {
   chooseRay,
@@ -334,6 +336,8 @@ interface Gesture {
   /** Moving a selection: edges it can line up with, and the guides currently shown. */
   moveTargets: { xs: number[]; ys: number[] } | null;
   moveGuides: Guide[];
+  /** Moving a selection: can also go onto the other notebook, side by side. */
+  across?: DragAcross | null;
   /** Drawing along the ruler's edge or the protractor's arc (client px). */
   guideEdge: GuideEdge | null;
 }
@@ -393,12 +397,17 @@ const VIEW_LEAD = 0.1;
 
 /** Menus, buttons and sliders on the page (the Pencil and fingers operate them, not write). */
 /** What can be done with a row of a template page. */
-function RowMenu({ row, onOpen, onAction }: { row: FormRow; onOpen: () => void; onAction: (action: "rename" | "delete") => void }) {
+function RowMenu({ row, beside, onOpen, onAction }: { row: FormRow; beside: string | null; onOpen: (beside: boolean) => void; onAction: (action: "rename" | "delete") => void }) {
   return (
     <>
       {row.pageIds.length > 0 && (
-        <button role="menuitem" onClick={onOpen}>
+        <button role="menuitem" onClick={() => onOpen(false)}>
           Open
+        </button>
+      )}
+      {row.pageIds.length > 0 && beside && (
+        <button role="menuitem" onClick={() => onOpen(true)}>
+          {beside}
         </button>
       )}
       {canName(row) && (
@@ -2064,6 +2073,22 @@ export function InkPage({
 
   useEffect(() => endHover, []);
 
+  const beside = useContext(OpenBeside);
+  /** The link to another page at this spot, in an imported PDF or a planner. */
+  const pageLinkAt = (at: Point): FollowRequest | undefined => {
+    const area = background && pdfLinkAreas.find((a) => a.pageIndex !== undefined && rectContains(a, at));
+    if (area) return { kind: "pdfPage", fileId: background.fileId, pageIndex: area.pageIndex! };
+    const day = page.strokes.find((s) => s.link && isPlannerLayout(s) && rectContains(strokeBounds(s), at));
+    return day && canOpenBeside(day) ? linkFrom(day.link!, page.id) : undefined;
+  };
+  const canOpenBeside = (s: Stroke) => s.link?.kind === "page" || s.link?.kind === "notebook";
+  /** Press and hold on a link: where to open it. */
+  const openLinkMenu = (at: Point, link: FollowRequest | undefined): boolean => {
+    if (!link || !beside) return false;
+    navigator.vibrate?.(10);
+    setCanvasMenu({ ...at, link });
+    return true;
+  };
   /** Press and hold on a row of a template page: open, rename or delete it. */
   const openRowMenu = (at: Point): boolean => {
     const row = rowAt(page.strokes, at);
@@ -2079,6 +2104,31 @@ export function InkPage({
     if (linkHold.current) clearTimeout(linkHold.current.timer);
   };
   useEffect(() => endLinkHold, []);
+  /** For a link button: holding it opens a menu, a tap follows the link. */
+  const linkButton = (s: Stroke) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      endLinkHold();
+      const box = containerRef.current!.getBoundingClientRect();
+      const at = { x: (e.clientX - box.left) / scale, y: (e.clientY - box.top) / scale };
+      const hold = { timer: 0, x: e.clientX, y: e.clientY, held: false };
+      hold.timer = window.setTimeout(
+        () => (hold.held = openRowMenu(at) || openLinkMenu(at, canOpenBeside(s) ? linkFrom(s.link!, page.id) : undefined)),
+        LONG_PRESS_MS,
+      );
+      linkHold.current = hold;
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const h = linkHold.current;
+      if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) > 10) endLinkHold();
+    },
+    onPointerUp: endLinkHold,
+    onPointerCancel: endLinkHold,
+    onPointerLeave: endLinkHold,
+    onClick: () => {
+      if (linkHold.current?.held) linkHold.current = null; // the menu is open
+      else followLink(linkFrom(s.link!, page.id));
+    },
+  });
 
   // ---- Pointer input (on the page itself; canvases only display) --------------------------
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2144,7 +2194,7 @@ export function InkPage({
           if (!hit) {
             if (openRowMenu(at)) return;
             const locked = lockedAt(at);
-            setCanvasMenu({ ...at, lockedId: locked?.id });
+            setCanvasMenu({ ...at, lockedId: locked?.id, link: beside ? pageLinkAt(at) : undefined });
             return;
           }
           selectStroke(hit);
@@ -2257,6 +2307,7 @@ export function InkPage({
     } else if (selection && settings.tool !== "eraser" && onSelectionBody(p)) {
       g.kind = "move";
       g.moveTargets = guideTargets(page.strokes, selection.ids, page);
+      g.across = DragAcross.from(containerRef.current!, selectedStrokes(), p);
       for (const id of selection.ids) hiddenRef.current.add(id);
       paintInk(true);
     } else if (settings.tool === "laser") {
@@ -2432,7 +2483,11 @@ export function InkPage({
           });
           break;
         case "move":
-          {
+          // Over the other notebook: a copy follows the pointer, and the ink waits at its place.
+          if (g.across?.move(ev.clientX, ev.clientY)) {
+            g.offset = { x: 0, y: 0 };
+            g.moveGuides = [];
+          } else {
             const raw = { x: p.x - g.moveStart.x, y: p.y - g.moveStart.y };
             if (selection && g.moveTargets) {
               const snapped = snapMove(
@@ -2616,6 +2671,7 @@ export function InkPage({
     const g = gestureRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     gestureRef.current = null;
+    const copiedAcross = !!g.across?.end(!cancelled);
     if (cancelled) diagnostics.cancels += 1;
     hideBadge();
     // Also when nothing moved in the end: otherwise the menu would stay hidden.
@@ -2850,6 +2906,7 @@ export function InkPage({
           if (!selection) break;
           const { x: dx, y: dy } = g.offset;
           if (Math.hypot(dx, dy) < 0.5) {
+            if (copiedAcross) setSelection(null); // the copy on the other side is selected now
             hiddenRef.current = new Set();
             paintInk(true);
             break;
@@ -3053,7 +3110,7 @@ export function InkPage({
   // ---- Copy / cut / paste, layering, pictures ------------------------------------------------
   /** Long-press menu on the paper (with the locked item under the finger, if any). */
   const [canvasMenu, setCanvasMenu] = useState<
-    (Point & { lockedId?: string; row?: FormRow }) | null
+    (Point & { lockedId?: string; row?: FormRow; link?: FollowRequest }) | null
   >(null);
   const [clipKind, setClipKind] = useState(() => getClip()?.kind ?? null);
   useEffect(() => onClipChange(() => setClipKind(getClip()?.kind ?? null)), []);
@@ -3095,6 +3152,24 @@ export function InkPage({
     selectAll(copies);
     return true;
   };
+
+  // Ink dragged here from the other notebook (side by side).
+  useEffect(() => {
+    const el = containerRef.current;
+    const onDrag = (e: Event) => {
+      const drag = (e as CustomEvent<InkDrag>).detail;
+      drag.page = { scale, dark: !!dark };
+      if (!drag.drop) return;
+      const box = el!.getBoundingClientRect();
+      const centre = drag.centre(scale);
+      const copies = inkForPaste(drag.strokes, { x: (centre.x - box.left) / scale, y: (centre.y - box.top) / scale });
+      paintNow(copies);
+      onChange(page.id, copies, []);
+      selectAll(copies);
+    };
+    el?.addEventListener(INK_DRAG, onDrag);
+    return () => el?.removeEventListener(INK_DRAG, onDrag);
+  });
 
   /** The middle of the part of this page that's on screen. */
   const visibleCenter = (): Point => {
@@ -3201,6 +3276,19 @@ export function InkPage({
     window.addEventListener(PAGE_ACTION, onAction);
     return () => window.removeEventListener(PAGE_ACTION, onAction);
   });
+
+  // All of the canvas menu stays inside the notebook's area, also in a narrow side.
+  const canvasMenuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = canvasMenuRef.current;
+    const area = scroller?.getBoundingClientRect();
+    if (!menu || !area) return;
+    menu.style.maxWidth = `${area.width - 20}px`;
+    menu.style.translate = "";
+    const box = menu.getBoundingClientRect();
+    const by = Math.max(area.left + 10 - box.left, Math.min(0, area.right - 10 - box.right));
+    if (by) menu.style.translate = `${by}px 0`;
+  }, [canvasMenu, scroller]);
 
   // The canvas menu closes on any touch elsewhere.
   useEffect(() => {
@@ -3741,16 +3829,18 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
       {canvasMenu && (
         <div
           className="canvas-menu"
+          ref={canvasMenuRef}
           role="menu"
           style={{ left: canvasMenu.x * scale, top: canvasMenu.y * scale }}
         >
           {canvasMenu.row ? (
             <RowMenu
               row={canvasMenu.row}
-              onOpen={() => {
+              beside={beside}
+              onOpen={(aside) => {
                 const target = canvasMenu.row!.pageIds[0]!;
                 setCanvasMenu(null);
-                followLink({ kind: "page", pageId: target });
+                followLink({ kind: "page", pageId: target }, aside);
               }}
               onAction={(action) => {
                 const index = canvasMenu.row!.index;
@@ -3759,6 +3849,20 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
               }}
             />
           ) : (<>
+          {canvasMenu.link &&
+            [false, true].map((aside) => (
+              <button
+                key={String(aside)}
+                role="menuitem"
+                onClick={() => {
+                  const link = canvasMenu.link!;
+                  setCanvasMenu(null);
+                  followLink(link, aside);
+                }}
+              >
+                {aside ? beside : "Open"}
+              </button>
+            ))}
           {canvasMenu.lockedId && (
             <button
               role="menuitem"
@@ -4387,25 +4491,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
               className="planner-link"
               style={{ left: b.x * scale, top: b.y * scale, width: (day ? 40 : b.width) * scale, height: (tall ? 34 : b.height) * scale }}
               aria-label={s.link.kind === 'add' ? s.text?.content : `Open ${s.text?.content || "page"}`}
-              onPointerDown={(e) => {
-                endLinkHold();
-                const box = containerRef.current!.getBoundingClientRect();
-                const at = { x: (e.clientX - box.left) / scale, y: (e.clientY - box.top) / scale };
-                const hold = { timer: 0, x: e.clientX, y: e.clientY, held: false };
-                hold.timer = window.setTimeout(() => (hold.held = openRowMenu(at)), LONG_PRESS_MS);
-                linkHold.current = hold;
-              }}
-              onPointerMove={(e) => {
-                const h = linkHold.current;
-                if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) > 10) endLinkHold();
-              }}
-              onPointerUp={endLinkHold}
-              onPointerCancel={endLinkHold}
-              onPointerLeave={endLinkHold}
-              onClick={() => {
-                if (linkHold.current?.held) linkHold.current = null; // the menu is open
-                else followLink(linkFrom(s.link!, page.id));
-              }}
+              {...linkButton(s)}
             />
           );
         }
@@ -4416,7 +4502,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
             style={{ left: (b.x + b.width) * scale, top: b.y * scale }}
             aria-label={`Open link: ${describeLink(s.link)}`}
             title={describeLink(s.link)}
-            onClick={() => followLink(linkFrom(s.link!, page.id))}
+            {...linkButton(s)}
           >
             <LinkGlyph />
           </button>

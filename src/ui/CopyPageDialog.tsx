@@ -42,30 +42,6 @@ function NotebookChoices(props: { choices: Choice[]; current: ID; selected?: ID;
   );
 }
 
-/** Picks the notebook for one side of the screen: one tap opens it. */
-export function SideBySideDialog(props: { title: string; currentNotebookId: ID; onChoose: (id: ID) => void; onClose: () => void }) {
-  const [query, setQuery] = useState('');
-  // The notebook already open is the least likely choice: at the end.
-  const choices = useNotebookChoices(query, '');
-  const sorted = [...choices.filter((c) => c.notebook.id !== props.currentNotebookId), ...choices.filter((c) => c.notebook.id === props.currentNotebookId)];
-  return (
-    <Modal title={props.title} onClose={props.onClose}>
-      <input className="search-input" type="search" placeholder="Search notebooks" aria-label="Search notebooks" value={query} onChange={(e) => setQuery(e.target.value)} />
-      <NotebookChoices
-        choices={sorted}
-        current={props.currentNotebookId}
-        onChoose={(id) => {
-          props.onClose();
-          props.onChoose(id);
-        }}
-      />
-      <div className="modal-actions">
-        <button onClick={props.onClose}>Cancel</button>
-      </div>
-    </Modal>
-  );
-}
-
 /** Picks the notebook a page is copied to (any notebook, including this one). */
 export function CopyPageDialog(props: {
   currentNotebookId: ID;

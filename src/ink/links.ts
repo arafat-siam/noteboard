@@ -1,4 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { createContext } from 'react';
 import type { AddLink, ID, Stroke, StrokeLink } from '../model/types';
 
 /**
@@ -50,9 +51,13 @@ export type FollowRequest = Exclude<StrokeLink, AddLink> | (AddLink & { /** The 
 /** A printed “+ Add …” needs to know which page it is on. */
 export const linkFrom = (link: StrokeLink, pageId: ID): FollowRequest => (link.kind === 'add' ? { ...link, pageId } : link);
 
-export function followLink(link: FollowRequest): void {
-  window.dispatchEvent(new CustomEvent<FollowRequest>(FOLLOW_LINK, { detail: link }));
+/** `beside`: open it on the other side of the screen (or side by side, with one notebook open). */
+export function followLink(link: FollowRequest, beside = false): void {
+  window.dispatchEvent(new CustomEvent<FollowRequest & { beside: boolean }>(FOLLOW_LINK, { detail: { ...link, beside } }));
 }
+
+/** What opening a link beside this notebook is called here ("Open on the right"); null where it is not possible. */
+export const OpenBeside = createContext<string | null>(null);
 
 /** A change to a row of a template page, or "Edit template" for the whole page (handled by the notebook editor). */
 export const FORM_ACTION = 'noteboard-form-action';

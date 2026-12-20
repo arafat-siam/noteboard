@@ -47,7 +47,7 @@ import { FindPanel } from './FindPanel';
 import { ZoomWindow } from './ZoomWindow';
 import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
 import { NightPages, useAppIsDark } from './theme';
-import { FOLLOW_LINK, FORM_ACTION, type FormAction, type FollowRequest } from '../ink/links';
+import { FOLLOW_LINK, FORM_ACTION, OpenBeside, type FormAction, type FollowRequest } from '../ink/links';
 import { setNotebookSettings } from '../db/library';
 import { act } from './useLibrary';
 import type { NotebookSettings } from '../model/types';
@@ -81,6 +81,8 @@ export interface SideHandle {
   undo: () => void;
   redo: () => void;
   selectAll: () => void;
+  /** Goes to a page, with a Back button to where it was. */
+  goTo: (pageId: string) => void;
   /** The divider is being dragged: the pages only stretch along, and are redrawn at the end. */
   resizeStart: () => void;
   resizeMove: () => void;
@@ -124,6 +126,11 @@ export const NotebookEditor = memo(function NotebookEditor({
   onClose,
   onOpenNotebook,
   onBeside,
+  linksBeside,
+  besideLabel,
+  onOpenBeside,
+  solo,
+  onSolo,
 }: {
   side: Side;
   tools: EditorTools;
@@ -137,6 +144,15 @@ export const NotebookEditor = memo(function NotebookEditor({
   onOpenNotebook: (side: Side, id: string) => void;
   /** Open side by side (missing where it is not possible). */
   onBeside?: () => void;
+  /** Links in here open on the other side. */
+  linksBeside: boolean;
+  /** "Open on the right"; null where a second notebook is not possible. */
+  besideLabel: string | null;
+  /** Opens a notebook (at a page) next to this one. */
+  onOpenBeside: (from: Side, notebookId: string, pageId?: string) => void;
+  /** With two notebooks: this one fills the screen for now. */
+  solo: boolean;
+  onSolo: (side: Side, on: boolean) => void;
 }) {
   const { notebookId, pageId: initialPageId } = side;
   const { settings, update, selectTool, requestSelect, openPalette } = tools;
@@ -1009,11 +1025,11 @@ export const NotebookEditor = memo(function NotebookEditor({
 
   // ---- Links: follow them, with a Back button to where you were ----
   const [backStack, setBackStack] = useState<number[]>([]);
-  const followRef = useRef<(r: FollowRequest) => void>(() => {});
+  const followRef = useRef<(r: FollowRequest, beside?: boolean) => void>(() => {});
   // ---- Templates: pages added to the notebook open as soon as they are in the list ----
   const [templatesOpen, setTemplatesOpen] = useState(false);
   /** "+ Add type / topic / chapter" was tapped: asks for its name. */
-  const [naming, setNaming] = useState<{ link: AddLink; pageId: string } | null>(null);
+  const [naming, setNaming] = useState<{ link: AddLink; pageId: string; aside: boolean } | null>(null);
   const [openWhenReady, setOpenWhenReady] = useState<string | null>(null);
   const adding = useRef(false);
   const goWhenReady = (pageId: string) => {
@@ -1026,13 +1042,14 @@ export const NotebookEditor = memo(function NotebookEditor({
     setOpenWhenReady(null);
     openPage(openWhenReady);
   }, [openWhenReady, pageIds]); // eslint-disable-line react-hooks/exhaustive-deps
-  const addFromLink = async (link: AddLink, pageId: string, name?: string) => {
+  const addFromLink = async (link: AddLink, pageId: string, aside: boolean, name?: string) => {
     if (adding.current) return; // a double tap adds one
     adding.current = true;
     try {
       const added = await addToForm(db, pageId, link, name);
       sync.syncSoon();
       if (added === 'full') setNotice(link.what === 'problem' ? 'This list is full. Add another type for more problems.' : 'This page is full.');
+      else if (added && aside) onOpenBeside(side, notebookId, added.pageId);
       else if (added) goWhenReady(added.pageId);
     } catch {
       setNotice('The page could not be added. Please try again.');
@@ -1040,20 +1057,22 @@ export const NotebookEditor = memo(function NotebookEditor({
       adding.current = false;
     }
   };
-  followRef.current = (request: FollowRequest) => {
+  followRef.current = (request: FollowRequest, beside?: boolean) => {
+    const aside = besideLabel !== null && (linksBeside || !!beside);
     if (request.kind === 'url') {
       window.open(request.url, '_blank', 'noopener,noreferrer');
       return;
     }
     if (request.kind === 'notebook') {
-      onOpenNotebook(side, request.notebookId);
+      if (aside) onOpenBeside(side, request.notebookId);
+      else onOpenNotebook(side, request.notebookId);
       return;
     }
     if (request.kind === 'add') {
       const { pageId, ...link } = request;
       if (!pageId) return;
-      if (link.what === 'page' || link.what === 'problem') void addFromLink(link, pageId);
-      else setNaming({ link, pageId });
+      if (link.what === 'page' || link.what === 'problem') void addFromLink(link, pageId, aside);
+      else setNaming({ link, pageId, aside });
       return;
     }
     void (async () => {
@@ -1066,13 +1085,20 @@ export const NotebookEditor = memo(function NotebookEditor({
         setNotice('That page is no longer in this notebook');
         return;
       }
+      if (aside) {
+        onOpenBeside(side, notebookId, target);
+        return;
+      }
       const el = scrollRef.current;
       if (el) setBackStack((s) => [...s.slice(-19), el.scrollTop]);
       openPage(target);
     })();
   };
   useEffect(() => {
-    const on = (e: Event) => side.isActive() && followRef.current((e as CustomEvent<FollowRequest>).detail);
+    const on = (e: Event) => {
+      const { beside, ...request } = (e as CustomEvent<FollowRequest & { beside: boolean }>).detail;
+      if (side.isActive()) followRef.current(request as FollowRequest, beside);
+    };
     window.addEventListener(FOLLOW_LINK, on);
     return () => window.removeEventListener(FOLLOW_LINK, on);
   }, [side]);
@@ -1154,7 +1180,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   const pageTheme = notebook?.kind === 'notebook' ? notebook.pageTheme : undefined;
   const darkPages = pageTheme ? pageTheme === 'dark' : appDark;
 
-  side.handle.current = { undo, redo, selectAll: () => pageAction({ action: 'selectAll', files: [] }), resizeStart: resize.start, resizeMove: resize.move, resizeEnd: resize.end };
+  side.handle.current = { undo, redo, selectAll: () => pageAction({ action: 'selectAll', files: [] }), goTo: goWhenReady, resizeStart: resize.start, resizeMove: resize.move, resizeEnd: resize.end };
   const [body, setBody] = useState<HTMLElement | null>(null);
   const backShown = backStack.length > 0;
   useLayoutEffect(() => side.onState({ body, canUndo, canRedo, back: backShown, dark: darkPages, scale }), [side, body, canUndo, canRedo, backShown, darkPages, scale]);
@@ -1191,6 +1217,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   const narrow = split && containerWidth ? (containerWidth < 470 ? ' side-narrow side-tiny' : containerWidth < 700 ? ' side-narrow' : '') : '';
   return (
     <NightPages.Provider value={darkPages}>
+    <OpenBeside.Provider value={besideLabel}>
     <div className={`editor${presenting ? ' presenting' : ''}${narrow}`} style={split ? ({ '--side-width': `${containerWidth}px` } as CSSProperties) : undefined}>
       {presenting && (
         <div className="present-bar" role="toolbar" aria-label="Presentation">
@@ -1239,6 +1266,11 @@ export const NotebookEditor = memo(function NotebookEditor({
           </PagesButton>
         </div>
         <div className="top-group">
+          {solo && (
+            <button className="top-pill top-button" onClick={() => onSolo(side, false)} aria-label="Show both notebooks" title="Show both notebooks">
+              <Icon name="split" size={22} />
+            </button>
+          )}
           <RecordingsButton notebook={notebook} open={recordingsOpen} onOpenChange={setRecordingsOpen} />
           <div className="top-pill">
             <button className="top-button" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={undo}>
@@ -1307,6 +1339,7 @@ export const NotebookEditor = memo(function NotebookEditor({
                   onZoomWindow={() => setZoomPage((z) => (z ? null : visiblePageId() ?? null))}
                   onPresent={split ? undefined : startPresenting}
                   onBeside={onBeside}
+                  solo={split ? { on: solo, toggle: () => onSolo(side, !solo) } : undefined}
                   onBookmark={() => addBookmark(notebook, visiblePageId())}
                   templatePage={async () => {
                     const id = visiblePageId();
@@ -1451,7 +1484,7 @@ export const NotebookEditor = memo(function NotebookEditor({
         <PromptDialog
           title={{ type: 'New type of problem', topic: 'New topic', chapter: 'New chapter' }[naming.link.what as 'type' | 'topic' | 'chapter']}
           confirmLabel="Add"
-          onConfirm={(name) => void addFromLink(naming.link, naming.pageId, name)}
+          onConfirm={(name) => void addFromLink(naming.link, naming.pageId, naming.aside, name)}
           onClose={() => setNaming(null)}
         />
       )}
@@ -1609,6 +1642,7 @@ export const NotebookEditor = memo(function NotebookEditor({
         />
       )}
     </div>
+    </OpenBeside.Provider>
     </NightPages.Provider>
   );
 });

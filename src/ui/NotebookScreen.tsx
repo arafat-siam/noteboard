@@ -11,13 +11,14 @@ import { toolbarOf } from '../ink/toolbar';
 import { newId, type ID } from '../model/types';
 import { onPencilGesture } from '../pencil/bridge';
 import { sync } from '../sync/instance';
-import { SideBySideDialog } from './CopyPageDialog';
 import { GuideOverlay, toggleGuide } from './GuideOverlay';
 import { Icon } from './Icon';
 import { MenuItem, MenuSeparator } from './Menu';
+import { NotebookChooser } from './NotebookChooser';
 import { NotebookEditor, type Side, type SideHandle, type SideState } from './NotebookEditor';
 import { QuickPalette } from './QuickPalette';
-import { clampShare, readShare, writePair, writeShare } from './sideBySide';
+import { clampShare, pullToHalf, readLinksBeside, readShare, sideToHide, writeLinksBeside, writePair, writeShare } from './sideBySide';
+import { SIDE_USED } from '../ink/dragAcross';
 import { ToolPalette, usePaletteLayout, type PaletteLayout } from './ToolPalette';
 import { useEditorTools } from './useEditorTools';
 
@@ -75,9 +76,13 @@ export function NotebookScreen(props: {
   // What a closed side said is dropped (it holds on to its page area).
   useEffect(() => setStates((all) => Object.fromEntries(Object.entries(all).filter(([key]) => sidesRef.current.some((s) => s.key === key)))), [sides]);
   const two = sides.length === 2;
+  /** One of the two fills the screen for now. The other keeps its size, unseen, and so its place. */
+  const [solo, setSolo] = useState<{ key: string; away: { width: number; height: number } } | null>(null);
   const [first, second] = flipped && two ? [sides[1]!, sides[0]!] : [sides[0]!, sides[1]];
   // Always one of the sides on the screen.
   if (!sides.some((s) => s.key === activeRef.current)) activeRef.current = first.key;
+  const alone = two && solo ? sides.find((s) => s.key === solo.key) : undefined;
+  if (alone) activeRef.current = alone.key;
   const active = sides.find((s) => s.key === activeRef.current)!;
   const state = states[active.key];
   const activeHandle = useRef<Side>(active);
@@ -102,9 +107,10 @@ export function NotebookScreen(props: {
   }, [pairKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [choosing, setChoosing] = useState<null | { replace: Side | null }>(null);
-  const open = async (id: ID, replace: Side | null) => {
+  const open = async (id: ID, replace: Side | null, pageId?: ID) => {
     if (!(await onOpening(id))) return;
-    const side = newSide(id);
+    const side = newSide(id, pageId);
+    setSolo(null);
     setSides((all) => (replace ? all.map((s) => (s.key === replace.key ? side : s)) : [...all.slice(0, 1), side]));
     if (!replace) setFlipped(false);
     side.activate();
@@ -112,8 +118,32 @@ export function NotebookScreen(props: {
   const openRef = useRef(open);
   openRef.current = open;
   const openLinked = useCallback((side: Side, id: ID) => void openRef.current(id, side), []);
+  /** A link opens on the other side: in the notebook that is there, or instead of it. */
+  const openBeside = useCallback((from: Side, id: ID, pageId?: ID) => {
+    const other = sidesRef.current.find((s) => s.key !== from.key);
+    if (other?.notebookId === id) {
+      setSolo(null);
+      if (pageId) other.handle.current?.goTo(pageId);
+      other.activate();
+    } else void openRef.current(id, other ?? null, pageId);
+  }, []);
+  const onSolo = useCallback((side: Side, on: boolean) => {
+    const other = on && areaRef.current?.querySelector<HTMLElement>(`:scope > .side:not([data-side="${side.key}"])`);
+    setSolo(other ? { key: side.key, away: { width: other.offsetWidth, height: other.offsetHeight } } : null);
+  }, []);
+  const [linksBeside, setLinksBeside] = useState(readLinksBeside);
+  // Ink was dragged over from the other side: that side is now in use.
+  useEffect(() => {
+    const onUsed = (e: Event) => {
+      const key = (e as CustomEvent<Element>).detail.closest<HTMLElement>('[data-side]')?.dataset.side;
+      sidesRef.current.find((s) => s.key === key)?.activate();
+    };
+    window.addEventListener(SIDE_USED, onUsed);
+    return () => window.removeEventListener(SIDE_USED, onUsed);
+  }, []);
   const beside = useCallback(() => setChoosing({ replace: null }), []);
   const closeSide = (side: Side) => {
+    setSolo(null);
     setSides((all) => all.filter((s) => s.key !== side.key));
     setFlipped(false);
     writePair(null);
@@ -202,7 +232,7 @@ export function NotebookScreen(props: {
   const host = two ? outerBody : state?.body;
   // The Back button in the bottom left corner: the toolbar makes room for it there. A docked one
   // is below both sides, so nothing is in its way.
-  const corner = upright ? second : first;
+  const corner = alone ?? (upright ? second : first);
   const backShown = two ? layout.style === 'floating' && !!states[corner!.key]?.back : !!state?.back;
 
   // ---- Sides ----
@@ -247,7 +277,7 @@ export function NotebookScreen(props: {
   const [whereFirst, whereSecond] = upright ? ['top', 'bottom'] : ['left', 'right'];
 
   return (
-    <div className={`screen${two ? ' two' : ''}${upright ? ' upright' : ''}`}>
+    <div className={`screen${two ? ' two' : ''}${alone ? ' solo' : ''}${upright ? ' upright' : ''}`}>
       <div className={two ? `editor-body ${classes}` : 'screen-body'} ref={setOuterBody}>
         <div className="sides" ref={areaRef}>
           {sides.map((side) => (
@@ -255,8 +285,10 @@ export function NotebookScreen(props: {
               key={side.key}
               className="side"
               data-side={side.key}
-              data-place={side === first ? 'first' : 'second'}
-              style={two ? { order: side === first ? 0 : 2, flexGrow: side === first ? share : 1 - share } : undefined}
+              // Alone, it is the one whose Back button shares a corner with the toolbar.
+              data-place={(alone ? (side === alone) !== upright : side === first) ? 'first' : 'second'}
+              data-away={alone && side !== alone ? '' : undefined}
+              style={!two ? undefined : alone && side !== alone ? solo!.away : { order: side === first ? 0 : 2, flexGrow: alone ? 1 : side === first ? share : 1 - share }}
               onPointerDownCapture={(e) => {
                 // A hand resting on the other side does not switch to it.
                 if (e.pointerType === 'touch' && !isControl(e.target) && (isPalmSized(e) || penActiveWithin(PALM_GUARD_MS))) return;
@@ -272,11 +304,18 @@ export function NotebookScreen(props: {
                 onClose={side === first ? onCloseScreen : onCloseSecond}
                 onOpenNotebook={openLinked}
                 onBeside={canSplit && !two ? beside : undefined}
+                linksBeside={two && linksBeside && side === first}
+                besideLabel={!canSplit ? null : two ? `Open ${upright ? 'at the' : 'on the'} ${side === first ? whereSecond : whereFirst}` : 'Open side by side'}
+                onOpenBeside={openBeside}
+                solo={side === alone}
+                onSolo={onSolo}
               />
             </div>
           ))}
-          {two && (
+          {two && !alone && (
             <Divider
+              share={share}
+              onHide={(which) => onSolo(which === 'first' ? second! : first, true)}
               upright={upright}
               area={areaRef}
               handles={() => sides.map((s) => s.handle.current)}
@@ -284,7 +323,7 @@ export function NotebookScreen(props: {
                 setShare(next);
                 writeShare(next);
               }}
-              menu={(close) => {
+              menu={(close, halve) => {
                 const then = (run: () => void) => () => {
                   close();
                   run();
@@ -292,6 +331,19 @@ export function NotebookScreen(props: {
                 return (
                   <>
                     <MenuItem icon="swap" label="Swap sides" onClick={then(swap)} />
+                    <MenuItem icon="split" label="Equal halves" disabled={share === 0.5} onClick={then(halve)} />
+                    <MenuItem icon="expand" label={`Full screen: ${whereFirst} side`} onClick={then(() => onSolo(first, true))} />
+                    <MenuItem icon="expand" label={`Full screen: ${whereSecond} side`} onClick={then(() => onSolo(second!, true))} />
+                    <MenuSeparator />
+                    <MenuItem
+                      icon="link"
+                      label={upright ? 'Open links of the top side at the bottom' : 'Open links of the left side on the right'}
+                      checked={linksBeside}
+                      onClick={then(() => {
+                        writeLinksBeside(!linksBeside);
+                        setLinksBeside(!linksBeside);
+                      })}
+                    />
                     <MenuSeparator />
                     <MenuItem icon="notebook" label={`Change the ${whereFirst} notebook`} onClick={then(() => setChoosing({ replace: first }))} />
                     <MenuItem icon="notebook" label={`Change the ${whereSecond} notebook`} onClick={then(() => setChoosing({ replace: second! }))} />
@@ -339,7 +391,7 @@ export function NotebookScreen(props: {
         <QuickPalette x={palette.x} y={palette.y} settings={settings} selectSlot={selectSlot} selectTool={selectTool} updateSlot={slots.updateSlot} undo={undo} redo={redo} onClose={closePalette} />
       )}
       {choosing && (
-        <SideBySideDialog
+        <NotebookChooser
           title={choosing.replace ? 'Choose another notebook' : 'Open side by side'}
           currentNotebookId={(choosing.replace ?? first).notebookId}
           onChoose={(id) => void open(id, choosing.replace)}
@@ -350,13 +402,18 @@ export function NotebookScreen(props: {
   );
 }
 
-/** Between the two notebooks: drag it to share the screen differently, tap it for the menu. */
+/**
+ * Between the two notebooks: drag it to share the screen differently (almost to the edge: the other
+ * notebook fills the screen), tap it for the menu, tap twice for equal halves.
+ */
 function Divider(props: {
   upright: boolean;
   area: React.RefObject<HTMLDivElement>;
   handles: () => (SideHandle | null)[];
+  share: number;
   onShare: (share: number) => void;
-  menu: (close: () => void) => React.ReactNode;
+  onHide: (which: 'first' | 'second') => void;
+  menu: (close: () => void, halve: () => void) => React.ReactNode;
 }) {
   const { upright } = props;
   const [open, setOpen] = useState(false);
@@ -373,11 +430,46 @@ function Divider(props: {
     };
   }, [open]);
 
+  const moving = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(moving.current), []);
+  const places = () => ['first', 'second'].map((p) => props.area.current?.querySelector<HTMLElement>(`[data-place="${p}"]`));
+  /** Glides to the middle. */
+  const halve = () => {
+    const [before, after] = places();
+    const from = props.share;
+    if (!before || !after || from === 0.5 || moving.current) return;
+    const handles = props.handles();
+    for (const h of handles) h?.resizeStart();
+    const start = performance.now();
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const step = () => {
+      const t = calm ? 1 : Math.min(1, (performance.now() - start) / 220);
+      const share = from + (0.5 - from) * (1 - (1 - t) ** 3);
+      before.style.flexGrow = String(share);
+      after.style.flexGrow = String(1 - share);
+      for (const h of handles) h?.resizeMove();
+      if (t < 1) {
+        moving.current = requestAnimationFrame(step);
+        return;
+      }
+      moving.current = 0;
+      for (const h of handles) h?.resizeEnd();
+      props.onShare(0.5);
+    };
+    moving.current = requestAnimationFrame(step);
+  };
+  const lastTap = useRef(0);
+  const onTap = () => {
+    const twice = performance.now() - lastTap.current < 350;
+    lastTap.current = twice ? 0 : performance.now();
+    setOpen((o) => !twice && !o);
+    if (twice) halve();
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button > 0 || (e.pointerType === 'touch' && (isPalmSized(e) || penActiveWithin(0)))) return;
+    if (moving.current || e.button > 0 || (e.pointerType === 'touch' && (isPalmSized(e) || penActiveWithin(0)))) return;
     const area = props.area.current;
-    const before = area?.querySelector<HTMLElement>('[data-place="first"]');
-    const after = area?.querySelector<HTMLElement>('[data-place="second"]');
+    const [before, after] = places();
     if (!area || !before || !after) return;
     e.preventDefault();
     const id = e.pointerId;
@@ -390,6 +482,7 @@ function Divider(props: {
     // Where the divider was taken hold of, so it does not jump to the finger.
     const grip = start - (upright ? bar.top - box.top : bar.left - box.left);
     let share = 0;
+    let hides: 'first' | 'second' | null = null;
     let dragging = false;
     let frame = 0;
     const handles = props.handles();
@@ -398,6 +491,8 @@ function Divider(props: {
       frame = 0;
       before.style.flexGrow = String(share);
       after.style.flexGrow = String(1 - share);
+      before.toggleAttribute('data-leaving', hides === 'first');
+      after.toggleAttribute('data-leaving', hides === 'second');
       for (const h of handles) h?.resizeMove();
     };
     const onMove = (m: PointerEvent) => {
@@ -408,7 +503,9 @@ function Divider(props: {
         setOpen(false);
         for (const h of handles) h?.resizeStart();
       }
-      share = clampShare((at(m) - grip) / (size - thickness), upright ? 0 : size - thickness);
+      const wanted = (at(m) - grip) / (size - thickness);
+      hides = sideToHide(wanted);
+      share = pullToHalf(clampShare(wanted, upright ? 0 : size - thickness), size - thickness);
       frame ||= requestAnimationFrame(show);
     };
     const onEnd = (m: PointerEvent) => {
@@ -418,12 +515,16 @@ function Divider(props: {
       window.removeEventListener('pointercancel', onEnd);
       if (frame) cancelAnimationFrame(frame);
       if (!dragging) {
-        if (m.type === 'pointerup') setOpen((o) => !o);
+        if (m.type === 'pointerup') onTap();
         return;
       }
+      const hidden = m.type === 'pointerup' ? hides : null;
+      hides = null;
+      if (hidden) share = props.share; // as it was, for when both are shown again
       show();
       for (const h of handles) h?.resizeEnd();
-      props.onShare(share);
+      if (hidden) props.onHide(hidden);
+      else props.onShare(share);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onEnd);
@@ -436,7 +537,7 @@ function Divider(props: {
         <button
           className="side-divider-grip"
           aria-label="Side by side options. Drag to resize"
-          title="Drag to resize, tap for options"
+          title="Drag to resize, tap for options, tap twice for equal halves"
           aria-haspopup="menu"
           aria-expanded={open}
           // Taps are handled above; this is for the keyboard.
@@ -447,7 +548,7 @@ function Divider(props: {
       </div>
       {open && (
         <div className="dropdown" role="menu">
-          {props.menu(() => setOpen(false))}
+          {props.menu(() => setOpen(false), halve)}
         </div>
       )}
     </div>
