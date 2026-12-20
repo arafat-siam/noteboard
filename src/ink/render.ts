@@ -369,7 +369,8 @@ function drawRuns(ctx: CanvasRenderingContext2D, ordered: Stroke[]): void {
 export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, live = false, outline?: Path2D): void {
   // Playing a recording: ink written later than the current moment is shown faded.
   const playback = getPlayback();
-  if (playback && stroke.audio?.rec === playback.rec && stroke.audio.t > playback.t) {
+  // Linked writing stays as it is: it is what one listens from.
+  if (playback && !stroke.audioLink && stroke.audio?.rec === playback.rec && stroke.audio.t > playback.t) {
     ctx.save();
     ctx.globalAlpha *= 0.16;
     drawStrokeNow(ctx, stroke, live, outline);

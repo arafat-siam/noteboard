@@ -2196,6 +2196,86 @@ button.side-divider-grip { position: relative; display: grid; place-items: cente
 .side-narrow .page-strip { max-width: calc(var(--side-width) - 20px); }
 .side-tiny button.top-button { width: 38px; }
 .side-tiny button.pages-button { max-width: 78px; }
+/* No room in the row: the time of a running recording hangs below it. */
+.side-tiny button.recording-pill { position: absolute; top: 54px; right: 0; height: 38px; min-height: 0; padding: 0 13px; }
+.side-tiny .recording-pill ~ .zoom-badge { right: 100px; }
+@media (max-width: 480px) {
+  button.recording-pill { position: absolute; top: 54px; right: 0; height: 38px; min-height: 0; padding: 0 13px; }
+  .recording-pill ~ .zoom-badge { right: 100px; }
+  .editor-top:has([aria-expanded='true']) .recording-pill { visibility: hidden; }
+}
+.side-tiny .editor-top:has([aria-expanded='true']) .recording-pill { visibility: hidden; }
+.player .nb-slider { min-width: 70px; margin: 0 10px; }
+.side-tiny .page-strip-actions { gap: 0; padding: 6px; }
+.side-tiny .page-strip-actions button { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 4px; height: auto; padding: 8px 2px; font-size: 12px; white-space: nowrap; }
+/* The menu of a selection: its colours fold instead of running into the other side. */
+.side-narrow .selection-menu .sel-panel { max-width: 100%; }
+.side-narrow .selection-menu .sel-swatches { flex-wrap: wrap; }
+.side-tiny .selection-menu .sel-btn { min-width: 0; padding: 4px 6px; }
+.side-tiny .selection-menu .sel-divider { display: none; }
+
+.dropdown { max-height: calc(100vh - 24px); overflow: hidden auto; scrollbar-width: none; }
+
+/* ---- Writing linked to a recording ---- */
+.audio-mark { position: absolute; z-index: 1; display: flex; align-items: center; gap: 5px; height: 30px; min-height: 0; padding: 0 11px 0 8px; border-radius: 15px; background: #fff; color: #1d1d1f; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.16); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.audio-mark.small { gap: 3px; height: 22px; padding: 0 8px 0 6px; font-size: 11px; }
+.audio-mark::after { content: ''; position: absolute; inset: -6px -4px; }
+.audio-mark.on { background: #1d1d1f; color: #fff; }
+/* Its colours follow the page, not the app. */
+.night .audio-mark { background: #43434a; color: #f4f4f5; }
+.night .audio-mark.on { background: #fff; color: #1d1d1f; }
+.night .audio-lit { background: rgba(110, 165, 250, 0.22); }
+.audio-lit { position: absolute; z-index: 0; border-radius: 10px; background: rgba(47, 116, 216, 0.12); pointer-events: none; }
+.dropdown.audio-menu { position: fixed; z-index: 90; width: 250px; }
+
+.nb-slider-tick { position: absolute; top: 4px; width: 3px; height: 7px; margin-left: -1.5px; border-radius: 2px; background: #2f74d8; }
+.link-moment { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; border-radius: 12px; background: var(--fill); font-size: 14.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.moments { grid-column: 1 / -1; display: grid; margin: 0 -4px; }
+.moments button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 46px; padding: 4px 8px; border-radius: 10px; background: none; color: var(--text); font-weight: 400; text-align: left; }
+.moments button:active { background: var(--fill-strong); }
+.moments b { flex: none; min-width: 44px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.moments canvas { flex: 0 1 auto; min-width: 0; object-fit: contain; object-position: left; }
+.moments small { flex: none; margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
+
+.audio-mini { position: fixed; z-index: 33; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); translate: -50% 0; display: flex; align-items: center; gap: 4px; width: min(460px, calc(100% - 24px)); padding: 7px 6px 7px 9px; border-radius: 30px; background: var(--surface); box-shadow: var(--shadow-md); }
+.audio-mini .player { flex: 1; min-width: 0; }
+.audio-mini .settings-hint { flex: 1; margin: 0 8px; }
+.audio-mini .icon-button { flex: none; width: 40px; height: 40px; padding: 0; background: none; }
+.screen:has(.tool-palette.floating.side-bottom:not(.minimized)) .audio-mini { bottom: calc(106px + env(safe-area-inset-bottom)); }
+.screen:has(.tool-palette.docked.side-bottom) .audio-mini { bottom: calc(92px + env(safe-area-inset-bottom)); }
+@media (max-width: 700px) {
+  .screen:has(.tool-palette.floating.side-bottom) .audio-mini { bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .audio-pick { font-size: 14px; }
+}
+.two :is(.audio-mini, .audio-pick) { position: absolute; }
+.two:has(.tool-palette.floating.side-bottom) .audio-mini { bottom: calc(106px + env(safe-area-inset-bottom)); }
+/* Beside a toolbar that stands at the left or right. */
+.two:not(.upright):has(.tool-palette.floating.side-left:not(.minimized)) .side[data-place='first'] .audio-mini,
+.two.upright:has(.tool-palette.floating.side-left:not(.minimized)) .audio-mini { left: 98px; right: 12px; width: auto; translate: none; }
+.two:not(.upright):has(.tool-palette.floating.side-right:not(.minimized)) .side[data-place='second'] .audio-mini,
+.two.upright:has(.tool-palette.floating.side-right:not(.minimized)) .audio-mini { left: 12px; right: 98px; width: auto; translate: none; }
+.two:has(.tool-palette.docked.side-bottom) .audio-mini,
+.two.upright:not(.solo) .side[data-place='first'] .audio-mini { bottom: 16px; }
+/* Above the button that goes back after a link. */
+.editor:has(> .link-back) .audio-mini { bottom: calc(168px + env(safe-area-inset-bottom)) !important; }
+.editor:has(> .zoom-window) .audio-mini { top: calc(72px + env(safe-area-inset-top)); bottom: auto !important; }
+.audio-pick { position: fixed; z-index: 40; left: 50%; top: calc(72px + env(safe-area-inset-top)); translate: -50% 0; display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100% - 20px); padding: 6px 6px 6px 20px; border-radius: 26px; background: var(--text); color: var(--surface); font-weight: 550; box-shadow: var(--shadow-md); }
+.audio-pick button { flex: none; min-height: 38px; padding: 0 16px; border-radius: 19px; background: color-mix(in srgb, currentColor 18%, transparent); color: inherit; font-weight: 600; }
+
+.audio-choices { display: grid; gap: 8px; max-height: 190px; overflow-y: auto; padding: 2px; }
+.audio-choices button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; padding: 0 14px; border-radius: 14px; background: none; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text); text-align: left; font-weight: 550; }
+.audio-choices button.on { box-shadow: inset 0 0 0 1.5px var(--text); }
+.audio-choices span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audio-choices small { flex: none; color: var(--muted); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.audio-time { margin: 12px 0 0; text-align: center; font-size: 38px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.audio-controls { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 8px 0 4px; }
+.audio-controls button:not(.play-button) { min-width: 60px; min-height: 44px; border-radius: 22px; background: var(--fill); color: var(--text); font-size: 14px; font-weight: 600; }
+.audio-controls .play-button { width: 54px; height: 54px; }
+.audio-written { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 42px; margin-top: 8px; border-radius: 14px; background: rgba(47, 116, 216, 0.12); color: color-mix(in srgb, #2f74d8 78%, var(--text)); font-size: 14px; font-weight: 550; }
+
+/* The writing strip stays clear of a toolbar floating at the bottom. */
+.screen:has(.tool-palette.floating.side-bottom:not(.minimized)) .zoom-window { padding-bottom: calc(98px + env(safe-area-inset-bottom)); }
+.two.upright:not(.solo) .side[data-place='first'] .zoom-window { padding-bottom: 0 !important; }
 .side-tiny :is(.pages-button-name, .pages-button-page .long) { display: none; }
 .side-tiny .pages-button-page .short { display: inline; font-size: 14px; color: var(--text); }
 

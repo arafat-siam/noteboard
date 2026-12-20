@@ -135,6 +135,8 @@ export class NoteboardDB extends Dexie {
     });
     // v5: hidden notes.
     this.version(5).stores({ vault: 'id, dirty' });
+    // v6: finds the writing linked to a recording (only linked strokes are in this index).
+    this.version(6).stores({ strokes: 'id, pageId, audioLink.rec' });
   }
 
   async getMeta<T>(key: string): Promise<T | undefined> {

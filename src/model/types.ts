@@ -110,6 +110,8 @@ export interface Stroke {
   link?: StrokeLink;
   /** Written while recording: which recording, and when (ms into it). Replays with the audio. */
   audio?: { rec: ID; t: number };
+  /** Linked by hand to a moment (ms) of a recording. All strokes linked together share the link's id (ink/audioLinks.ts). */
+  audioLink?: { id: ID; rec: ID; t: number };
   /** Text boxes only (tool 'text'): its 4 corners are in `points`, like a picture. */
   text?: TextContent;
   /** Fill inside the shape (closed along its points). Missing = no fill. Strokes are

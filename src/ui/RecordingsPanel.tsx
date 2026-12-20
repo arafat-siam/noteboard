@@ -1,30 +1,141 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { addRecording, deleteRecording, renameRecording } from '../db/library';
-import { Slider } from '../ink/Slider';
 import {
   formatDuration,
+  getAudioPick,
   isRecording,
+  onRecordingChange,
+  PLAY_RECORDING,
   recorderMime,
-  SEEK_RECORDING,
+  setAudioPick,
   setPlayback,
   startRecordingSession,
   stopRecordingSession,
 } from '../ink/recording';
 import type { Notebook, Recording } from '../model/types';
 import { sync } from '../sync/instance';
+import { InkShot, momentsOf, Player } from './AudioPlayer';
 import { Icon } from './Icon';
+import { useSound } from './useSound';
 
 /**
  * The recordings panel (opened from the "…" menu) and, while recording, a red button with the time.
- * Always mounted, so a recording keeps going when the panel is closed.
+ * Always mounted, so a recording keeps going when the panel is closed, and so does the player: it
+ * is then a small bar at the bottom, as when listening from linked writing.
  */
-export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { notebook: Notebook; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function RecordingsButton({
+  notebook,
+  host,
+  open,
+  onOpenChange,
+  isActive,
+  onNotice,
+  onShow,
+}: {
+  notebook: Notebook;
+  /** Where the panel goes: this side of the screen (in the button row it would take the row's size). */
+  host: HTMLElement | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** This side of the screen is the one in use. */
+  isActive: () => boolean;
+  onNotice: (text: string) => void;
+  /** Scrolls to a spot (page units from the top of the page). */
+  onShow: (pageId: string, y: number) => void;
+}) {
   const [recordingSince, setRecordingSince] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const recorder = useRef<{ rec: MediaRecorder; stream: MediaStream; chunks: Blob[]; started: number } | null>(null);
   const [error, setError] = useState('');
-  const [playingId, setPlayingId] = useState<string | null>(null);
+  const recordings = notebook.recordings ?? [];
+  const sound = useSound(recordings);
+  const { rec: playing, time, close } = sound;
+  const playingId = playing?.id;
+  /** The link it was started from. */
+  const [link, setLink] = useState<string | undefined>();
+  const moments = useLiveQuery(() => (playingId ? momentsOf(playingId, notebook.pageIds) : []), [playingId, notebook.pageIds]) ?? [];
+  const links = useLiveQuery(async () => {
+    const counts = new Map<string, number>();
+    if (open) for (const r of notebook.recordings ?? []) counts.set(r.id, (await momentsOf(r.id, notebook.pageIds)).length);
+    return counts;
+  }, [open, notebook.recordings, notebook.pageIds]);
+  const pick = useSyncExternalStore(onRecordingChange, getAudioPick);
+  /** The player that asked for a piece of writing to be tapped (the notebook may be open twice). */
+  const [asked, setAsked] = useState(false);
+  const picking = asked && pick;
+
+  /** The linked writing being played: the last one before this moment. */
+  const passed = moments.filter((m) => m.mark.link.t <= time * 1000 + 50).at(-1)?.mark.link;
+  const started = moments.find((m) => m.mark.link.id === link)?.mark.link;
+  const current = !moments.length ? link : passed && passed.t !== started?.t ? passed.id : started && passed ? started.id : undefined;
+
+  // The pages show what was written up to this moment, and which link is playing.
+  // (Not while writing is being chosen: all of it must be easy to see.)
+  useEffect(() => {
+    if (playingId) setPlayback(asked ? null : { rec: playingId, t: time * 1000, link: current });
+  }, [playingId, time, current, asked]);
+  useEffect(() => (playingId ? () => setPlayback(null) : undefined), [playingId]);
+  // Deleted, here or on another device.
+  const gone = !!playingId && !recordings.some((r) => r.id === playingId);
+  useEffect(() => {
+    if (gone) close();
+  }, [gone, close]);
+
+  const play = (id: string, t: number, from?: string) => {
+    const rec = recordings.find((r) => r.id === id);
+    if (recordingSince !== null) onNotice('Please stop the recording first.');
+    if (!rec || recordingSince !== null) return;
+    setLink(from);
+    sound.open(rec, t / 1000);
+  };
+  const playRef = useRef(play);
+  playRef.current = play;
+  useEffect(() => {
+    const onPlay = (e: Event) => {
+      const { rec, t, link: from } = (e as CustomEvent<{ rec: string; t: number; link?: string }>).detail;
+      if (isActive()) playRef.current(rec, t, from);
+    };
+    window.addEventListener(PLAY_RECORDING, onPlay);
+    return () => window.removeEventListener(PLAY_RECORDING, onPlay);
+  }, [isActive]);
+
+  const setOpen = (next: boolean) => {
+    if (!next && !sound.playing) close();
+    onOpenChange(next);
+  };
+  const endPick = () => {
+    setAudioPick(null);
+    setAsked(false);
+    onOpenChange(true);
+  };
+  const startPick = () => {
+    if (!playingId) return;
+    if (sound.playing) sound.toggle();
+    const t = Math.round(time * 1000);
+    onOpenChange(false);
+    setAsked(true);
+    setAudioPick({
+      notebookId: notebook.id,
+      rec: playingId,
+      t,
+      done: () => {
+        endPick();
+        onNotice(`Linked at ${formatDuration(t)}`);
+      },
+    });
+  };
+  useEffect(() => {
+    if (!asked) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && endPick();
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      setAudioPick(null); // also when the notebook is closed
+    };
+  }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (recordingSince === null) return;
@@ -44,6 +155,7 @@ export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { no
       setError('A recording is already running on the other side. Stop it first.');
       return;
     }
+    close();
     const mime = recorderMime();
     if (!mime || !navigator.mediaDevices?.getUserMedia) {
       setError('Recording is not supported in this browser.');
@@ -79,7 +191,6 @@ export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { no
     setNow(Date.now());
   };
 
-  const recordings = notebook.recordings ?? [];
   return (
     <>
       {recordingSince !== null && (
@@ -88,7 +199,7 @@ export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { no
           <span className="rec-time">{formatDuration(now - recordingSince)}</span>
         </button>
       )}
-      {open && (
+      {open && host && createPortal(
         <div className="recordings-panel" role="dialog" aria-label="Audio recordings">
           <div className="recordings-head">
             <strong>Audio</strong>
@@ -120,24 +231,77 @@ export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { no
                   notebookId={notebook.id}
                   recording={r}
                   active={playingId === r.id}
-                  onActivate={() => setPlayingId(playingId === r.id ? null : r.id)}
-                />
+                  links={links?.get(r.id)}
+                  onActivate={() => {
+                    setLink(undefined);
+                    if (playingId === r.id) close();
+                    else if (recordingSince !== null) onNotice('Please stop the recording first.');
+                    else sound.open(r, 0, false);
+                  }}
+                >
+                  {playingId === r.id && (
+                    <>
+                      <Player sound={sound} moments={moments} speeds />
+                      <button className="link-moment" onClick={startPick}>
+                        <Icon name="link" size={18} /> Link to writing at {formatDuration(time * 1000)}
+                      </button>
+                      {moments.length > 0 && (
+                        <div className="moments">
+                          {moments.map(({ pageId, mark }) => (
+                            <button
+                              key={mark.link.id}
+                              aria-label={`Play from ${formatDuration(mark.link.t)}, page ${notebook.pageIds.indexOf(pageId) + 1}`}
+                              onClick={() => {
+                                onShow(pageId, mark.bounds.y);
+                                play(r.id, mark.link.t, mark.link.id);
+                              }}
+                            >
+                              <b>{formatDuration(mark.link.t)}</b>
+                              <InkShot mark={mark} />
+                              <small>Page {notebook.pageIds.indexOf(pageId) + 1}</small>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </RecordingRow>
               ))}
             {!recordings.length && <p className="muted recordings-empty">No recordings in this notebook yet.</p>}
           </div>
-        </div>
+        </div>,
+        host,
+      )}
+      {playing && !open && !picking && host && createPortal(
+        <div className="audio-mini" role="group" aria-label="Player">
+          <Player sound={sound} moments={moments} />
+          <button className="icon-button" aria-label="Close player" onClick={close}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>,
+        host,
+      )}
+      {picking && host && createPortal(
+        <div className="audio-pick" role="status">
+          <span>Tap the writing that belongs to {formatDuration(picking.t)}</span>
+          <button onClick={endPick}>Cancel</button>
+        </div>,
+        host,
       )}
     </>
   );
 }
 
-function RecordingRow(props: { notebookId: string; recording: Recording; active: boolean; onActivate: () => void }) {
+function RecordingRow(props: { notebookId: string; recording: Recording; active: boolean; links?: number; onActivate: () => void; children?: ReactNode }) {
   const { recording: r } = props;
   return (
     <div className={`recording-row${props.active ? ' active' : ''}`}>
       <div className="recording-info" onClick={props.onActivate} role="button" tabIndex={0}>
         <span className="recording-name">{r.name}</span>
-        <span className="muted">{formatDuration(r.durationMs)}</span>
+        <span className="muted">
+          {formatDuration(r.durationMs)}
+          {!!props.links && `, ${props.links} ${props.links === 1 ? 'link' : 'links'}`}
+        </span>
       </div>
       <div className="recording-actions">
         <button className="icon-button" aria-label={props.active ? 'Close player' : 'Play'} onClick={props.onActivate}>
@@ -157,102 +321,15 @@ function RecordingRow(props: { notebookId: string; recording: Recording; active:
           className="icon-button danger-text"
           aria-label="Delete recording"
           onClick={() => {
-            if (confirm(`Delete “${r.name}”? The ink is kept; only the audio is removed.`))
+            if (confirm(`Delete “${r.name}”? Your writing is kept. Only the audio and the links to it are removed.`))
               void deleteRecording(db, props.notebookId, r.id).then(() => sync.syncSoon());
           }}
         >
           <Icon name="trash" size={18} />
         </button>
       </div>
-      {props.active && <Player recording={r} />}
+      {props.children}
     </div>
   );
 }
 
-const SPEEDS = [1, 1.5, 2];
-
-/** Plays a recording; ink appears as the audio reaches the moment it was written. */
-function Player({ recording }: { recording: Recording }) {
-  const audio = useRef<HTMLAudioElement>(null);
-  const [url, setUrl] = useState<string | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState(recording.durationMs / 1000);
-  const [speed, setSpeed] = useState(1);
-
-  useEffect(() => {
-    let objectUrl: string | null = null;
-    void db.files.get(recording.fileId).then((f) => {
-      if (!f) return setMissing(true);
-      objectUrl = URL.createObjectURL(f.data);
-      setUrl(objectUrl);
-    });
-    setPlayback({ rec: recording.id, t: 0 });
-    return () => {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-      setPlayback(null);
-    };
-  }, [recording.id, recording.fileId]);
-
-  useEffect(() => {
-    const onSeek = (e: Event) => {
-      const { rec, t } = (e as CustomEvent<{ rec: string; t: number }>).detail;
-      const el = audio.current;
-      if (rec !== recording.id || !el) return;
-      el.currentTime = t / 1000;
-      void el.play();
-    };
-    window.addEventListener(SEEK_RECORDING, onSeek);
-    return () => window.removeEventListener(SEEK_RECORDING, onSeek);
-  }, [recording.id]);
-
-  if (missing) return <p className="settings-hint">This recording is still downloading from Google Drive.</p>;
-  return (
-    <div className="player">
-      <audio
-        ref={audio}
-        src={url ?? undefined}
-        preload="metadata"
-        onLoadedMetadata={(e) => Number.isFinite(e.currentTarget.duration) && setDuration(e.currentTarget.duration)}
-        onTimeUpdate={(e) => {
-          setTime(e.currentTarget.currentTime);
-          setPlayback({ rec: recording.id, t: e.currentTarget.currentTime * 1000 });
-        }}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
-      />
-      <button className="play-button" aria-label={playing ? 'Pause' : 'Play'} disabled={!url} onClick={() => (playing ? audio.current?.pause() : void audio.current?.play())}>
-        <Icon name={playing ? 'pause' : 'play'} size={18} filled={!playing} />
-      </button>
-      <span className="player-time">{formatDuration(time * 1000)}</span>
-      <Slider
-        value={time}
-        min={0}
-        max={Math.max(duration, 0.1)}
-        step={0.1}
-        label="Position"
-        onInput={(v) => {
-          setTime(v);
-          setPlayback({ rec: recording.id, t: v * 1000 });
-        }}
-        onCommit={(v) => {
-          if (audio.current) audio.current.currentTime = v;
-        }}
-      />
-      <span className="player-time">{formatDuration(duration * 1000)}</span>
-      <button
-        className="speed-button"
-        aria-label="Playback speed"
-        onClick={() => {
-          const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!;
-          setSpeed(next);
-          if (audio.current) audio.current.playbackRate = next;
-        }}
-      >
-        {speed}×
-      </button>
-    </div>
-  );
-}

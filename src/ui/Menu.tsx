@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from './Icon';
 
 /**
@@ -30,6 +30,21 @@ export function MenuButton(props: {
       window.removeEventListener('keydown', onKey);
     };
   }, [open]);
+  // All of the menu stays on the screen, also when it grows or the button is low down.
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!open || !menu) return;
+    const fit = () => {
+      const top = (menu.offsetParent?.getBoundingClientRect().top ?? 0) + menu.offsetTop;
+      const by = Math.max(12 - top, Math.min(0, window.innerHeight - 12 - top - menu.offsetHeight));
+      menu.style.translate = by ? `0 ${by}px` : '';
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(menu);
+    return () => watch.disconnect();
+  }, [open]);
   return (
     <div className="menu-anchor" ref={rootRef}>
       <button className={props.className} aria-label={props.label} title={props.label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -37,6 +52,7 @@ export function MenuButton(props: {
       </button>
       {open && (
         <div
+          ref={menuRef}
           className={`dropdown ${props.align === 'left' ? 'align-left' : 'align-right'}${props.up ? ' up' : ''}`}
           role="menu"
           style={props.width ? { width: props.width } : undefined}

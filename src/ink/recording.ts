@@ -6,7 +6,13 @@ import type { ID } from '../model/types';
  * written later than the current moment is shown faded, and tapping ink jumps to it.
  */
 let recording: { rec: ID; notebookId: ID; startedAt: number } | null = null;
-let playback: { rec: ID; t: number } | null = null;
+let playback: Playback | null = null;
+/** `link`: the link it was started from (ink/audioLinks.ts). */
+interface Playback {
+  rec: ID;
+  t: number;
+  link?: ID;
+}
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
@@ -30,11 +36,11 @@ export function audioStamp(notebookId: ID): { rec: ID; t: number } | undefined {
 }
 
 /** Which recording is playing and where (ms), or null. */
-export function getPlayback(): { rec: ID; t: number } | null {
+export function getPlayback(): Playback | null {
   return playback;
 }
 
-export function setPlayback(value: { rec: ID; t: number } | null): void {
+export function setPlayback(value: Playback | null): void {
   playback = value;
   notify();
 }
@@ -44,10 +50,28 @@ export function onRecordingChange(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Ask the player to jump to a moment (tap on ink written during the recording). */
-export const SEEK_RECORDING = 'noteboard-seek-recording';
-export function seekRecording(rec: ID, t: number): void {
-  window.dispatchEvent(new CustomEvent(SEEK_RECORDING, { detail: { rec, t } }));
+/** Ask the player of the side in use to play from a moment (tap on linked ink, or on ink written during the recording). */
+export const PLAY_RECORDING = 'noteboard-play-recording';
+export function playRecording(rec: ID, t: number, link?: ID): void {
+  window.dispatchEvent(new CustomEvent<Playback>(PLAY_RECORDING, { detail: { rec, t, link } }));
+}
+
+/** "Link to writing" was chosen in the player: the next writing tapped in this notebook gets this moment. */
+export interface AudioPick {
+  notebookId: ID;
+  rec: ID;
+  t: number;
+  done: () => void;
+}
+let pick: AudioPick | null = null;
+
+export function getAudioPick(): AudioPick | null {
+  return pick;
+}
+
+export function setAudioPick(value: AudioPick | null): void {
+  pick = value;
+  notify();
 }
 
 /** Audio formats Safari (audio/mp4) and other browsers (webm) can record. */

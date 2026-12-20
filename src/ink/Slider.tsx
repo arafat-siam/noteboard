@@ -11,6 +11,10 @@ export function Slider(props: {
   max: number;
   step: number;
   label: string;
+  /** What the value is called when read aloud (missing: a percentage). */
+  valueText?: string;
+  /** Small marks above the line. */
+  ticks?: number[];
   onInput: (value: number) => void;
   onCommit: (value: number) => void;
 }) {
@@ -36,7 +40,7 @@ export function Slider(props: {
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={value}
-      aria-valuetext={`${Math.round(value * 100)}%`}
+      aria-valuetext={props.valueText ?? `${Math.round(value * 100)}%`}
       // Keep the page from treating this as writing or scrolling.
       onPointerDown={(e) => {
         e.preventDefault();
@@ -83,6 +87,7 @@ export function Slider(props: {
         props.onCommit(v);
       }}
     >
+      {props.ticks?.map((t, i) => <i key={i} className="nb-slider-tick" style={{ left: `${Math.min(1, (t - min) / (max - min)) * 100}%` }} />)}
       <div className="nb-slider-track">
         <div className="nb-slider-fill" style={{ width: `${fraction * 100}%` }} />
       </div>

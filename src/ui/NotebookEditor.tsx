@@ -47,6 +47,7 @@ import { FindPanel } from './FindPanel';
 import { ZoomWindow } from './ZoomWindow';
 import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
 import { NightPages, useAppIsDark } from './theme';
+import { RecordingIds } from './AudioLinks';
 import { FOLLOW_LINK, FORM_ACTION, OpenBeside, type FormAction, type FollowRequest } from '../ink/links';
 import { setNotebookSettings } from '../db/library';
 import { act } from './useLibrary';
@@ -162,6 +163,8 @@ export const NotebookEditor = memo(function NotebookEditor({
   // Only the notebook's page list is watched here; each page loads itself (see PageSlot).
   const pageIds = notebook?.kind === 'notebook' ? notebook.pageIds : [];
   const pagesById = useRef(new Map<string, Page>()).current;
+  const recordingKey = notebook?.kind === 'notebook' ? (notebook.recordings ?? []).map((r) => r.id).join('|') : '';
+  const recordingIds = useMemo(() => new Set(recordingKey.split('|')), [recordingKey]);
 
   const appDark = useAppIsDark();
   const [zoom, setZoom] = useState(1);
@@ -1213,11 +1216,19 @@ export const NotebookEditor = memo(function NotebookEditor({
     if (page) await shareOrDownload(await exportPagePng(page), `${safeFilename(notebook.name)} p${index + 1}.png`);
   };
 
+  /** Scrolls so that a spot of a page is a third of the way down the screen. */
+  const showSpot = (pageId: string, y: number) => {
+    const el = scrollRef.current;
+    const slot = el?.querySelectorAll<HTMLElement>('.page-slot')[pageIds.indexOf(pageId)];
+    if (slot && el) el.scrollTop += slot.getBoundingClientRect().top - el.getBoundingClientRect().top + y * scale - el.clientHeight / 3;
+  };
+
   // A side is narrower than the screen, so it goes by its own width.
   const narrow = split && containerWidth ? (containerWidth < 470 ? ' side-narrow side-tiny' : containerWidth < 700 ? ' side-narrow' : '') : '';
   return (
     <NightPages.Provider value={darkPages}>
     <OpenBeside.Provider value={besideLabel}>
+    <RecordingIds.Provider value={recordingIds}>
     <div className={`editor${presenting ? ' presenting' : ''}${narrow}`} style={split ? ({ '--side-width': `${containerWidth}px` } as CSSProperties) : undefined}>
       {presenting && (
         <div className="present-bar" role="toolbar" aria-label="Presentation">
@@ -1271,7 +1282,7 @@ export const NotebookEditor = memo(function NotebookEditor({
               <Icon name="split" size={22} />
             </button>
           )}
-          <RecordingsButton notebook={notebook} open={recordingsOpen} onOpenChange={setRecordingsOpen} />
+          <RecordingsButton notebook={notebook} host={body?.parentElement ?? null} open={recordingsOpen} onOpenChange={setRecordingsOpen} isActive={side.isActive} onNotice={setNotice} onShow={showSpot} />
           <div className="top-pill">
             <button className="top-button" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={undo}>
               <Icon name="undo" size={23} />
@@ -1524,14 +1535,7 @@ export const NotebookEditor = memo(function NotebookEditor({
       {studyPanel === 'cards' && !findOpen && (
         <FlashcardPanel
           notebook={notebook}
-          onShowCard={(pageId, y) => {
-            const index = pageIds.indexOf(pageId);
-            const slot = scrollRef.current?.querySelectorAll<HTMLElement>('.page-slot')[index];
-            const el = scrollRef.current;
-            if (!slot || !el) return;
-            // The card a third of the way down the screen.
-            el.scrollTop += slot.getBoundingClientRect().top - el.getBoundingClientRect().top + y * scale - el.clientHeight / 3;
-          }}
+          onShowCard={showSpot}
           onClose={() => {
             setStudyPanel(null);
           }}
@@ -1642,6 +1646,7 @@ export const NotebookEditor = memo(function NotebookEditor({
         />
       )}
     </div>
+    </RecordingIds.Provider>
     </OpenBeside.Provider>
     </NightPages.Provider>
   );
