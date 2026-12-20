@@ -157,6 +157,9 @@ export function EditorMenu(props: {
   onZoom: (direction: -1 | 0 | 1) => void;
   onFind: () => void;
   onRecord: () => void;
+  /** Audio pins are switched off (undefined: the notebook has no recordings). */
+  pinsHidden: boolean | undefined;
+  onPinsHidden: () => void;
   onZoomWindow: () => void;
   /** Missing with two notebooks on the screen. */
   onPresent?: () => void;
@@ -245,6 +248,7 @@ export function EditorMenu(props: {
       <MenuSeparator />
       <MenuItem icon="search" label="Search this notebook" onClick={then(props.onFind)} />
       <MenuItem icon="mic" label="Audio recordings" onClick={then(props.onRecord)} />
+      {props.pinsHidden !== undefined && <MenuItem icon="eye" label={props.pinsHidden ? 'Show audio pins' : 'Hide audio pins'} onClick={then(props.onPinsHidden)} />}
       <MenuItem icon="zoomIn" label="Zoom writing window" onClick={then(props.onZoomWindow)} />
       {props.onBeside && <MenuItem icon="split" label="Open side by side" onClick={then(props.onBeside)} />}
       {props.solo && <MenuItem icon={props.solo.on ? 'split' : 'expand'} label={props.solo.on ? 'Show both notebooks' : 'Full screen'} onClick={then(props.solo.toggle)} />}

@@ -1690,7 +1690,7 @@ button.panel-link {
     --row-right: 270px;
   }
   .editor:has(.palette-top):has(.recording-pill) {
-    --row-right: 390px;
+    --row-right: 478px;
   }
   .editor:has(.palette-top) button.pages-button {
     max-width: 200px;
@@ -2197,14 +2197,23 @@ button.side-divider-grip { position: relative; display: grid; place-items: cente
 .side-tiny button.top-button { width: 38px; }
 .side-tiny button.pages-button { max-width: 78px; }
 /* No room in the row: the time of a running recording hangs below it. */
-.side-tiny button.recording-pill { position: absolute; top: 54px; right: 0; height: 38px; min-height: 0; padding: 0 13px; }
-.side-tiny .recording-pill ~ .zoom-badge { right: 100px; }
-@media (max-width: 480px) {
-  button.recording-pill { position: absolute; top: 54px; right: 0; height: 38px; min-height: 0; padding: 0 13px; }
-  .recording-pill ~ .zoom-badge { right: 100px; }
-  .editor-top:has([aria-expanded='true']) .recording-pill { visibility: hidden; }
+@media (max-width: 1120px) {
+  .editor:has(.palette-top):has(.recording-group) { --row-right: 270px; }
+  .editor:has(.palette-top) .recording-group { position: absolute; top: 62px; right: 0; }
+  .editor:has(.palette-top) .recording-group button.top-pill { height: 38px; min-height: 0; padding: 0 13px; }
+  .editor:has(.palette-top) .recording-group ~ .zoom-badge { right: 190px; }
+  .editor:has(.palette-top) .editor-top:has([aria-expanded='true']) .recording-group { visibility: hidden; }
 }
-.side-tiny .editor-top:has([aria-expanded='true']) .recording-pill { visibility: hidden; }
+.side-narrow .recording-group { position: absolute; top: 54px; right: 0; }
+.side-narrow .recording-group button.top-pill { height: 38px; min-height: 0; padding: 0 13px; }
+.side-narrow .recording-group ~ .zoom-badge { right: 190px; }
+@media (max-width: 480px) {
+  .recording-group { position: absolute; top: 54px; right: 0; }
+  .recording-group button.top-pill { height: 38px; min-height: 0; padding: 0 13px; }
+  .recording-group ~ .zoom-badge { right: 190px; }
+  .editor-top:has([aria-expanded='true']) .recording-group { visibility: hidden; }
+}
+.side-narrow .editor-top:has([aria-expanded='true']) .recording-group { visibility: hidden; }
 .player .nb-slider { min-width: 70px; margin: 0 10px; }
 .side-tiny .page-strip-actions { gap: 0; padding: 6px; }
 .side-tiny .page-strip-actions button { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 4px; height: auto; padding: 8px 2px; font-size: 12px; white-space: nowrap; }
@@ -2216,16 +2225,23 @@ button.side-divider-grip { position: relative; display: grid; place-items: cente
 
 .dropdown { max-height: calc(100vh - 24px); overflow: hidden auto; scrollbar-width: none; }
 
-/* ---- Writing linked to a recording ---- */
-.audio-mark { position: absolute; z-index: 1; display: flex; align-items: center; gap: 5px; height: 30px; min-height: 0; padding: 0 11px 0 8px; border-radius: 15px; background: #fff; color: #1d1d1f; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.16); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.audio-mark.small { gap: 3px; height: 22px; padding: 0 8px 0 6px; font-size: 11px; }
-.audio-mark::after { content: ''; position: absolute; inset: -6px -4px; }
-.audio-mark.on { background: #1d1d1f; color: #fff; }
+/* ---- Audio pins ---- */
+.audio-pin { position: absolute; z-index: 1; display: grid; place-items: center; min-width: 0; min-height: 0; padding: 0; border: 0; border-radius: 50%; --pin: #fff; background: var(--pin); color: #1d1d1f; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.18); touch-action: none; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.audio-pin:hover:not(:disabled) { background: var(--pin); }
+.audio-pin::after { content: ''; position: absolute; inset: -8px; border-radius: 50%; }
+.audio-pin .icon { pointer-events: none; }
+.audio-pin.on { --pin: #1d1d1f; color: #fff; }
+/* The ring shows how far the recording has been played. */
+.audio-pin.on::before { content: ''; position: absolute; inset: -5px; border-radius: 50%; background: conic-gradient(#2f74d8 var(--played, 0%), rgba(47, 116, 216, 0.22) 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px)); }
+.audio-pin.away { opacity: 0.3; }
+.audio-pin.held { position: fixed; z-index: 95; scale: 1.25; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32); pointer-events: none; }
+.audio-pin.making { --pin: #d93a32; color: #fff; pointer-events: none; animation: audio-pulse 1.4s ease-out infinite; }
+@keyframes audio-pulse { from { box-shadow: 0 0 0 0 rgba(217, 58, 50, 0.5); } to { box-shadow: 0 0 0 16px rgba(217, 58, 50, 0); } }
+@media (prefers-reduced-motion: reduce) { .audio-pin.making { animation: none; } }
 /* Its colours follow the page, not the app. */
-.night .audio-mark { background: #43434a; color: #f4f4f5; }
-.night .audio-mark.on { background: #fff; color: #1d1d1f; }
-.night .audio-lit { background: rgba(110, 165, 250, 0.22); }
-.audio-lit { position: absolute; z-index: 0; border-radius: 10px; background: rgba(47, 116, 216, 0.12); pointer-events: none; }
+.night .audio-pin:not(.making) { --pin: #43434a; color: #f4f4f5; }
+.night .audio-pin.on:not(.making) { --pin: #fff; color: #1d1d1f; }
+.audio-spot { position: absolute; z-index: 1; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #2f74d8; box-shadow: 0 0 0 5px rgba(47, 116, 216, 0.25); pointer-events: none; }
 .dropdown.audio-menu { position: fixed; z-index: 90; width: 250px; }
 
 .nb-slider-tick { position: absolute; top: 4px; width: 3px; height: 7px; margin-left: -1.5px; border-radius: 2px; background: #2f74d8; }
@@ -2234,11 +2250,20 @@ button.side-divider-grip { position: relative; display: grid; place-items: cente
 .moments button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 46px; padding: 4px 8px; border-radius: 10px; background: none; color: var(--text); font-weight: 400; text-align: left; }
 .moments button:active { background: var(--fill-strong); }
 .moments b { flex: none; min-width: 44px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.moments canvas { flex: 0 1 auto; min-width: 0; object-fit: contain; object-position: left; }
+.moments .icon { flex: none; color: var(--muted); }
+.recordings-label { margin: 14px 4px 2px; color: var(--muted); font-size: 13.5px; font-weight: 600; }
+.recording-group { display: flex; gap: 8px; }
+button.pin-now { gap: 6px; height: 46px; padding: 0 15px; font-weight: 600; }
 .moments small { flex: none; margin-left: auto; color: var(--muted); font-size: 13px; white-space: nowrap; }
 
 .audio-mini { position: fixed; z-index: 33; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); translate: -50% 0; display: flex; align-items: center; gap: 4px; width: min(460px, calc(100% - 24px)); padding: 7px 6px 7px 9px; border-radius: 30px; background: var(--surface); box-shadow: var(--shadow-md); }
 .audio-mini .player { flex: 1; min-width: 0; }
+.audio-mini-name { flex: 0 1 auto; max-width: 112px; margin: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; }
+.side-narrow .audio-mini-name { display: none; }
+@media (max-width: 560px) { .audio-mini-name { display: none; } }
+.audio-mini.making { gap: 10px; width: min(400px, calc(100% - 24px)); padding: 7px 7px 7px 20px; }
+.audio-mini.making .audio-mini-text { flex: 1; min-width: 0; font-weight: 550; white-space: nowrap; }
+.audio-mini.making button { flex: none; min-height: 40px; padding: 0 16px; border-radius: 20px; font-weight: 600; }
 .audio-mini .settings-hint { flex: 1; margin: 0 8px; }
 .audio-mini .icon-button { flex: none; width: 40px; height: 40px; padding: 0; background: none; }
 .screen:has(.tool-palette.floating.side-bottom:not(.minimized)) .audio-mini { bottom: calc(106px + env(safe-area-inset-bottom)); }

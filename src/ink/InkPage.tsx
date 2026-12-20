@@ -123,17 +123,20 @@ import { DriveClient } from "../sync/drive";
 import { displayColor, withInk } from "./inkTheme";
 import {
   audioStamp,
-  getAudioPick,
+  arePinsHidden,
+  getAudioPlacing,
   getPlayback,
   onRecordingChange,
-  playRecording,
+  askAudio,
+  setAudioPlacing,
+  setPinsHidden,
 } from "./recording";
 import { DashSample, Icon } from "../ui/Icon";
 import { describeLink, followLink, linkFrom, OpenBeside, pdfLinks, type FollowRequest, type PdfLinkArea } from "./links";
 import { DragAcross, INK_DRAG, type InkDrag } from "./dragAcross";
 import { LinkDialog, LinkGlyph } from "../ui/LinkDialog";
-import { AudioLinkDialog, AudioMarks } from "../ui/AudioLinks";
-import { renewAudioLinks, writingAround, type AudioLink, type AudioMark } from "./audioLinks";
+import { AudioPins, AudioPlacer, type AudioSpot } from "../ui/AudioPins";
+import { makePin, onPage, spotBeside, writingAround } from "./audioPins";
 import {
   chooseRay,
   edgeNear,
@@ -255,7 +258,8 @@ interface Props {
   settings: ToolSettings;
   /** The scrolling element; canvases cover only the part of the page visible in it. */
   scroller: HTMLElement | null;
-  onChange: (pageId: string, added: Stroke[], removedIds: string[]) => void;
+  /** `together`: changes with the same mark are undone as one. */
+  onChange: (pageId: string, added: Stroke[], removedIds: string[], together?: string) => void;
   /** Makes items part of the page for good. */
   onFlatten: (pageId: string, items: Stroke[]) => void;
   /** Pencil hovered still above the page (client coordinates). */
@@ -1874,6 +1878,7 @@ export function InkPage({
     !s.locked &&
     s.tool !== "image" &&
     s.tool !== "text" &&
+    s.tool !== "audio" &&
     (!settings.eraseHighlighterOnly || s.tool === "highlighter");
 
   const eraseAt = (g: Gesture, p: Point) => {
@@ -1938,7 +1943,8 @@ export function InkPage({
     const radius = Math.max(5, 12 / scale);
     for (let i = page.strokes.length - 1; i >= 0; i--) {
       const s = page.strokes[i]!;
-      if (isSelectable(s) && strokeHit(s, p, radius)) return s;
+      // (Pins are buttons of their own, and may be switched off.)
+      if (isSelectable(s) && s.tool !== "audio" && strokeHit(s, p, radius)) return s;
     }
     return undefined;
   };
@@ -2155,9 +2161,9 @@ export function InkPage({
       y: (e.clientY - box.top) / scale,
     };
     // The hand only moves the page (NotebookEditor does that). A tap may follow a link or peek
-    // under tape, but nothing is drawn, selected or changed. The same while the writing for a
-    // moment of a recording is being chosen.
-    if (settings.tool === "hand" || getAudioPick()?.notebookId === page.notebookId) {
+    // under tape, but nothing is drawn, selected or changed. The same while the place
+    // for audio is being chosen.
+    if (settings.tool === "hand" || getAudioPlacing()?.notebookId === page.notebookId) {
       cancelPress();
       if (
         e.pointerType === "touch" &&
@@ -2607,11 +2613,18 @@ export function InkPage({
   ) => {
     const press = pressRef.current;
     const hand = settings.tool === "hand";
-    const pick = getAudioPick();
-    if (press?.id === e.pointerId && pick?.notebookId === page.notebookId) {
+    const placing = getAudioPlacing();
+    if (press?.id === e.pointerId && placing?.notebookId === page.notebookId) {
       cancelPress();
-      const hit = cancelled ? undefined : strokeAt(press.at);
-      if (hit) pickForAudio(writingAround(page.strokes, hit));
+      if (!cancelled) {
+        noteTapHandled();
+        setAudioPlacing(null);
+        if (placing.moment) {
+          setPinsHidden(false);
+          onChange(page.id, [makePin(onPage(press.at, page), placing.moment)], []);
+          askAudio({ kind: "placed" });
+        } else setAudioSpot({ at: press.at, x: press.x + 24, y: press.y - 20 });
+      }
       if (e.pointerType === "pen") notePen(false);
       return;
     }
@@ -2642,7 +2655,7 @@ export function InkPage({
           const timed = strokeAt(press.at);
           if (timed?.audio?.rec === playing.rec) {
             noteTapHandled();
-            playRecording(playing.rec, Math.max(0, timed.audio.t - 1500));
+            askAudio({ kind: "play", rec: playing.rec, t: Math.max(0, timed.audio.t - 1500) });
             return;
           }
         }
@@ -2906,6 +2919,7 @@ export function InkPage({
           const inLoop = page.strokes.filter(
             (s) =>
               (isSelectable(s) || isUnlockable(s)) &&
+              !(s.tool === "audio" && arePinsHidden()) &&
               (!kinds?.length || kinds.includes(kindOf(s))) &&
               strokeInLasso(s, g.lasso),
           );
@@ -3028,30 +3042,8 @@ export function InkPage({
   };
   const [fillOpacity, setFillOpacity] = useState(DEFAULT_FILL_OPACITY);
   const [linking, setLinking] = useState(false);
-  /** Linking this writing to a moment of a recording. */
-  const [audioFor, setAudioFor] = useState<Stroke[] | null>(null);
-  /** Links writing to a moment of a recording (null: takes the link off). */
-  const setAudioLink = (targets: Stroke[], moment: { rec: string; t: number } | null) => {
-    const link: AudioLink | null = moment && { id: newId(), rec: moment.rec, t: Math.round(moment.t) };
-    replaceSelected(
-      targets,
-      targets.map(({ audioLink: _old, ...rest }) => ({ ...rest, id: newId(), ...(link ? { audioLink: link } : {}) })),
-      false,
-    );
-  };
-  const pickForAudio = (targets: Stroke[]) => {
-    const pick = getAudioPick();
-    if (!pick) return;
-    noteTapHandled();
-    setAudioLink(targets, pick);
-    pick.done();
-  };
-  const onAudioMark = (mark: AudioMark, action: "play" | "change" | "remove") => {
-    if (getAudioPick()?.notebookId === page.notebookId) pickForAudio(mark.strokes);
-    else if (action === "play") playRecording(mark.link.rec, mark.link.t, mark.link.id);
-    else if (action === "change") setAudioFor(mark.strokes);
-    else setAudioLink(mark.strokes, null);
-  };
+  /** Where audio is about to be put. */
+  const [audioSpot, setAudioSpot] = useState<AudioSpot | null>(null);
   const [keepAspect, setKeepAspectState] = useState(getKeepAspect);
   /** Which pop-up of the selection menu is open. */
   const [menuPanel, setMenuPanel] = useState<
@@ -3648,7 +3640,7 @@ export function InkPage({
   /** Makes items part of the page for good, after asking. */
   const flattenItems = (ids: Iterable<string> | null) => {
     const wanted = ids && new Set(ids);
-    const items = page.strokes.filter((s) => !s.flat && (!wanted || wanted.has(s.id)));
+    const items = page.strokes.filter((s) => !s.flat && s.tool !== "audio" && (!wanted || wanted.has(s.id)));
     if (!items.length) return;
     const what = !ids ? "everything on this page" : items.length === 1 ? "this item" : `these ${items.length} items`;
     const ok = confirm(
@@ -3661,7 +3653,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
     setSelection(null);
   };
   const selectAllOnPage = () => {
-    const ids = page.strokes.filter(isSelectable).map((s) => s.id);
+    const ids = page.strokes.filter((s) => isSelectable(s) && !(s.tool === "audio" && arePinsHidden())).map((s) => s.id);
     if (ids.length) {
       selectIds(ids);
       onRequestSelect?.();
@@ -3789,7 +3781,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
 
   const duplicateSelection = () => {
     if (!selection) return;
-    const copies = renewAudioLinks(page.strokes.filter((s) => selection.ids.has(s.id))).map((s, i) => ({
+    const copies = page.strokes.filter((s) => selection.ids.has(s.id)).map((s, i) => ({
       ...translateStroke(s, 20, 20, newId()),
       createdAt: Date.now() + i / 1000,
     }));
@@ -3938,6 +3930,16 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
               Copy page text
             </button>
           )}
+          <button
+            role="menuitem"
+            onClick={(e) => {
+              const box = e.currentTarget.closest(".canvas-menu")!.getBoundingClientRect();
+              setAudioSpot({ at: canvasMenu, x: box.left, y: box.bottom + 8 });
+              setCanvasMenu(null);
+            }}
+          >
+            Add audio
+          </button>
           <button role="menuitem" onClick={() => void paste(canvasMenu)}>
             Paste{clipKind === "ink" ? "" : " picture"}
           </button>
@@ -4048,11 +4050,15 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
             </button>
             <button
               className="sel-btn"
-              aria-label="Link to a recording"
-              onClick={() => {
-                const targets = selectedStrokes();
+              aria-label="Add audio"
+              onClick={(e) => {
+                const picked = selectedStrokes();
                 // One letter was tapped: the words it belongs to.
-                setAudioFor(targets.length === 1 ? writingAround(page.strokes, targets[0]!) : targets);
+                const writing = picked.length === 1 ? writingAround(page.strokes, picked[0]!) : picked;
+                const box = e.currentTarget.getBoundingClientRect();
+                const others = page.strokes.filter((s) => !s.locked && !writing.includes(s)).map(strokeBounds);
+                setAudioSpot({ at: spotBeside(unionRects(writing.map(strokeBounds))!, others, page), x: box.left, y: box.bottom + 8, writing });
+                setSelection(null);
               }}
             >
               <Icon name="mic" size={21} />
@@ -4554,10 +4560,8 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
           </button>
         );
       })}
-      <AudioMarks strokes={page.strokes} hidden={hiddenRef.current} scale={scale} pageWidth={page.width} onAction={onAudioMark} />
-      {audioFor && (
-        <AudioLinkDialog notebookId={page.notebookId} strokes={audioFor} onSave={(moment) => setAudioLink(audioFor, moment)} onClose={() => setAudioFor(null)} />
-      )}
+      <AudioPins page={page} hidden={hiddenRef.current} scale={scale} onChange={onChange} />
+      {audioSpot && <AudioPlacer page={page} spot={audioSpot} scale={scale} onChange={onChange} onClose={() => setAudioSpot(null)} />}
       {linking && selection && (
         <LinkDialog
           notebookId={page.notebookId}

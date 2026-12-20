@@ -8,7 +8,7 @@ export type PaperTemplate = 'blank' | 'ruled' | 'grid' | 'dotted' | 'cornell' | 
  * rotate, and layering. Their `points` are the 4 corners (top-left, top-right, bottom-right,
  * bottom-left, pressure 0) and `image.fileId` points at the picture in the files table.
  */
-export type InkTool = 'pen' | 'highlighter' | 'image' | 'text' | 'tape';
+export type InkTool = 'pen' | 'highlighter' | 'image' | 'text' | 'tape' | 'audio';
 
 /** Pen types. Each is a different response to Pencil pressure and a different look. */
 export type BrushKind =
@@ -110,7 +110,9 @@ export interface Stroke {
   link?: StrokeLink;
   /** Written while recording: which recording, and when (ms into it). Replays with the audio. */
   audio?: { rec: ID; t: number };
-  /** Linked by hand to a moment (ms) of a recording. All strokes linked together share the link's id (ink/audioLinks.ts). */
+  /** Audio pins only (tool 'audio', ink/audioPins.ts): the recording it plays, and from where (ms). */
+  pin?: { rec: ID; t: number };
+  /** How audio was linked before there were pins; turned into a pin when the notebook is opened. */
   audioLink?: { id: ID; rec: ID; t: number };
   /** Text boxes only (tool 'text'): its 4 corners are in `points`, like a picture. */
   text?: TextContent;
@@ -243,6 +245,8 @@ export interface Recording {
   name: string;
   createdAt: number;
   durationMs: number;
+  /** A voice note, made for one spot of a page. */
+  note?: boolean;
 }
 
 export interface NotebookLock {

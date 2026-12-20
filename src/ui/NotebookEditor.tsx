@@ -22,7 +22,7 @@ import { readDropped, resolveDropped } from '../ink/images';
 import { exportNotebookPdf, exportPagePng, safeFilename, shareOrDownload } from '../export/exporters';
 import type { ToolKind } from '../ink/InkPage';
 import { PageSlot } from './PageSlot';
-import { PAGE_WIDTH, type AddLink, type Page, type Stroke } from '../model/types';
+import { PAGE_WIDTH, type AddLink, type Page, type Recording, type Stroke } from '../model/types';
 import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, notePen, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
@@ -47,7 +47,8 @@ import { FindPanel } from './FindPanel';
 import { ZoomWindow } from './ZoomWindow';
 import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
 import { NightPages, useAppIsDark } from './theme';
-import { RecordingIds } from './AudioLinks';
+import { Recordings } from './AudioPins';
+import { arePinsHidden, setAudioPlacing, setPinsHidden } from '../ink/recording';
 import { FOLLOW_LINK, FORM_ACTION, OpenBeside, type FormAction, type FollowRequest } from '../ink/links';
 import { setNotebookSettings } from '../db/library';
 import { act } from './useLibrary';
@@ -163,8 +164,8 @@ export const NotebookEditor = memo(function NotebookEditor({
   // Only the notebook's page list is watched here; each page loads itself (see PageSlot).
   const pageIds = notebook?.kind === 'notebook' ? notebook.pageIds : [];
   const pagesById = useRef(new Map<string, Page>()).current;
-  const recordingKey = notebook?.kind === 'notebook' ? (notebook.recordings ?? []).map((r) => r.id).join('|') : '';
-  const recordingIds = useMemo(() => new Set(recordingKey.split('|')), [recordingKey]);
+  const recordingKey = JSON.stringify(notebook?.kind === 'notebook' ? (notebook.recordings ?? []) : []);
+  const recordings = useMemo(() => new Map((JSON.parse(recordingKey) as Recording[]).map((r) => [r.id, r])), [recordingKey]);
 
   const appDark = useAppIsDark();
   const [zoom, setZoom] = useState(1);
@@ -285,8 +286,8 @@ export const NotebookEditor = memo(function NotebookEditor({
   const ignore = () => undefined;
 
   const onChange = useCallback(
-    (pageId: string, added: Stroke[], removedIds: string[]) => {
-      void history.change(pageId, added, removedIds).catch(ignore);
+    (pageId: string, added: Stroke[], removedIds: string[], together?: string) => {
+      void history.change(pageId, added, removedIds, together).catch(ignore);
       if (!added.length || !pagesById.get(pageId)?.grows) return;
       // Whiteboard page: ink near the right or bottom edge makes the page bigger.
       void history
@@ -1228,7 +1229,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   return (
     <NightPages.Provider value={darkPages}>
     <OpenBeside.Provider value={besideLabel}>
-    <RecordingIds.Provider value={recordingIds}>
+    <Recordings.Provider value={recordings}>
     <div className={`editor${presenting ? ' presenting' : ''}${narrow}`} style={split ? ({ '--side-width': `${containerWidth}px` } as CSSProperties) : undefined}>
       {presenting && (
         <div className="present-bar" role="toolbar" aria-label="Presentation">
@@ -1282,7 +1283,7 @@ export const NotebookEditor = memo(function NotebookEditor({
               <Icon name="split" size={22} />
             </button>
           )}
-          <RecordingsButton notebook={notebook} host={body?.parentElement ?? null} open={recordingsOpen} onOpenChange={setRecordingsOpen} isActive={side.isActive} onNotice={setNotice} onShow={showSpot} />
+          <RecordingsButton notebook={notebook} host={body?.parentElement ?? null} open={recordingsOpen} onOpenChange={setRecordingsOpen} isActive={side.isActive} onNotice={setNotice} onShow={showSpot} onChange={onChange} />
           <div className="top-pill">
             <button className="top-button" aria-label="Undo" title="Undo" disabled={!canUndo} onClick={undo}>
               <Icon name="undo" size={23} />
@@ -1301,6 +1302,7 @@ export const NotebookEditor = memo(function NotebookEditor({
                   <MenuItem icon="plus" label="Blank page at the end" onClick={() => { close(); void addPage(db, notebook.id).then(() => sync.syncSoon()); }} />
                   <MenuItem icon="template" label="Page from template" onClick={() => { close(); setTemplatesOpen(true); }} />
                   <MenuItem icon="image" label="Picture" onClick={() => { close(); pictureInputRef.current?.click(); }} />
+                  <MenuItem icon="mic" label="Audio" onClick={() => { close(); setAudioPlacing({ notebookId: notebook.id, host: body?.parentElement ?? null }); }} />
                   <MenuItem icon="fileImport" label={addingPdf ? 'Adding PDF…' : 'PDF pages at the end'} disabled={addingPdf} onClick={() => { close(); pdfInputRef.current?.click(); }} />
                   <MenuItem
                     icon="board"
@@ -1347,6 +1349,8 @@ export const NotebookEditor = memo(function NotebookEditor({
                   onZoom={(d) => zoomTo(d === 0 ? 1 : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomRef.current * (d > 0 ? 1.25 : 0.8))))}
                   onFind={() => setFindOpen(true)}
                   onRecord={() => setRecordingsOpen(true)}
+                  pinsHidden={recordings.size ? arePinsHidden() : undefined}
+                  onPinsHidden={() => setPinsHidden(!arePinsHidden())}
                   onZoomWindow={() => setZoomPage((z) => (z ? null : visiblePageId() ?? null))}
                   onPresent={split ? undefined : startPresenting}
                   onBeside={onBeside}
@@ -1646,7 +1650,7 @@ export const NotebookEditor = memo(function NotebookEditor({
         />
       )}
     </div>
-    </RecordingIds.Provider>
+    </Recordings.Provider>
     </OpenBeside.Provider>
     </NightPages.Provider>
   );

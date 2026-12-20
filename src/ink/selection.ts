@@ -16,16 +16,17 @@ export const isPlannerLayout = (s: Stroke) => s.createdAt < 1e6;
 export const isUnlockable = (s: Stroke) => !!s.locked && !s.flat && !isPlannerLayout(s);
 
 /** What the lasso's "select only" filter calls each item. */
-export type ItemKind = 'ink' | 'highlighter' | 'text' | 'pictures' | 'tape';
+export type ItemKind = 'ink' | 'highlighter' | 'text' | 'pictures' | 'tape' | 'audio';
 export const ITEM_KINDS: { kind: ItemKind; label: string }[] = [
   { kind: 'ink', label: 'Ink & shapes' },
   { kind: 'highlighter', label: 'Highlighter' },
   { kind: 'text', label: 'Text' },
   { kind: 'pictures', label: 'Pictures' },
   { kind: 'tape', label: 'Tape' },
+  { kind: 'audio', label: 'Audio pins' },
 ];
 export function kindOf(s: Stroke): ItemKind {
-  return s.tool === 'image' ? 'pictures' : s.tool === 'text' ? 'text' : s.tool === 'tape' ? 'tape' : s.tool === 'highlighter' ? 'highlighter' : 'ink';
+  return s.tool === 'image' ? 'pictures' : s.tool === 'text' ? 'text' : s.tool === 'tape' ? 'tape' : s.tool === 'audio' ? 'audio' : s.tool === 'highlighter' ? 'highlighter' : 'ink';
 }
 
 /** Adds every member of any group that is partly selected (groups always select together). */

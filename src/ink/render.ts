@@ -8,6 +8,7 @@ import { drawTextStroke } from './text';
 import { arrowPath, dashPath, tapePath } from './shapeTool';
 import { displayColor, inkIsDark } from './inkTheme';
 import { getPlayback } from './recording';
+import { PIN_SIZE } from './audioPins';
 
 /** Items laid out on 4 corner points (pictures and text boxes) rather than drawn as ink. */
 export const isBoxItem = (s: Pick<Stroke, 'tool'>) => s.tool === 'image' || s.tool === 'text';
@@ -369,8 +370,7 @@ function drawRuns(ctx: CanvasRenderingContext2D, ordered: Stroke[]): void {
 export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, live = false, outline?: Path2D): void {
   // Playing a recording: ink written later than the current moment is shown faded.
   const playback = getPlayback();
-  // Linked writing stays as it is: it is what one listens from.
-  if (playback && !stroke.audioLink && stroke.audio?.rec === playback.rec && stroke.audio.t > playback.t) {
+  if (playback && stroke.audio?.rec === playback.rec && stroke.audio.t > playback.t) {
     ctx.save();
     ctx.globalAlpha *= 0.16;
     drawStrokeNow(ctx, stroke, live, outline);
@@ -380,6 +380,26 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, live =
   drawStrokeNow(ctx, stroke, live, outline);
 }
 
+/** An audio pin while it is moved with a selection (at rest it is a button: ui/AudioPins.tsx). */
+function drawPin(ctx: CanvasRenderingContext2D, { points: [x = 0, y = 0] }: Stroke): void {
+  const r = PIN_SIZE / 2;
+  ctx.save();
+  ctx.fillStyle = inkIsDark() ? '#43434a' : '#ffffff';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.25)';
+  ctx.shadowBlur = 6;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = inkIsDark() ? '#f4f4f5' : '#1d1d1f';
+  ctx.beginPath();
+  ctx.moveTo(x - r * 0.28, y - r * 0.42);
+  ctx.lineTo(x + r * 0.46, y);
+  ctx.lineTo(x - r * 0.28, y + r * 0.42);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: boolean, outline?: Path2D): void {
   if (stroke.tool === 'image') {
     drawImageStroke(ctx, stroke);
@@ -387,6 +407,10 @@ function drawStrokeNow(ctx: CanvasRenderingContext2D, stroke: Stroke, live: bool
   }
   if (stroke.tool === 'text') {
     drawTextStroke(ctx, stroke);
+    return;
+  }
+  if (stroke.tool === 'audio') {
+    drawPin(ctx, stroke);
     return;
   }
   const path = outline ?? (live ? strokePath(stroke, false) : cachedPath(stroke));
@@ -529,7 +553,7 @@ export function drawPageParts(
   // pictures alike. Ink under the highlighter stays crisp: see drawStrokeNow and nightOrder.
   // The order comes from the whole page, so every strip agrees.
   const shown = pageOrder(strokes).filter((s) => {
-    if (hidden?.has(s.id)) return false;
+    if (s.tool === 'audio' || hidden?.has(s.id)) return false;
     const [x0, y0, x1, y1] = cachedBounds(s);
     return areas.some((a) => x1 >= a[0]! && x0 <= a[2]! && y1 >= a[1]! && y0 <= a[3]!);
   });
@@ -544,7 +568,7 @@ export function drawPageParts(
 export function drawAdded(ctx: CanvasRenderingContext2D, strokes: Stroke[], region: CanvasRegion, hidden: ReadonlySet<string>, added: Stroke[]): void {
   if (!inkIsDark() || !added.some((s) => s.tool === 'highlighter')) {
     applyRegion(ctx, region);
-    drawStrokes(ctx, added);
+    drawStrokes(ctx, added.filter((s) => s.tool !== 'audio'));
     return;
   }
   const bounds = added.map(cachedBounds);

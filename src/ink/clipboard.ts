@@ -1,4 +1,3 @@
-import { renewAudioLinks } from './audioLinks';
 import { samePiece } from './render';
 import { db, mainDb } from '../db/db';
 import { newId, type Page, type Stroke } from '../model/types';
@@ -80,7 +79,7 @@ export function inkForPaste(strokes: Stroke[], at: Point | null, now = Date.now(
   // Pieces of one erased highlighter line stay one line (render.ts).
   const times: number[] = [];
   ordered.forEach((s, i) => times.push(i && samePiece(ordered[i - 1]!, s) ? times[i - 1]! : now + i / 1000));
-  return renewAudioLinks(ordered).map((s, i) => {
+  return ordered.map((s, i) => {
     const points = s.points.slice();
     for (let j = 0; j + 1 < points.length; j += 3) {
       points[j] = points[j]! + dx;

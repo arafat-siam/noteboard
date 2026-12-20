@@ -16,7 +16,8 @@ interface Props {
   /** In night mode, invert imported PDF pages too. */
   invertPdf: boolean;
   scroller: HTMLElement | null;
-  onChange: (pageId: string, added: Stroke[], removedIds: string[]) => void;
+  /** `together`: changes with the same mark are undone as one. */
+  onChange: (pageId: string, added: Stroke[], removedIds: string[], together?: string) => void;
   /** Makes items part of the page for good. */
   onFlatten: (pageId: string, items: Stroke[]) => void;
   onHoverHold: (clientX: number, clientY: number) => void;

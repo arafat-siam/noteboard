@@ -137,6 +137,8 @@ export class NoteboardDB extends Dexie {
     this.version(5).stores({ vault: 'id, dirty' });
     // v6: finds the writing linked to a recording (only linked strokes are in this index).
     this.version(6).stores({ strokes: 'id, pageId, audioLink.rec' });
+    // v7: finds audio pins.
+    this.version(7).stores({ strokes: 'id, pageId, audioLink.rec, pin.rec' });
   }
 
   async getMeta<T>(key: string): Promise<T | undefined> {

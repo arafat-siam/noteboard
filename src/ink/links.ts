@@ -42,7 +42,10 @@ export function describeLink(link: StrokeLink, pageNumber?: (id: ID) => number |
 }
 
 /** What exports and shared pages show: everything but the printed “+ Add …” buttons. */
-export const forReading = (strokes: Stroke[]) => (strokes.some((s) => s.link?.kind === 'add') ? strokes.filter((s) => s.link?.kind !== 'add') : strokes);
+export const forReading = (strokes: Stroke[]) => {
+  const left = (s: Stroke) => s.link?.kind === 'add' || s.tool === 'audio';
+  return strokes.some(left) ? strokes.filter((s) => !left(s)) : strokes;
+};
 
 /** Requests to follow a link (handled by the notebook editor). */
 export const FOLLOW_LINK = 'noteboard-follow-link';

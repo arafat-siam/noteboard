@@ -51,7 +51,7 @@ export function boundsOf(points: Point[]): Rect {
 export function strokeBounds(stroke: Stroke): Rect {
   const b = boundsOf(strokePoints(stroke));
   const pad =
-    stroke.tool === 'tape' ? stroke.size / 2 : stroke.arrowStart || stroke.arrowEnd ? Math.max(9, stroke.size * 4.5) : stroke.size;
+    stroke.tool === 'tape' || stroke.tool === 'audio' ? stroke.size / 2 : stroke.arrowStart || stroke.arrowEnd ? Math.max(9, stroke.size * 4.5) : stroke.size;
   return { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 };
 }
 
@@ -125,7 +125,7 @@ export function scaleStroke(stroke: Stroke, anchor: Point, factor: number, id: s
     points[i] = anchor.x + (points[i]! - anchor.x) * factor;
     points[i + 1] = anchor.y + (points[i + 1]! - anchor.y) * factor;
   }
-  return { ...stroke, id, points, size: Math.max(0.3, stroke.size * factor) };
+  return { ...stroke, id, points, size: stroke.tool === 'audio' ? stroke.size : Math.max(0.3, stroke.size * factor) };
 }
 
 /**
@@ -138,7 +138,7 @@ export function scaleStrokeXY(stroke: Stroke, anchor: Point, sx: number, sy: num
     points[i] = anchor.x + (points[i]! - anchor.x) * sx;
     points[i + 1] = anchor.y + (points[i + 1]! - anchor.y) * sy;
   }
-  return { ...stroke, id, points, size: Math.max(0.3, stroke.size * Math.sqrt(Math.abs(sx * sy))) };
+  return { ...stroke, id, points, size: stroke.tool === 'audio' ? stroke.size : Math.max(0.3, stroke.size * Math.sqrt(Math.abs(sx * sy))) };
 }
 
 /** Same stroke in a new colour (keeps its stacking order). */

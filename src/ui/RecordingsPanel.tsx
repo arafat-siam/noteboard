@@ -1,30 +1,36 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/db';
+import { adoptRecordings, convertLinks, pagesWithLinks, pinsOn, removePins } from '../db/audioPins';
+import { db, type StoredStroke } from '../db/db';
 import { addRecording, deleteRecording, renameRecording } from '../db/library';
+import { makePin } from '../ink/audioPins';
 import {
+  AUDIO_REQUEST,
   formatDuration,
-  getAudioPick,
+  getAudioPlacing,
   isRecording,
+  audioStamp,
   onRecordingChange,
-  PLAY_RECORDING,
   recorderMime,
-  setAudioPick,
+  setAudioPlacing,
+  setPinsHidden,
   setPlayback,
   startRecordingSession,
   stopRecordingSession,
+  type AudioRequest,
+  type VoiceNote,
 } from '../ink/recording';
-import type { Notebook, Recording } from '../model/types';
+import type { Notebook, Recording, Stroke } from '../model/types';
 import { sync } from '../sync/instance';
-import { InkShot, momentsOf, Player } from './AudioPlayer';
+import { Player } from './AudioPlayer';
 import { Icon } from './Icon';
 import { useSound } from './useSound';
 
 /**
  * The recordings panel (opened from the "…" menu) and, while recording, a red button with the time.
  * Always mounted, so a recording keeps going when the panel is closed, and so does the player: it
- * is then a small bar at the bottom, as when listening from linked writing.
+ * is then a small bar at the bottom, as when listening from a pin. Also makes the voice notes.
  */
 export function RecordingsButton({
   notebook,
@@ -34,6 +40,7 @@ export function RecordingsButton({
   isActive,
   onNotice,
   onShow,
+  onChange,
 }: {
   notebook: Notebook;
   /** Where the panel goes: this side of the screen (in the button row it would take the row's size). */
@@ -45,38 +52,48 @@ export function RecordingsButton({
   onNotice: (text: string) => void;
   /** Scrolls to a spot (page units from the top of the page). */
   onShow: (pageId: string, y: number) => void;
+  /** Changes a page, as a step that can be undone. */
+  onChange: (pageId: string, added: Stroke[], removedIds: string[]) => void;
 }) {
   const [recordingSince, setRecordingSince] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
-  const recorder = useRef<{ rec: MediaRecorder; stream: MediaStream; chunks: Blob[]; started: number } | null>(null);
+  const recorder = useRef<{ rec: MediaRecorder; stream: MediaStream; chunks: Blob[]; started: number; discard?: boolean } | null>(null);
+  /** The spot a voice note is being made for. */
+  const [note, setNote] = useState<VoiceNote | null>(null);
   const [error, setError] = useState('');
   const recordings = notebook.recordings ?? [];
   const sound = useSound(recordings);
   const { rec: playing, time, close } = sound;
   const playingId = playing?.id;
-  /** The link it was started from. */
-  const [link, setLink] = useState<string | undefined>();
-  const moments = useLiveQuery(() => (playingId ? momentsOf(playingId, notebook.pageIds) : []), [playingId, notebook.pageIds]) ?? [];
-  const links = useLiveQuery(async () => {
-    const counts = new Map<string, number>();
-    if (open) for (const r of notebook.recordings ?? []) counts.set(r.id, (await momentsOf(r.id, notebook.pageIds)).length);
-    return counts;
-  }, [open, notebook.recordings, notebook.pageIds]);
-  const pick = useSyncExternalStore(onRecordingChange, getAudioPick);
-  /** The player that asked for a piece of writing to be tapped (the notebook may be open twice). */
-  const [asked, setAsked] = useState(false);
-  const picking = asked && pick;
+  /** The pin it was started from. */
+  const [from, setFrom] = useState<string | undefined>();
+  const allPins = useLiveQuery(() => pinsOn(db, notebook.pageIds), [notebook.pageIds]);
+  const pinsOf = (id: string | undefined) => (allPins ?? []).filter((s) => s.pin!.rec === id).sort((a, b) => a.pin!.t - b.pin!.t);
+  const pins = pinsOf(playingId);
+  const placing = useSyncExternalStore(onRecordingChange, getAudioPlacing);
+  const asked = !!placing && !!host && placing.host === host;
 
-  /** The linked writing being played: the last one before this moment. */
-  const passed = moments.filter((m) => m.mark.link.t <= time * 1000 + 50).at(-1)?.mark.link;
-  const started = moments.find((m) => m.mark.link.id === link)?.mark.link;
-  const current = !moments.length ? link : passed && passed.t !== started?.t ? passed.id : started && passed ? started.id : undefined;
+  /** The pin being played: the last one before this moment. */
+  const passed = pins.filter((s) => s.pin!.t <= time * 1000 + 50).at(-1);
+  const started = pins.find((s) => s.id === from);
+  const current = (passed && passed.pin!.t !== started?.pin!.t ? passed : passed && started)?.id;
 
-  // The pages show what was written up to this moment, and which link is playing.
-  // (Not while writing is being chosen: all of it must be easy to see.)
+  // Links made before there were pins become pins.
+  const old = useLiveQuery(() => pagesWithLinks(db, notebook.pageIds), [notebook.pageIds]);
   useEffect(() => {
-    if (playingId) setPlayback(asked ? null : { rec: playingId, t: time * 1000, link: current });
-  }, [playingId, time, current, asked]);
+    if (old?.length) void convertLinks(db, old).then(() => sync.syncSoon());
+  }, [old]);
+  // Pins that came from another notebook bring their recording.
+  const unknown = [...new Set((allPins ?? []).map((s) => s.pin!.rec))].filter((id) => !recordings.some((r) => r.id === id)).join('|');
+  useEffect(() => {
+    if (unknown) void adoptRecordings(db, notebook.id, unknown.split('|')).then((added) => added && sync.syncSoon());
+  }, [unknown, notebook.id]);
+
+  // The pages show what was written up to this moment, and which pin is playing.
+  // (Not while a place is being chosen: all of the page must be easy to see.)
+  useEffect(() => {
+    if (playingId) setPlayback(asked ? null : { rec: playingId, t: time * 1000, pin: current, playing: sound.playing });
+  }, [playingId, time, current, asked, sound.playing]);
   useEffect(() => (playingId ? () => setPlayback(null) : undefined), [playingId]);
   // Deleted, here or on another device.
   const gone = !!playingId && !recordings.some((r) => r.id === playingId);
@@ -84,58 +101,52 @@ export function RecordingsButton({
     if (gone) close();
   }, [gone, close]);
 
-  const play = (id: string, t: number, from?: string) => {
-    const rec = recordings.find((r) => r.id === id);
+  const play = (id: string, t: number, pin?: string) => {
+    if (pin && pin === current && !sound.missing) {
+      sound.toggle();
+      return;
+    }
     if (recordingSince !== null) onNotice('Please stop the recording first.');
+    const rec = recordings.find((r) => r.id === id);
     if (!rec || recordingSince !== null) return;
-    setLink(from);
+    setFrom(pin);
     sound.open(rec, t / 1000);
   };
-  const playRef = useRef(play);
-  playRef.current = play;
+  const onRequest = (request: AudioRequest) => {
+    if (request.kind === 'play') play(request.rec, request.t, request.pin);
+    else if (request.kind === 'note') void start(request.note);
+    else if (request.kind === 'noteUnpinned') onNotice('Pin deleted. The voice note is still in the Audio list.');
+    else onNotice(recordingSince === null ? 'Pin placed. Drag it to move it.' : 'Pin placed. The recording goes on.');
+  };
+  const requestRef = useRef(onRequest);
+  requestRef.current = onRequest;
   useEffect(() => {
-    const onPlay = (e: Event) => {
-      const { rec, t, link: from } = (e as CustomEvent<{ rec: string; t: number; link?: string }>).detail;
-      if (isActive()) playRef.current(rec, t, from);
+    const listen = (e: Event) => {
+      if (isActive()) requestRef.current((e as CustomEvent<AudioRequest>).detail);
     };
-    window.addEventListener(PLAY_RECORDING, onPlay);
-    return () => window.removeEventListener(PLAY_RECORDING, onPlay);
+    window.addEventListener(AUDIO_REQUEST, listen);
+    return () => window.removeEventListener(AUDIO_REQUEST, listen);
   }, [isActive]);
 
   const setOpen = (next: boolean) => {
     if (!next && !sound.playing) close();
     onOpenChange(next);
   };
-  const endPick = () => {
-    setAudioPick(null);
-    setAsked(false);
-    onOpenChange(true);
-  };
-  const startPick = () => {
-    if (!playingId) return;
+  /** The next tap on a page puts a pin for this moment there. */
+  const place = (rec: string, t: number) => {
     if (sound.playing) sound.toggle();
-    const t = Math.round(time * 1000);
     onOpenChange(false);
-    setAsked(true);
-    setAudioPick({
-      notebookId: notebook.id,
-      rec: playingId,
-      t,
-      done: () => {
-        endPick();
-        onNotice(`Linked at ${formatDuration(t)}`);
-      },
-    });
+    setAudioPlacing({ notebookId: notebook.id, host, moment: { rec, t: Math.round(t) } });
   };
   useEffect(() => {
     if (!asked) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && endPick();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setAudioPlacing(null);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      setAudioPick(null); // also when the notebook is closed
+      if (getAudioPlacing()?.host === host) setAudioPlacing(null); // the notebook is closed
     };
-  }, [asked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [asked, host]);
 
   useEffect(() => {
     if (recordingSince === null) return;
@@ -149,23 +160,24 @@ export function RecordingsButton({
   // Leaving the notebook ends (and saves) a recording in progress.
   useEffect(() => () => stop(), []);
 
-  const start = async () => {
+  const start = async (spot?: VoiceNote) => {
+    const fail = (text: string) => (spot ? onNotice(text) : setError(text));
     setError('');
     if (isRecording()) {
-      setError('A recording is already running on the other side. Stop it first.');
+      fail('A recording is already running. Please stop it first.');
       return;
     }
     close();
     const mime = recorderMime();
     if (!mime || !navigator.mediaDevices?.getUserMedia) {
-      setError('Recording is not supported in this browser.');
+      fail('Recording is not supported in this browser.');
       return;
     }
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     } catch {
-      setError('Noteboard needs microphone access. Allow it in the prompt, or in Settings > Safari > Microphone.');
+      fail('Noteboard needs microphone access. Allow it in the prompt, or in Settings > Safari > Microphone.');
       return;
     }
     const rec = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 64_000 });
@@ -177,27 +189,94 @@ export function RecordingsButton({
       stream.getTracks().forEach((t) => t.stop());
       stopRecordingSession();
       setRecordingSince(null);
+      setNote(null);
+      const discard = recorder.current?.discard;
       recorder.current = null;
       const blob = new Blob(chunks, { type: mime.split(';')[0] });
-      if (!blob.size) return;
+      if (!blob.size || discard) return;
+      if (spot) {
+        const replaced = spot.replaces ? [spot.replaces] : [];
+        void addRecording(db, notebook.id, blob, Date.now() - started, 'Voice note', id, true).then(() => {
+          onChange(spot.pageId, [makePin(spot, { rec: id, t: 0 })], replaced);
+          onNotice('Voice note saved. Drag the pin to move it.');
+        });
+        return;
+      }
       const name = `Recording ${new Date(started).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`;
       // The ink was stamped with this session id; the saved recording gets the same id.
       void addRecording(db, notebook.id, blob, Date.now() - started, name, id).then(() => sync.syncSoon());
     };
     rec.start(1000);
     recorder.current = { rec, stream, chunks, started };
-    startRecordingSession(id, notebook.id);
+    startRecordingSession(id, notebook.id, spot);
+    if (spot) {
+      setPinsHidden(false);
+      setNote(spot);
+    }
     setRecordingSince(started);
     setNow(Date.now());
   };
 
+  const row = (r: Recording) => {
+    const mine = pinsOf(r.id);
+    const active = playingId === r.id;
+    return (
+      <RecordingRow
+        key={r.id}
+        notebook={notebook}
+        recording={r}
+        active={active}
+        about={mine.length ? (r.note ? `page ${notebook.pageIds.indexOf(mine[0]!.pageId) + 1}` : `${mine.length} ${mine.length === 1 ? 'pin' : 'pins'}`) : r.note && allPins ? 'not on a page' : ''}
+        onActivate={() => {
+          setFrom(undefined);
+          if (active) close();
+          else if (recordingSince !== null) onNotice('Please stop the recording first.');
+          else sound.open(r, 0, false);
+        }}
+      >
+        {active && (
+          <>
+            <Player sound={sound} pins={mine} speeds />
+            <button className="link-moment" onClick={() => place(r.id, r.note ? 0 : time * 1000)}>
+              <Icon name="pin" size={18} /> {r.note ? 'Place a pin' : `Place a pin at ${formatDuration(time * 1000)}`}
+            </button>
+            <PinList
+              pins={mine}
+              pageIds={notebook.pageIds}
+              onPick={(s) => {
+                setPinsHidden(false);
+                onShow(s.pageId, s.points[1]!);
+                play(r.id, s.pin!.t, s.id);
+              }}
+            />
+          </>
+        )}
+      </RecordingRow>
+    );
+  };
+  const lectures = recordings.filter((r) => !r.note).reverse();
+  const notes = recordings.filter((r) => r.note).reverse();
+
   return (
     <>
-      {recordingSince !== null && (
+      {recordingSince !== null && !note && (
+        <div className="recording-group">
         <button className="top-pill recording-pill" aria-label="Recording (open to stop)" onClick={() => setOpen(!open)}>
           <Icon name="mic" size={20} />
           <span className="rec-time">{formatDuration(now - recordingSince)}</span>
         </button>
+        <button
+          className="top-pill pin-now"
+          aria-label="Pin this moment on the page"
+          onClick={() => {
+            const stamp = audioStamp(notebook.id);
+            if (stamp) place(stamp.rec, stamp.t);
+          }}
+        >
+          <Icon name="pin" size={18} />
+          Pin
+        </button>
+        </div>
       )}
       {open && host && createPortal(
         <div className="recordings-panel" role="dialog" aria-label="Audio recordings">
@@ -217,74 +296,53 @@ export function RecordingsButton({
             </button>
           )}
           <p className="settings-hint">
-            What you write while recording is linked to the audio. Keep Noteboard open: the iPad stops recording when you switch
+            What you write while recording is linked to the audio. “Pin” beside the recording time marks a moment on the page. Keep Noteboard open: the iPad stops recording when you switch
             apps or lock the screen.
           </p>
           {error && <p className="form-error">{error}</p>}
           <div className="recordings-list">
-            {recordings
-              .slice()
-              .reverse()
-              .map((r) => (
-                <RecordingRow
-                  key={r.id}
-                  notebookId={notebook.id}
-                  recording={r}
-                  active={playingId === r.id}
-                  links={links?.get(r.id)}
-                  onActivate={() => {
-                    setLink(undefined);
-                    if (playingId === r.id) close();
-                    else if (recordingSince !== null) onNotice('Please stop the recording first.');
-                    else sound.open(r, 0, false);
-                  }}
-                >
-                  {playingId === r.id && (
-                    <>
-                      <Player sound={sound} moments={moments} speeds />
-                      <button className="link-moment" onClick={startPick}>
-                        <Icon name="link" size={18} /> Link to writing at {formatDuration(time * 1000)}
-                      </button>
-                      {moments.length > 0 && (
-                        <div className="moments">
-                          {moments.map(({ pageId, mark }) => (
-                            <button
-                              key={mark.link.id}
-                              aria-label={`Play from ${formatDuration(mark.link.t)}, page ${notebook.pageIds.indexOf(pageId) + 1}`}
-                              onClick={() => {
-                                onShow(pageId, mark.bounds.y);
-                                play(r.id, mark.link.t, mark.link.id);
-                              }}
-                            >
-                              <b>{formatDuration(mark.link.t)}</b>
-                              <InkShot mark={mark} />
-                              <small>Page {notebook.pageIds.indexOf(pageId) + 1}</small>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </RecordingRow>
-              ))}
+            {lectures.map(row)}
+            {notes.length > 0 && <div className="recordings-label">Voice notes</div>}
+            {notes.map(row)}
             {!recordings.length && <p className="muted recordings-empty">No recordings in this notebook yet.</p>}
           </div>
         </div>,
         host,
       )}
-      {playing && !open && !picking && host && createPortal(
+      {playing && !open && !asked && !note && host && createPortal(
         <div className="audio-mini" role="group" aria-label="Player">
-          <Player sound={sound} moments={moments} />
+          <span className="audio-mini-name">{playing.name}</span>
+          <Player sound={sound} pins={pins} />
           <button className="icon-button" aria-label="Close player" onClick={close}>
             <Icon name="close" size={18} />
           </button>
         </div>,
         host,
       )}
-      {picking && host && createPortal(
+      {note && recordingSince !== null && host && createPortal(
+        <div className="audio-mini making" role="group" aria-label="Voice note">
+          <span className="record-dot" />
+          <span className="audio-mini-text">
+            Voice note <span className="player-time">{formatDuration(now - recordingSince)}</span>
+          </span>
+          <button
+            onClick={() => {
+              if (recorder.current) recorder.current.discard = true;
+              stop();
+            }}
+          >
+            Cancel
+          </button>
+          <button className="primary" onClick={stop}>
+            Done
+          </button>
+        </div>,
+        host,
+      )}
+      {asked && host && createPortal(
         <div className="audio-pick" role="status">
-          <span>Tap the writing that belongs to {formatDuration(picking.t)}</span>
-          <button onClick={endPick}>Cancel</button>
+          <span>Tap the place for {placing.moment ? (recordings.find((r) => r.id === placing.moment!.rec)?.note ? 'the voice note' : formatDuration(placing.moment.t)) : 'the audio'}</span>
+          <button onClick={() => setAudioPlacing(null)}>Cancel</button>
         </div>,
         host,
       )}
@@ -292,7 +350,23 @@ export function RecordingsButton({
   );
 }
 
-function RecordingRow(props: { notebookId: string; recording: Recording; active: boolean; links?: number; onActivate: () => void; children?: ReactNode }) {
+/** The pins of a recording, in its order. */
+function PinList(props: { pins: StoredStroke[]; pageIds: string[]; onPick: (pin: StoredStroke) => void }) {
+  if (!props.pins.length) return null;
+  return (
+    <div className="moments">
+      {props.pins.map((s) => (
+        <button key={s.id} onClick={() => props.onPick(s)}>
+          <Icon name="pin" size={17} />
+          <b>{formatDuration(s.pin!.t)}</b>
+          <small>Page {props.pageIds.indexOf(s.pageId) + 1}</small>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function RecordingRow(props: { notebook: Notebook; recording: Recording; active: boolean; about: string; onActivate: () => void; children?: ReactNode }) {
   const { recording: r } = props;
   return (
     <div className={`recording-row${props.active ? ' active' : ''}`}>
@@ -300,7 +374,7 @@ function RecordingRow(props: { notebookId: string; recording: Recording; active:
         <span className="recording-name">{r.name}</span>
         <span className="muted">
           {formatDuration(r.durationMs)}
-          {!!props.links && `, ${props.links} ${props.links === 1 ? 'link' : 'links'}`}
+          {props.about && `, ${props.about}`}
         </span>
       </div>
       <div className="recording-actions">
@@ -312,7 +386,7 @@ function RecordingRow(props: { notebookId: string; recording: Recording; active:
           aria-label="Rename"
           onClick={() => {
             const name = prompt('Recording name', r.name);
-            if (name) void renameRecording(db, props.notebookId, r.id, name).then(() => sync.syncSoon());
+            if (name) void renameRecording(db, props.notebook.id, r.id, name).then(() => sync.syncSoon());
           }}
         >
           <Icon name="pen" size={18} />
@@ -321,8 +395,10 @@ function RecordingRow(props: { notebookId: string; recording: Recording; active:
           className="icon-button danger-text"
           aria-label="Delete recording"
           onClick={() => {
-            if (confirm(`Delete “${r.name}”? Your writing is kept. Only the audio and the links to it are removed.`))
-              void deleteRecording(db, props.notebookId, r.id).then(() => sync.syncSoon());
+            if (confirm(`Delete “${r.name}”? Your writing is kept. Only the audio and its pins are removed.`))
+              void deleteRecording(db, props.notebook.id, r.id)
+                .then(() => removePins(db, props.notebook.pageIds, r.id))
+                .then(() => sync.syncSoon());
           }}
         >
           <Icon name="trash" size={18} />

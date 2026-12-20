@@ -20,6 +20,8 @@ interface Step {
   pageId: ID;
   add: Stroke[];
   remove: ID[];
+  /** Steps with the same mark are one edit (moving something to another page). */
+  with?: ID;
 }
 
 const MAX_STEPS = 200;
@@ -55,11 +57,11 @@ export class History {
   }
 
   /** Makes a change that can be undone. */
-  change(pageId: ID, added: Stroke[], removedIds: ID[]): Promise<void> {
+  change(pageId: ID, added: Stroke[], removedIds: ID[], together?: ID): Promise<void> {
     return this.run(async () => {
       const removed = await this.store.existing(pageId, removedIds.map(this.current));
       await this.store.apply(pageId, added, removed.map((s) => s.id));
-      this.past = [...this.past.slice(1 - MAX_STEPS), { pageId, add: removed, remove: added.map((s) => s.id) }];
+      this.past = [...this.past.slice(1 - MAX_STEPS), { pageId, add: removed, remove: added.map((s) => s.id), with: together }];
       this.future = [];
       this.onUpdate();
     });
@@ -112,7 +114,8 @@ export class History {
         await this.store.apply(step.pageId, add, remove.map((s) => s.id));
         step.add.forEach((s, i) => this.renamed.set(s.id, add[i]!.id));
         this[from] = this[from].slice(0, -1);
-        this[to] = [...this[to], { pageId: step.pageId, add: remove, remove: add.map((s) => s.id) }];
+        this[to] = [...this[to], { pageId: step.pageId, add: remove, remove: add.map((s) => s.id), with: step.with }];
+        if (step.with && this[from].at(-1)?.with === step.with) continue;
         break;
       }
       this.onUpdate();

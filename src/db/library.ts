@@ -116,7 +116,7 @@ export async function createNotebook(
   return notebook;
 }
 
-async function updateItem(db: NoteboardDB, id: ID, change: (item: LibraryItem) => void): Promise<void> {
+export async function updateItem(db: NoteboardDB, id: ID, change: (item: LibraryItem) => void): Promise<void> {
   await db.transaction('rw', db.items, db.meta, async () => {
     const item = await db.items.get(id);
     if (!item) throw new LibraryError('Item not found.');
@@ -368,9 +368,10 @@ export async function addRecording(
   name: string,
   /** The id the ink written during the recording was stamped with. */
   id: ID = newId(),
+  note = false,
 ): Promise<Recording> {
   const fileId = newId();
-  const recording: Recording = { id, fileId, name, createdAt: Date.now(), durationMs };
+  const recording: Recording = { id, fileId, name, createdAt: Date.now(), durationMs, ...(note ? { note } : {}) };
   await db.files.put({ id: fileId, name: `${name}.audio`, mime: audio.type || 'audio/mp4', size: audio.size, data: audio, createdAt: Date.now(), uploaded: 0 });
   await updateItem(db, notebookId, (item) => {
     if (item.kind === 'notebook') item.recordings = [...(item.recordings ?? []), recording];
@@ -396,5 +397,6 @@ export async function deleteRecording(db: NoteboardDB, notebookId: ID, recording
   });
   // One that is in Google Drive is removed by the clean-up (sync/cleanup.ts); deleted only here, it
   // would be downloaded again.
-  if (fileId && !(await db.sync.get(`file_${fileId}`))) await db.files.delete(fileId);
+  const usedElsewhere = fileId && (await db.items.filter((i) => i.kind === 'notebook' && !!i.recordings?.some((r) => r.fileId === fileId)).count());
+  if (fileId && !usedElsewhere && !(await db.sync.get(`file_${fileId}`))) await db.files.delete(fileId);
 }
