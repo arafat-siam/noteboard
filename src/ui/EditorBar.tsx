@@ -16,6 +16,8 @@ export function PagesButton(props: {
   name: string;
   pageIds: string[];
   scroller: HTMLElement | null;
+  /** The pages are at the place where the notebook opens. */
+  ready: boolean;
   currentPageId: () => string | undefined;
   onOpenPage: (pageId: string) => void;
   onAllPages: () => void;
@@ -32,7 +34,7 @@ export function PagesButton(props: {
   const look = useRef(() => {});
   look.current = () => setIndex(Math.max(0, pageIds.indexOf(props.currentPageId() ?? '')));
 
-  useEffect(() => look.current(), [pageIds.length]);
+  useLayoutEffect(() => look.current(), [pageIds.length, props.ready]);
   useEffect(() => {
     if (!scroller) return;
     let timer = 0;
@@ -156,7 +158,10 @@ export function EditorMenu(props: {
   onFind: () => void;
   onRecord: () => void;
   onZoomWindow: () => void;
-  onPresent: () => void;
+  /** Missing with two notebooks on the screen. */
+  onPresent?: () => void;
+  /** Open side by side (missing where it is not possible). */
+  onBeside?: () => void;
   onBookmark: () => void;
   /** The page on screen, if it is a template page that can be changed. */
   templatePage: () => Promise<Page | null>;
@@ -239,7 +244,8 @@ export function EditorMenu(props: {
       <MenuItem icon="search" label="Search this notebook" onClick={then(props.onFind)} />
       <MenuItem icon="mic" label="Audio recordings" onClick={then(props.onRecord)} />
       <MenuItem icon="zoomIn" label="Zoom writing window" onClick={then(props.onZoomWindow)} />
-      <MenuItem icon="present" label="Present" onClick={then(props.onPresent)} />
+      {props.onBeside && <MenuItem icon="split" label="Open side by side" onClick={then(props.onBeside)} />}
+      {props.onPresent && <MenuItem icon="present" label="Present" onClick={then(props.onPresent)} />}
       <MenuSeparator />
       <MenuItem icon="bookmark" label="Bookmark this page" onClick={then(props.onBookmark)} />
       {template && <MenuItem icon="template" label="Edit template" onClick={then(() => props.onEditTemplate(template))} />}

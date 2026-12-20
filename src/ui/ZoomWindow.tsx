@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
 import { applyEdit, loadPage, onLocalEdit } from '../db/pages';
 import { applyRegion, drawPage, drawStroke, type CanvasRegion } from '../ink/render';
+import { withInk } from '../ink/inkTheme';
 import type { ToolSettings } from '../ink/InkPage';
 import { newId, type Page, type Stroke } from '../model/types';
 import { Icon } from './Icon';
@@ -19,10 +20,14 @@ const LEFT = 48;
 export function ZoomWindow(props: {
   pageId: string;
   settings: ToolSettings;
+  /** The notebook's pages are in night mode. */
+  dark: boolean;
+  /** The scroll area with its pages. */
+  scroller: HTMLElement | null;
   onCommit: (pageId: string, strokes: Stroke[]) => void;
   onClose: () => void;
 }) {
-  const { pageId, settings } = props;
+  const { pageId, settings, dark, scroller } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
   const holderRef = useRef<HTMLDivElement>(null);
@@ -75,13 +80,13 @@ export function ZoomWindow(props: {
     canvas.width = Math.round(size.w * dpr);
     canvas.height = Math.round(size.h * dpr);
     const ctx = canvas.getContext('2d')!;
-    drawPage(ctx, page.strokes, r);
-  }, [page, frame, size.w, size.h]); // eslint-disable-line react-hooks/exhaustive-deps
+    withInk(dark, () => drawPage(ctx, page.strokes, r));
+  }, [page, frame, size.w, size.h, dark]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Show the frame on the page.
   useEffect(() => {
     if (!frame || !page) return;
-    const pageIndexEl = [...document.querySelectorAll<HTMLElement>('.ink-page')].find((el) => el.closest('[data-page-id]')?.getAttribute('data-page-id') === pageId);
+    const pageIndexEl = [...(scroller ?? document).querySelectorAll<HTMLElement>('.ink-page')].find((el) => el.closest('[data-page-id]')?.getAttribute('data-page-id') === pageId);
     const target = pageIndexEl ?? null;
     if (!target) return;
     const scale = target.getBoundingClientRect().width / page.width;
@@ -125,7 +130,7 @@ export function ZoomWindow(props: {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!d) return;
     applyRegion(ctx, r);
-    drawStroke(ctx, stroke(d.points), true);
+    withInk(dark, () => drawStroke(ctx, stroke(d.points), true));
   };
 
   const onDown = (e: React.PointerEvent) => {

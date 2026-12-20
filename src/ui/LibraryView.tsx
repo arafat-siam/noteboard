@@ -27,7 +27,7 @@ import { importPdf } from '../pdf/pdf';
 import { setLocalOnly } from '../sync/localOnly';
 import { useSyncStatus } from '../sync/instance';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { readDragIds, writeDragIds } from './dnd';
+import { startDrag, type DragPlan } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { MenuButton, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { searchText, type TextMatch } from '../search/textIndex';
@@ -40,6 +40,7 @@ import { ShareDialog, ShareMenuItem } from './ShareDialog';
 import { HideDialog } from './HiddenNotes';
 import { hiddenIsOpen, unhideItems } from '../hidden';
 import { PageThumbnail } from './PageManager';
+import { readPair } from './sideBySide';
 import { useAppIsDark } from './theme';
 import { isNotebookUnlocked } from '../security/notebookLock';
 
@@ -47,6 +48,8 @@ interface Props {
   route: Route;
   onNavigate: (r: Route) => void;
   onOpenNotebook: (id: ID, pageId?: ID) => void;
+  /** Two notebooks side by side, left (or top) first. Missing where that is not possible. */
+  onOpenPair?: (first: ID, second: ID) => void;
   onToggleSidebar: () => void;
   sidebarOpen: boolean;
 }
@@ -85,7 +88,7 @@ function usePersisted<T extends string>(key: string, fallback: T): [T, (v: T) =>
   ];
 }
 
-export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar, sidebarOpen }: Props) {
+export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onToggleSidebar, sidebarOpen }: Props) {
   const library = useLibrary();
   const [query, setQuery] = useState('');
   // Words found inside notes (handwriting, text boxes, PDF text).
@@ -123,7 +126,6 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
   ) ?? new Set<ID>();
   const [importing, setImporting] = useState(false);
   const [menuFor, setMenuFor] = useState<ID | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
 
   useEffect(() => {
     setSelecting(false);
@@ -192,17 +194,26 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
     else onOpenNotebook(item.id);
   };
 
-  const dropOn = (key: string, target: ID | null) => ({
-    onDragOver: (e: React.DragEvent) => {
-      e.preventDefault();
-      setDropTarget(key);
-    },
-    onDragLeave: () => setDropTarget(null),
-    onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      setDropTarget(null);
-      const ids = readDragIds(e).filter((id) => id !== target);
-      if (ids.length) void act(() => moveItems(db, ids, target));
+  /** Dragging an item: onto a folder moves it there, a notebook onto a notebook opens both. */
+  const dragPlan = (item: LibraryItem): DragPlan => ({
+    name: item.name,
+    over: (el) => {
+      const target = el.closest<HTMLElement>('[data-drop-folder], [data-drop-notebook]');
+      if (!target) return null;
+      const beside = target.dataset.dropNotebook;
+      if (beside) {
+        if (!onOpenPair || item.kind !== 'notebook' || beside === item.id) return null;
+        return { target, hint: `Open side by side with ${library.byId.get(beside)?.name ?? 'this notebook'}`, drop: () => onOpenPair(beside, item.id) };
+      }
+      const folder = target.dataset.dropFolder || null;
+      // Not where it already is, and no folder into itself.
+      if (folder === (item.parentId ?? null)) return null;
+      for (let id = folder; id; id = library.byId.get(id)?.parentId ?? null) if (id === item.id) return null;
+      return {
+        target,
+        hint: `Move to ${folder ? (library.byId.get(folder)?.name ?? 'this folder') : 'All notes'}`,
+        drop: () => void act(() => moveItems(db, [item.id], folder)),
+      };
     },
   });
 
@@ -222,12 +233,13 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
   const folders = items.filter((i) => i.kind === 'folder');
   const notebooks = items.filter((i) => i.kind === 'notebook');
   // The notebook written in last, one tap away at the top of the library.
-  const latest =
-    route.view === 'library' && !folderId && !query
-      ? library.visible
-          .filter((i): i is Notebook => i.kind === 'notebook' && !!i.lastOpenedAt)
-          .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))[0]
-      : undefined;
+  const lastOpened = library.visible
+    .filter((i): i is Notebook => i.kind === 'notebook' && !!i.lastOpenedAt)
+    .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+  const atHome = route.view === 'library' && !folderId && !query;
+  const latest = atHome ? lastOpened[0] : undefined;
+  // And the two that were side by side last.
+  const pair = onOpenPair && atHome ? (readPair() ?? []).flatMap((id) => library.visible.find((i) => i.id === id && i.kind === 'notebook') ?? []) : [];
 
   const viewControls = (
     <div className="section-tools">
@@ -288,11 +300,10 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           showPath={!!query || route.view !== 'library'}
           selecting={selecting}
           selected={selected.has(item.id)}
-          dropTarget={dropTarget === item.id}
           onOpen={() => (inTrash ? setMenuFor(item.id) : open(item))}
           onMenu={() => setMenuFor(item.id)}
-          dragIds={selected.has(item.id) ? selectedIds : [item.id]}
-          dropProps={item.kind === 'folder' && !inTrash ? dropOn(item.id, item.id) : undefined}
+          onCloseMenu={() => setMenuFor(null)}
+          drag={inTrash ? undefined : () => dragPlan(item)}
           pending={syncing && pendingNotebooks.has(item.id) && !library.localOnly.has(item.id)}
         />
       ))}
@@ -311,9 +322,9 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           {crumbs.length > 0 && (
             <div className="crumb-trail">
               <button
-                className={`crumb ${dropTarget === 'crumb-root' ? 'drop-target' : ''}`}
+                className="crumb"
                 onClick={() => onNavigate({ view: 'library', folderId: null })}
-                {...dropOn('crumb-root', null)}
+                data-drop-folder=""
               >
                 All notes
               </button>
@@ -321,9 +332,9 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
                 <span key={f.id} className="crumb-part">
                   <Icon name="chevronRight" size={14} className="crumb-sep" />
                   <button
-                    className={`crumb ${dropTarget === f.id ? 'drop-target' : ''}`}
+                    className="crumb"
                     onClick={() => onNavigate({ view: 'library', folderId: f.id })}
-                    {...dropOn(f.id, f.id)}
+                    data-drop-folder={f.id}
                   >
                     {f.name}
                   </button>
@@ -429,7 +440,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
       {inTrash && <p className="hint">Items in the Trash are deleted permanently after 30 days.</p>}
 
       {latest && !selecting && (
-        <button className="continue-card" onClick={() => onOpenNotebook(latest.id)} aria-label={`Continue writing in ${latest.name}`}>
+        <button className="continue-card" data-drop-notebook={latest.id} onClick={() => onOpenNotebook(latest.id)} aria-label={`Continue writing in ${latest.name}`}>
           <span className="continue-text">
             <span className="continue-label">Continue writing</span>
             <span className="continue-name">{latest.name}</span>
@@ -444,6 +455,14 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           <span className={`continue-art${latest.lock || !latest.pageIds[0] ? ' closed' : ''}`} style={{ ['--cover' as string]: latest.coverColor }}>
             {latest.lock ? <Icon name="lock" size={28} /> : latest.pageIds[0] && <PageThumbnail pageId={latest.pageIds[0]} width={330} fillHeight={170} night={isNight(latest, appDark)} />}
           </span>
+        </button>
+      )}
+      {latest && !selecting && pair.length === 2 && (
+        <button className="pair-card" onClick={() => onOpenPair!(pair[0]!.id, pair[1]!.id)} aria-label={`Open ${pair[0]!.name} and ${pair[1]!.name} side by side`}>
+          <Icon name="split" size={20} />
+          <span className="pair-card-names">{pair[0]!.id === pair[1]!.id ? `${pair[0]!.name}, twice` : `${pair[0]!.name} and ${pair[1]!.name}`}</span>
+          <span className="pair-card-label">Side by side</span>
+          <Icon name="chevronRight" size={17} />
         </button>
       )}
 
@@ -495,6 +514,8 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onToggleSidebar
           inTrash={inTrash}
           onClose={() => setMenuFor(null)}
           onOpen={() => open(library.byId.get(menuFor)!)}
+          // Beside the notebook used last (or itself, when there is no other).
+          onBeside={onOpenPair && ((id) => onOpenPair(lastOpened.find((n) => n.id !== id)?.id ?? id, id))}
           onDialog={setDialog}
           onExportPdf={exportPdf}
           localOnly={library.localOnly.has(menuFor)}
@@ -621,11 +642,11 @@ function Tile(props: {
   showPath: boolean;
   selecting: boolean;
   selected: boolean;
-  dropTarget: boolean;
-  dragIds: ID[];
   onOpen: () => void;
   onMenu: () => void;
-  dropProps?: Record<string, unknown>;
+  onCloseMenu: () => void;
+  /** What dragging this item can do; missing = it stays where it is. */
+  drag?: () => DragPlan;
   /** Has changes not yet uploaded to Google Drive. */
   pending?: boolean;
 }) {
@@ -634,35 +655,59 @@ function Tile(props: {
   const childCount =
     item.kind === 'folder' ? props.library.visible.filter((i) => i.parentId === item.id).length : 0;
 
-  // Press and hold a notebook or folder to open its menu (right-click on a computer).
-  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
+  // Press and hold a notebook or folder to open its menu (right-click on a computer), or move on
+  // to drag it. A finger or the Pencil holds first, so that a quick move still scrolls; a mouse
+  // drags at once.
+  const tileRef = useRef<HTMLDivElement>(null);
+  const press = useRef<{ x: number; y: number; timer: number; held: boolean } | null>(null);
   const longPressed = useRef(false);
   const cancelPress = () => {
     if (press.current) clearTimeout(press.current.timer);
     press.current = null;
+    tileRef.current?.removeAttribute('data-lifted');
   };
+  // Once held, the finger drags and the page no longer scrolls.
+  useEffect(() => {
+    const el = tileRef.current!;
+    const block = (e: TouchEvent) => (el.hasAttribute('data-lifted') || el.hasAttribute('data-dragged')) && e.cancelable && e.preventDefault();
+    el.addEventListener('touchmove', block, { passive: false });
+    return () => el.removeEventListener('touchmove', block);
+  }, []);
   const pressProps = {
     onPointerDown: (e: React.PointerEvent) => {
-      if (props.selecting || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      if (props.selecting || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
       longPressed.current = false;
       cancelPress();
-      press.current = {
-        x: e.clientX,
-        y: e.clientY,
-        timer: window.setTimeout(() => {
-          press.current = null;
-          longPressed.current = true;
-          navigator.vibrate?.(10);
-          props.onMenu();
-        }, 450),
+      const mouse = e.pointerType === 'mouse';
+      const openMenu = () => {
+        longPressed.current = true;
+        navigator.vibrate?.(10);
+        props.onMenu();
+        // With a finger the press goes on: moving now closes the menu and drags.
+        if (mouse) cancelPress();
       };
+      const lift = () => {
+        if (!press.current) return;
+        press.current.held = true;
+        tileRef.current?.setAttribute('data-lifted', '');
+        press.current.timer = window.setTimeout(openMenu, 250);
+      };
+      press.current = { x: e.clientX, y: e.clientY, held: mouse, timer: window.setTimeout(mouse ? openMenu : lift, mouse ? 450 : 250) };
     },
     onPointerMove: (e: React.PointerEvent) => {
-      if (press.current && Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 8) cancelPress();
+      const p = press.current;
+      if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) <= (longPressed.current ? 14 : 8)) return;
+      const { held } = p;
+      cancelPress();
+      if (!held || !props.drag) return;
+      if (longPressed.current) props.onCloseMenu();
+      longPressed.current = false;
+      startDrag(e.pointerId, { x: e.clientX, y: e.clientY }, tileRef.current!, props.drag());
     },
     onPointerUp: cancelPress,
     onPointerCancel: cancelPress,
-    onPointerLeave: cancelPress,
+    // Under the open menu a finger is still holding the tile.
+    onPointerLeave: () => !longPressed.current && cancelPress(),
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault();
       if (!props.selecting && !longPressed.current) props.onMenu();
@@ -672,13 +717,11 @@ function Tile(props: {
 
   return (
     <div
-      className={`tile ${props.layout} ${props.selected ? 'selected' : ''} ${props.dropTarget ? 'drop-target' : ''}`}
-      draggable={!props.selecting}
-      onDragStart={(e) => {
-        cancelPress();
-        writeDragIds(e, props.dragIds);
-      }}
-      {...props.dropProps}
+      className={`tile ${props.layout} ${props.selected ? 'selected' : ''}`}
+      ref={tileRef}
+      data-drop-folder={item.kind === 'folder' && props.drag ? item.id : undefined}
+      data-drop-notebook={item.kind === 'notebook' && props.drag ? item.id : undefined}
+      onDragStart={(e) => e.preventDefault()}
       {...pressProps}
     >
       <button
@@ -836,6 +879,7 @@ function ItemMenu(props: {
   inTrash: boolean;
   onClose: () => void;
   onOpen: () => void;
+  onBeside?: (id: ID) => void;
   onDialog: (d: Dialog) => void;
   onExportPdf: (item: LibraryItem) => Promise<void>;
   /** Kept on this iPad only (itself or via a folder it's in). */
@@ -867,6 +911,7 @@ function ItemMenu(props: {
         ) : (
           <>
             <MenuItem icon={item.kind === 'folder' ? 'folder' : 'notebook'} label="Open" onClick={run(props.onOpen)} />
+            {item.kind === 'notebook' && props.onBeside && <MenuItem icon="split" label="Open side by side" onClick={run(() => props.onBeside!(item.id))} />}
             <MenuItem icon="edit" label="Rename" onClick={run(() => props.onDialog({ kind: 'rename', item }))} />
             <MenuItem
               icon="star"

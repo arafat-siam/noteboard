@@ -1,12 +1,13 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
 import { addPage, deletePages, loadPage, loadPages, movePages, pastePages } from '../db/pages';
 import { getClip, onClipChange, setClip } from '../ink/clipboard';
 import { preloadImages } from '../ink/images';
 import { drawPage } from '../ink/render';
 import { templateStyle } from '../ink/templates';
-import { inkIsDark, setInkDark } from '../ink/inkTheme';
+import { setInkDark } from '../ink/inkTheme';
+import { NightPages } from './theme';
 import { getPdf, renderPdfRegion } from '../pdf/pdf';
 import type { ID, Page } from '../model/types';
 import { sync } from '../sync/instance';
@@ -264,7 +265,7 @@ export function PageThumbnail({
   pageId,
   width: thumbWidth = THUMB,
   fillHeight,
-  night = inkIsDark(),
+  night: given,
 }: {
   pageId: ID;
   width?: number;
@@ -273,6 +274,8 @@ export function PageThumbnail({
   /** Show the page in night mode. Left out: as the open notebook is shown. */
   night?: boolean;
 }) {
+  const notebookNight = useContext(NightPages);
+  const night = given ?? notebookNight;
   const record = useLiveQuery(() => db.pages.get(pageId), [pageId]);
   const strokeCount = useLiveQuery(() => db.strokes.where('pageId').equals(pageId).count(), [pageId]);
   const canvasRef = useRef<HTMLCanvasElement>(null);

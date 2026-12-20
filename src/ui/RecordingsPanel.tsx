@@ -4,6 +4,7 @@ import { addRecording, deleteRecording, renameRecording } from '../db/library';
 import { Slider } from '../ink/Slider';
 import {
   formatDuration,
+  isRecording,
   recorderMime,
   SEEK_RECORDING,
   setPlayback,
@@ -39,6 +40,10 @@ export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { no
 
   const start = async () => {
     setError('');
+    if (isRecording()) {
+      setError('A recording is already running on the other side. Stop it first.');
+      return;
+    }
     const mime = recorderMime();
     if (!mime || !navigator.mediaDevices?.getUserMedia) {
       setError('Recording is not supported in this browser.');
@@ -69,7 +74,7 @@ export function RecordingsButton({ notebook, open, onOpenChange: setOpen }: { no
     };
     rec.start(1000);
     recorder.current = { rec, stream, chunks, started };
-    startRecordingSession(id);
+    startRecordingSession(id, notebook.id);
     setRecordingSince(started);
     setNow(Date.now());
   };

@@ -5,13 +5,13 @@ import type { ID } from '../model/types';
  * ink written while recording remembers its moment in the recording; during playback, ink
  * written later than the current moment is shown faded, and tapping ink jumps to it.
  */
-let recording: { rec: ID; startedAt: number } | null = null;
+let recording: { rec: ID; notebookId: ID; startedAt: number } | null = null;
 let playback: { rec: ID; t: number } | null = null;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
-export function startRecordingSession(rec: ID): void {
-  recording = { rec, startedAt: performance.now() };
+export function startRecordingSession(rec: ID, notebookId: ID): void {
+  recording = { rec, notebookId, startedAt: performance.now() };
   notify();
 }
 
@@ -24,9 +24,9 @@ export function isRecording(): boolean {
   return !!recording;
 }
 
-/** The audio stamp for ink finished right now (undefined when not recording). */
-export function audioStamp(): { rec: ID; t: number } | undefined {
-  return recording ? { rec: recording.rec, t: Math.round(performance.now() - recording.startedAt) } : undefined;
+/** The audio stamp for ink finished right now (undefined when this notebook is not being recorded). */
+export function audioStamp(notebookId: ID): { rec: ID; t: number } | undefined {
+  return recording?.notebookId === notebookId ? { rec: recording.rec, t: Math.round(performance.now() - recording.startedAt) } : undefined;
 }
 
 /** Which recording is playing and where (ms), or null. */

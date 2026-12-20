@@ -1,13 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import type { Route } from '../App';
-import { db } from '../db/db';
-import { moveItems } from '../db/library';
 import type { ID } from '../model/types';
-import { act, useLibrary } from './useLibrary';
+import { useLibrary } from './useLibrary';
 import { closeHidden } from '../hidden';
 import { Brand, ChangeHiddenPasscodeDialog } from './HiddenNotes';
 import { AccountButton } from './AccountButton';
-import { readDragIds } from './dnd';
 import { FolderGlyph } from './Dialogs';
 import { Icon, type IconName } from './Icon';
 import { SettingsDialog } from './SettingsDialog';
@@ -15,23 +12,8 @@ import { SettingsDialog } from './SettingsDialog';
 export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; onNavigate: (r: Route) => void; onClose: () => void; /** Showing the hidden notes. */ hidden: boolean }) {
   const library = useLibrary();
   const [expanded, setExpanded] = useState<Set<ID>>(new Set());
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [changing, setChanging] = useState(false);
-
-  const dropProps = (key: string, folderId: ID | null) => ({
-    onDragOver: (e: React.DragEvent) => {
-      e.preventDefault();
-      setDropTarget(key);
-    },
-    onDragLeave: () => setDropTarget(null),
-    onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      setDropTarget(null);
-      const ids = readDragIds(e);
-      if (ids.length) void act(() => moveItems(db, ids, folderId));
-    },
-  });
 
   const isActive = (r: Route) => JSON.stringify(r) === JSON.stringify(route);
 
@@ -59,9 +41,9 @@ export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; 
         return (
           <div key={f.id}>
             <div
-              className={`tree-item ${isActive({ view: 'library', folderId: f.id }) ? 'active' : ''} ${dropTarget === f.id ? 'drop-target' : ''}`}
+              className={`tree-item ${isActive({ view: 'library', folderId: f.id }) ? 'active' : ''}`}
               style={{ paddingLeft: depth * 16 }}
-              {...dropProps(f.id, f.id)}
+              data-drop-folder={f.id}
             >
               <button className="tree-label" onClick={() => onNavigate({ view: 'library', folderId: f.id })}>
                 <FolderGlyph color={f.color} size={20} />
@@ -101,7 +83,7 @@ export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; 
         </button>
       </div>
       <nav className="nav-group" aria-label="Library">
-        <div className={`drop-zone ${dropTarget === 'root' ? 'drop-target' : ''}`} {...dropProps('root', null)}>
+        <div className="drop-zone" data-drop-folder="">
           {navItem('notebook', 'All notes', { view: 'library', folderId: null }, counts.notebooks)}
         </div>
         {navItem('clock', 'Recent', { view: 'recents' })}

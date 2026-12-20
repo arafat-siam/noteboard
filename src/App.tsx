@@ -8,7 +8,9 @@ import { startIndexer } from './search/indexer';
 import { isBeingHidden, useHiddenState } from './hidden';
 import { Sidebar } from './ui/Sidebar';
 import { LibraryView } from './ui/LibraryView';
-import { NotebookEditor } from './ui/NotebookEditor';
+import { NotebookScreen } from './ui/NotebookScreen';
+import { isPhone } from './ui/device';
+import { forgetHiddenPlaces } from './ui/lastPlace';
 import { AccountChoice } from './ui/AccountDialogs';
 import { BackgroundTasks } from './ui/BackgroundTasks';
 import { FreeSpaceDialog } from './ui/FreeSpaceDialog';
@@ -19,7 +21,7 @@ export type Route =
   | { view: 'recents' }
   | { view: 'trash' }
   | { view: 'tag'; tag: string }
-  | { view: 'notebook'; id: string; from: Route; pageId?: string };
+  | { view: 'notebook'; id: string; from: Route; pageId?: string; beside?: string };
 
 export function App() {
   const hidden = useHiddenState();
@@ -60,17 +62,25 @@ function Library({ hidden }: { hidden: boolean }) {
     return () => upright.removeEventListener('change', onTurn);
   }, []);
 
-  const openNotebook = async (id: string, pageId?: string) => {
+  // Where hidden notes were left is forgotten when they close.
+  useEffect(() => () => forgetHiddenPlaces(), []);
+
+  const canSplit = !hidden && !isPhone();
+  const onOpening = async (id: string): Promise<boolean> => {
     if (await isBeingHidden(id)) {
       alert('This notebook is being encrypted and cannot be opened now.');
-      return;
+      return false;
     }
     void markOpened(db, id);
-    setRoute((from) => ({ view: 'notebook', id, pageId, from: from.view === 'notebook' ? from.from : from }));
+    return true;
+  };
+  const openNotebook = async (id: string, pageId?: string, beside?: string) => {
+    if (!(await onOpening(id)) || (beside && !(await onOpening(beside)))) return;
+    setRoute((from) => ({ view: 'notebook', id, pageId, beside, from: from.view === 'notebook' ? from.from : from }));
   };
 
   if (route.view === 'notebook') {
-    return <NotebookEditor key={route.id} notebookId={route.id} initialPageId={route.pageId} onClose={() => setRoute(route.from)} onOpenNotebook={openNotebook} />;
+    return <NotebookScreen notebookId={route.id} pageId={route.pageId} beside={route.beside} canSplit={canSplit} onOpening={onOpening} onClose={() => setRoute(route.from)} />;
   }
 
   return (
@@ -89,6 +99,7 @@ function Library({ hidden }: { hidden: boolean }) {
           route={route}
           onNavigate={setRoute}
           onOpenNotebook={openNotebook}
+          onOpenPair={canSplit ? (first, second) => void openNotebook(first, undefined, second) : undefined}
           onToggleSidebar={() => setSidebarOpen((o) => !o)}
           sidebarOpen={sidebarOpen}
         />

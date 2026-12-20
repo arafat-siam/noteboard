@@ -265,12 +265,6 @@ button.link.muted {
 .disclosure.hidden {
   visibility: hidden;
 }
-.drop-target {
-  outline: 2px dashed var(--accent);
-  outline-offset: -2px;
-  background: var(--accent-soft) !important;
-  border-radius: 9px;
-}
 .folder-glyph {
   flex-shrink: 0;
 }

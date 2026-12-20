@@ -13,6 +13,8 @@ const fold = (s: string) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerC
 export function FindPanel(props: {
   notebookId: string;
   pageIds: string[];
+  /** The scroll area with the pages. */
+  scroller: HTMLElement | null;
   onOpenPage: (pageId: string) => void;
   onClose: () => void;
 }) {
@@ -50,7 +52,7 @@ export function FindPanel(props: {
     const runs = (row?.pdfRuns ?? []).filter((r) => fold(r.str).includes(q));
     window.setTimeout(() => {
       const index = props.pageIds.indexOf(m.pageId);
-      const page = document.querySelectorAll<HTMLElement>('.page-slot')[index]?.querySelector<HTMLElement>('.ink-page');
+      const page = (props.scroller ?? document).querySelectorAll<HTMLElement>('.page-slot')[index]?.querySelector<HTMLElement>('.ink-page');
       if (!page || !row) return;
       const scale = page.getBoundingClientRect().width / (Number(page.dataset.pageWidth) || 1);
       for (const r of runs) {

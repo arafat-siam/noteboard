@@ -521,10 +521,45 @@ button.section-button {
 .tile .check.on {
   border-color: var(--library);
 }
-.tile.drop-target {
+[data-drop-folder],
+.tile {
+  transition: scale 0.16s, opacity 0.16s;
+}
+[data-drop-folder][data-over],
+[data-drop-notebook][data-over] {
   outline: 2px solid var(--text);
   outline-offset: 3px;
+  border-radius: 12px;
 }
+:is(.tile.chip, .tile.grid, .continue-card)[data-over] { border-radius: 16px; }
+:is(.tree-item, .drop-zone, .crumb)[data-over] { outline-offset: -2px; }
+.tile[data-lifted] { scale: 1.03; }
+[data-dragged] { opacity: 0.45; }
+[data-dragging],
+[data-dragging] * { cursor: grabbing !important; }
+/* What is being dragged and what a drop would do, above the finger. */
+.drag-label {
+  position: fixed;
+  z-index: 2000;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  max-width: 280px;
+  margin: -14px 0 0 0;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  font-size: 15px;
+  font-weight: 600;
+  pointer-events: none;
+  translate: -50% -100%;
+}
+.drag-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drag-label .drag-hint { color: var(--muted); font-size: 13px; font-weight: 500; }
+.drag-hint:empty { display: none; }
 
 /* Notebooks. */
 .library .grid {
@@ -2047,3 +2082,76 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
   .link-back span { display: none; }
 }
 .editor-body:has(> .tool-palette.side-left:not(.minimized)) ~ .link-back { left: calc(98px + env(safe-area-inset-left)); }
+
+/* ---- The notebook screen: one notebook, or two side by side (NotebookScreen) ---- */
+.screen { height: 100%; --back-room: 114px; background: var(--desk); }
+.screen-body { height: 100%; }
+.screen-body > .sides { height: 100%; }
+.screen.two > .editor-body { height: 100%; }
+.sides { flex: 1; min-width: 0; min-height: 0; display: flex; position: relative; }
+.screen.upright .sides { flex-direction: column; }
+.side { flex: 1 1 0; min-width: 0; min-height: 0; position: relative; }
+.side > * { position: absolute; inset: 0; }
+/* The toolbar is added after the pages; at the top and left it comes before them. */
+.editor-body > .tool-palette { order: -1; }
+.side-divider { order: 1; flex: none; position: relative; z-index: 34; width: 14px; }
+.side-divider:has([aria-expanded='true']) { z-index: 42; }
+.screen.upright .side-divider { width: auto; height: 14px; }
+.side-divider-bar { position: absolute; inset: 0; display: grid; place-items: center; background: var(--surface); box-shadow: 0 0 0 0.5px var(--hairline); cursor: col-resize; touch-action: none; }
+.screen.upright .side-divider-bar { cursor: row-resize; }
+button.side-divider-grip { position: relative; display: grid; place-items: center; width: 14px; height: 64px; min-height: 0; padding: 0; border-radius: 7px; background: var(--fill-strong); color: var(--text); cursor: inherit; touch-action: none; }
+/* Easier to take hold of than it looks. */
+.side-divider-grip::after { content: ''; position: absolute; inset: -10px -15px; }
+.side-divider-grip .icon { transform: rotate(90deg); }
+.screen.upright button.side-divider-grip { width: 64px; height: 14px; }
+.screen.upright .side-divider-grip::after { inset: -15px -10px; }
+.screen.upright .side-divider-grip .icon { transform: none; }
+.side-divider .dropdown { top: 50%; left: 50%; width: 296px; transform: translate(-50%, 50px); animation: none; }
+.screen.upright .side-divider .dropdown { transform: translate(-50%, 18px); }
+
+/* A notebook is dragged by its name onto the other side to swap them. */
+.two button.pages-button { touch-action: none; }
+.side[data-over]::after { content: ''; position: absolute; inset: 6px; z-index: 34; border: 2px solid var(--text); border-radius: 18px; background: rgba(128, 130, 140, 0.16); pointer-events: none; }
+
+/* With a mouse: slim scroll bars on the pages. The iPad draws its own, over the page. */
+@media (hover: hover) and (pointer: fine) {
+  .pages-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+  .pages-scroll::-webkit-scrollbar-track,
+  .pages-scroll::-webkit-scrollbar-corner { background: transparent; }
+  .pages-scroll::-webkit-scrollbar-thumb { border: 1.5px solid transparent; border-radius: 4px; background: rgba(128, 130, 140, 0.5) content-box; }
+  .pages-scroll::-webkit-scrollbar-thumb:hover { background-color: rgba(128, 130, 140, 0.8); }
+}
+
+.tree-picker .tree-row { justify-content: flex-start; text-align: left; }
+
+/* Panels and messages of a side stay in that side. */
+.two :is(.find-panel, .recordings-panel, .toast, .link-back) { position: absolute; }
+.two :is(.find-panel, .recordings-panel) { top: 68px; right: 10px; max-width: calc(100% - 20px); max-height: calc(100% - 84px); }
+.two .editor-top:has([aria-expanded='true']) { z-index: 41; }
+.two > .palette-docked.palette-top .pages { padding-top: 76px; }
+.two > .palette-docked.palette-top .page-slot { scroll-margin-top: 76px; }
+.two .link-back { left: 16px; bottom: max(16px, env(safe-area-inset-bottom)); }
+.two > .editor-body:has(> .tool-palette.floating.side-bottom:not(.minimized)) .side[data-place='second'] .link-back { bottom: calc(112px + env(safe-area-inset-bottom)); }
+.two:not(.upright) > .editor-body:has(> .tool-palette.floating.side-bottom:not(.minimized)) .side[data-place='first'] .link-back,
+.two.upright > .editor-body:has(> .tool-palette.floating.side-bottom:not(.minimized)) .side[data-place='second'] .link-back { bottom: calc(32px + env(safe-area-inset-bottom)); }
+.two:not(.upright) > .editor-body:has(> .tool-palette.floating.side-left:not(.minimized)) .side[data-place='first'] .link-back,
+.two.upright > .editor-body:has(> .tool-palette.floating.side-left:not(.minimized)) .link-back { left: 98px; }
+
+/* The buttons at the top go by the width of their side, not of the screen. */
+.side-narrow .editor-top { padding: 10px 10px 0; gap: 6px; }
+.side-narrow .top-group { gap: 6px; }
+.side-narrow button.top-button { width: 40px; }
+.side-narrow button.pages-button { padding: 0 12px; max-width: min(200px, calc(var(--side-width) - 284px)); }
+.side-narrow .editor-top .menu-anchor { position: static; }
+.two .page-strip { max-width: min(620px, calc(var(--side-width) - 84px)); }
+.side-narrow .page-strip { max-width: calc(var(--side-width) - 20px); }
+.side-tiny button.top-button { width: 38px; }
+.side-tiny button.pages-button { max-width: 78px; }
+.side-tiny :is(.pages-button-name, .pages-button-page .long) { display: none; }
+.side-tiny .pages-button-page .short { display: inline; font-size: 14px; color: var(--text); }
+
+/* Library: the two notebooks that were side by side last. */
+.pair-card { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; margin: 0 0 10px; padding: 0 20px; border-radius: 18px; background: var(--bg); text-align: left; font-weight: 400; }
+.pair-card .icon { flex: none; color: var(--muted); }
+.pair-card-names { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.pair-card-label { flex: none; font-size: 14px; color: var(--muted); }

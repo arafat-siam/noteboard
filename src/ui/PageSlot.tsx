@@ -101,32 +101,29 @@ export const PageSlot = memo(function PageSlot(props: Props) {
   }, [page, pageId, registry]);
   useEffect(() => () => void registry.delete(pageId), [pageId, registry]);
 
-  if (!page) {
-    // Still loading (or not downloaded yet): keep the page's space so scrolling doesn't jump.
-    return (
-      <div className="page-slot" data-page-id={pageId}>
-        <div className="page-placeholder" style={{ width: (props.size?.width ?? PAGE_WIDTH) * props.scale, height: (props.size?.height ?? PAGE_HEIGHT) * props.scale }} />
-      </div>
-    );
-  }
-
+  // Loading or not downloaded yet: the page keeps its space, label included, so pages above never
+  // push the one being read.
   return (
     <div className="page-slot" data-page-id={pageId}>
-      <InkPage
-        page={page}
-        scale={props.scale}
-        settings={props.settings}
-        scroller={props.scroller}
-        dark={props.dark}
-        invertPdf={props.invertPdf}
-        onChange={props.onChange}
-        onFlatten={props.onFlatten}
-        onHoverHold={props.onHoverHold}
-        onRequestSelect={props.onRequestSelect}
-      />
+      {page ? (
+        <InkPage
+          page={page}
+          scale={props.scale}
+          settings={props.settings}
+          scroller={props.scroller}
+          dark={props.dark}
+          invertPdf={props.invertPdf}
+          onChange={props.onChange}
+          onFlatten={props.onFlatten}
+          onHoverHold={props.onHoverHold}
+          onRequestSelect={props.onRequestSelect}
+        />
+      ) : (
+        <div className="page-placeholder" style={{ width: (props.size?.width ?? PAGE_WIDTH) * props.scale, height: (props.size?.height ?? PAGE_HEIGHT) * props.scale }} />
+      )}
       {props.scale < 0.3 ? (
         // Zoomed far out: just the page number (tap it for the page options).
-        <button className="page-number-mini" onClick={() => props.onPageMenu(page)}>
+        <button className="page-number-mini" onClick={() => page && props.onPageMenu(page)}>
           {props.index + 1}
         </button>
       ) : (
@@ -134,7 +131,7 @@ export const PageSlot = memo(function PageSlot(props: Props) {
           <span>
             Page {props.index + 1} of {props.total}
           </span>
-          <button className="link" onClick={() => props.onPageMenu(page)}>
+          <button className="link" onClick={() => page && props.onPageMenu(page)}>
             Page options
           </button>
         </div>

@@ -20,6 +20,16 @@ export function setInkDark(value: boolean): boolean {
   return previous;
 }
 
+/** Draws for a page in night mode or not, whatever the rest of the screen shows (two notebooks side by side). */
+export function withInk<T>(night: boolean, draw: () => T): T {
+  const previous = setInkDark(night);
+  try {
+    return draw();
+  } finally {
+    dark = previous;
+  }
+}
+
 function hexToHsl(hex: string): [number, number, number] | null {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return null;
@@ -67,7 +77,7 @@ export function darkVariant(color: string): string {
   return out;
 }
 
-/** Ink colour as it should be drawn right now. */
-export function displayColor(color: string): string {
-  return dark ? darkVariant(color) : color;
+/** Ink colour as it should be drawn right now (or on a page known to be in night mode or not). */
+export function displayColor(color: string, night = dark): string {
+  return night ? darkVariant(color) : color;
 }

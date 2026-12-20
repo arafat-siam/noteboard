@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { createContext, useEffect, useState } from 'react';
 
 /**
  * Appearance: follow the iPad (Light / Dark set in Settings > Display & Brightness), or always
@@ -73,3 +73,6 @@ export function useAppIsDark(): boolean {
   }, []);
   return choice === 'dark' || (choice === 'system' && systemDark);
 }
+
+/** Whether the pages of the notebook around a component are in night mode. */
+export const NightPages = createContext(false);

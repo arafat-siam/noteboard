@@ -1,5 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { db } from '../db/db';
 import { renameItem } from '../db/library';
 import { addPage, applyStrokeChange, copyPagesTo, existingStrokes, setPageSize, deletePage, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
@@ -20,10 +20,9 @@ import { deferPageLayout, isControl, PAGE_ACTION, relayoutPages, type PageAction
 import { getClip, setClip } from '../ink/clipboard';
 import { readDropped, resolveDropped } from '../ink/images';
 import { exportNotebookPdf, exportPagePng, safeFilename, shareOrDownload } from '../export/exporters';
-import type { ToolKind, ToolSettings } from '../ink/InkPage';
+import type { ToolKind } from '../ink/InkPage';
 import { PageSlot } from './PageSlot';
 import { PAGE_WIDTH, type AddLink, type Page, type Stroke } from '../model/types';
-import { onPencilGesture } from '../pencil/bridge';
 import { CAREFUL_SCROLL_MS, hoveredWithin, isPalmSized, likelyPalm, moveSlop, PALM_GUARD_MS, notePen, penActiveWithin, pinchSlop, shouldRestoreView, SwipeGate, touchOwner } from '../ink/penState';
 import { diagnostics } from '../ink/diagnostics';
 import { sync } from '../sync/instance';
@@ -38,29 +37,20 @@ import { EditTemplateDialog, isEditableTemplate } from './EditTemplateDialog';
 import { addKeeper } from '../sync/keep';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
-import { QuickPalette } from './QuickPalette';
-import { ToolPalette, usePaletteLayout } from './ToolPalette';
+import type { EditorTools } from './useEditorTools';
+import { placeIn, rememberPlace } from './lastPlace';
 import { useEmptySpaceTap, useSlideAwayBar } from './useBarsAutoHide';
-import { activePresetId, readPresets, setActivePresetId, updatePreset, usePresets, writePresets } from '../ink/presets';
-import { toolbarOf } from '../ink/toolbar';
-import { CustomizeToolbar } from './CustomizeToolbar';
 import { Icon } from './Icon';
 import { EditorMenu, PagesButton, ZoomBadge } from './EditorBar';
 import { MenuButton, MenuItem, MenuSeparator } from './Menu';
 import { FindPanel } from './FindPanel';
 import { ZoomWindow } from './ZoomWindow';
 import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
-import { useAppIsDark } from './theme';
-import { GuideOverlay, toggleGuide } from './GuideOverlay';
+import { NightPages, useAppIsDark } from './theme';
 import { FOLLOW_LINK, FORM_ACTION, type FormAction, type FollowRequest } from '../ink/links';
-import { getGuide, onGuideChange, setGuide } from '../ink/guides';
-import { setInkDark } from '../ink/inkTheme';
 import { setNotebookSettings } from '../db/library';
 import { act } from './useLibrary';
 import type { NotebookSettings } from '../model/types';
-import { DEFAULT_POINTER, DEFAULT_SHAPE, DEFAULT_SLOTS, DEFAULT_TAPE, DEFAULT_TEXT, PEN_COLORS, type PenSlot } from '../ink/palette';
-import { isBrushKind } from '../ink/brushes';
-import { newId as makeId } from '../model/types';
 
 /** Whiteboard pages grow by this much when ink comes within GROW_MARGIN of an edge (page units). */
 const GROW_STEP = 600;
@@ -69,6 +59,11 @@ const GROW_MARGIN = 220;
 /** Zoom range: 5 % (see a whole notebook at once) to 400 %. */
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 4;
+
+/** A page's own box, loaded or not. */
+const PAGE = '.page-slot > :first-child';
+/** Just under the top of page 1 when the notebook is at its beginning (px from the top). */
+const TOP_SPOT = 80;
 
 /** A spot on a page (u, v: 0–1 across it) and where on screen it belongs. */
 interface ZoomSpot {
@@ -81,107 +76,94 @@ interface ZoomSpot {
   glide: boolean;
 }
 
-
-/** Puts a pen from the tray in hand: the drawing fields mirror the chosen slot. */
-function withSlot(s: ToolSettings, id: string): ToolSettings {
-  const slot = s.slots.find((x) => x.id === id) ?? s.slots[0];
-  if (!slot) return s;
-  return slot.kind === 'pen'
-    ? { ...s, activeSlot: slot.id, tool: 'pen', color: slot.color, penSize: slot.size, penBrush: isBrushKind(slot.brush) ? slot.brush : 'fountain', penStyle: slot.penStyle, penDash: slot.dash }
-    : { ...s, activeSlot: slot.id, tool: 'highlighter', highlighterColor: slot.color, highlighterSize: slot.size, highlighterStyle: slot.penStyle };
+/** What the screen can ask of an open notebook. */
+export interface SideHandle {
+  undo: () => void;
+  redo: () => void;
+  selectAll: () => void;
+  /** The divider is being dragged: the pages only stretch along, and are redrawn at the end. */
+  resizeStart: () => void;
+  resizeMove: () => void;
+  resizeEnd: () => void;
+}
+/** What an open notebook tells the screen. */
+export interface SideState {
+  /** Where the toolbar goes when this is the only notebook. */
+  body: HTMLElement | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Its Back button is shown. */
+  back: boolean;
+  dark: boolean;
+  scale: number;
+}
+/** One open notebook. With two side by side, the one touched last is active (keys, toolbar, links). */
+export interface Side {
+  key: string;
+  notebookId: string;
+  /** Open at this page (e.g. from a search result) instead of where the notebook was left. */
+  pageId?: string;
+  handle: { current: SideHandle | null };
+  isActive: () => boolean;
+  activate: () => void;
+  onState: (state: SideState) => void;
 }
 
-const ALL_TOOLS: ToolKind[] = ['pen', 'highlighter', 'eraser', 'lasso', 'laser', 'text', 'shape', 'tape'];
+/** How many sides show each notebook: "lock when closed" waits for the last one. */
+const openSides = new Map<string, number>();
+
 /**
- * Tools kept in hand across launches (pens are restored from their slot). Never the hand: the
- * Pencil would seem not to write.
+ * One open notebook: its pages, buttons and panels. The tools and the toolbar belong to the screen
+ * around it (NotebookScreen), which shows one notebook or two side by side.
  */
-const STICKY_TOOLS: ToolKind[] = ['eraser', 'lasso', 'laser', 'text', 'shape', 'tape'];
-
-const DEFAULT_SETTINGS: ToolSettings = withSlot(
-  {
-    tool: 'pen',
-    color: PEN_COLORS[0]!,
-    highlighterColor: '#ffe14d',
-    penSize: 2.5,
-    highlighterSize: 20,
-    eraserSize: 18,
-    penBrush: 'fountain',
-    eraserMode: 'stroke',
-    shapeSnap: true,
-    fingerDraws: false,
-    hoverPalette: true,
-    slots: DEFAULT_SLOTS,
-    activeSlot: DEFAULT_SLOTS[0]!.id,
-    text: DEFAULT_TEXT,
-    shape: DEFAULT_SHAPE,
-    tape: DEFAULT_TAPE,
-    pointer: DEFAULT_POINTER,
-  },
-  DEFAULT_SLOTS[0]!.id,
-);
-
-function loadSettings(): ToolSettings {
-  try {
-    const saved = JSON.parse(localStorage.getItem('noteboard.tools') ?? '{}') as Partial<ToolSettings>;
-    const merged: ToolSettings = {
-      ...DEFAULT_SETTINGS,
-      ...saved,
-      // Settings saved by older versions lack the newer tools: fill in their defaults.
-      text: { ...DEFAULT_TEXT, ...saved.text },
-      shape: { ...DEFAULT_SHAPE, ...saved.shape },
-      tape: { ...DEFAULT_TAPE, ...saved.tape },
-      pointer: { ...DEFAULT_POINTER, ...saved.pointer },
-    };
-    if (!Array.isArray(saved.slots) || !saved.slots.length) merged.slots = DEFAULT_SLOTS;
-    if (!ALL_TOOLS.includes(merged.tool)) merged.tool = 'pen';
-    // Keep using the eraser/lasso/… if that was in hand; otherwise restore the pen in hand.
-    return STICKY_TOOLS.includes(merged.tool)
-      ? { ...withSlot(merged, merged.activeSlot), tool: merged.tool }
-      : withSlot(merged, merged.activeSlot);
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-}
-
-export function NotebookEditor({
-  notebookId,
-  initialPageId,
+export const NotebookEditor = memo(function NotebookEditor({
+  side,
+  tools,
+  bars,
+  split,
   onClose,
   onOpenNotebook,
+  onBeside,
 }: {
-  notebookId: string;
-  /** Open at this page (e.g. from a search result). */
-  initialPageId?: string;
+  side: Side;
+  tools: EditorTools;
+  /** Where the toolbar is (as classes for this notebook's area), and hiding the bars by tapping. */
+  bars: { classes: string; tapHides: boolean; hidden: boolean; toggle: () => void };
+  /** Side by side: is this the left or top one? */
+  split: 'first' | 'second' | null;
+  /** Back to the library, or close the second side. */
   onClose: () => void;
   /** Follow a link to another notebook. */
-  onOpenNotebook?: (id: string) => void;
+  onOpenNotebook: (side: Side, id: string) => void;
+  /** Open side by side (missing where it is not possible). */
+  onBeside?: () => void;
 }) {
+  const { notebookId, pageId: initialPageId } = side;
+  const { settings, update, selectTool, requestSelect, openPalette } = tools;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const notebook = useLiveQuery(() => db.items.get(notebookId), [notebookId]);
   // Only the notebook's page list is watched here; each page loads itself (see PageSlot).
   const pageIds = notebook?.kind === 'notebook' ? notebook.pageIds : [];
   const pagesById = useRef(new Map<string, Page>()).current;
 
-  const [settings, setSettings] = useState<ToolSettings>(loadSettings);
-  const [paletteLayout, setPaletteLayout] = usePaletteLayout();
   const appDark = useAppIsDark();
-  const [guideKind, setGuideKind] = useState(() => getGuide()?.kind ?? null);
-  useEffect(() => onGuideChange(() => setGuideKind(getGuide()?.kind ?? null)), []);
-  // The ruler is put away when leaving the notebook.
-  useEffect(() => () => setGuide(null), []);
-  // Leaving the editor: thumbnails and exports elsewhere draw in normal colours again.
-  useEffect(() => () => void setInkDark(false), []);
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const previousTool = useRef<ToolKind>('pen');
   const [zoom, setZoom] = useState(1);
-  const [containerWidth, setContainerWidth] = useState(800);
+  /** 0 until the scroll area has been measured. */
+  const [containerWidth, setContainerWidth] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [, setUnlockTick] = useState(0);
   // Closing a "lock when closed" notebook locks it again.
   const notebookRef = useRef(notebook);
   notebookRef.current = notebook;
-  useEffect(() => () => notebookClosed(notebookRef.current?.kind === 'notebook' ? notebookRef.current : undefined), []);
+  useEffect(() => {
+    openSides.set(notebookId, (openSides.get(notebookId) ?? 0) + 1);
+    return () => {
+      const left = openSides.get(notebookId)! - 1;
+      openSides.set(notebookId, left);
+      if (!left) notebookClosed(notebookRef.current?.kind === 'notebook' ? notebookRef.current : undefined);
+    };
+  }, [notebookId]);
   const [pageMenu, setPageMenu] = useState<Page | null>(null);
   const [sizingPage, setSizingPage] = useState<Page | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -198,7 +180,7 @@ export function NotebookEditor({
     setPresenting({ tool: settings.tool });
     setFindOpen(false);
     setStudyPanel(null);
-    setSettings((s) => ({ ...s, tool: 'laser' }));
+    selectTool('laser');
     void document.documentElement.requestFullscreen?.().catch(() => undefined);
   };
   const stopPresenting = () => {
@@ -225,10 +207,6 @@ export function NotebookEditor({
   /** The export dialog (with pages picked in the page manager, if any). */
   const [exporting, setExporting] = useState<{ picked?: string[] } | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(diagnostics.enabled);
-  const [palette, setPalette] = useState<{ x: number; y: number } | null>(null);
-  const openPalette = useCallback((x: number, y: number) => setPalette({ x, y }), []);
-  const closePalette = useCallback(() => setPalette(null), []);
-  const requestSelect = useCallback(() => setSettings((s) => (s.tool === 'lasso' ? s : { ...s, tool: 'lasso' })), []);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // The scroll area only exists after the notebook has loaded, so effects must re-run when it
   // appears (a plain ref read on mount would be null and gestures would never attach).
@@ -241,156 +219,10 @@ export function NotebookEditor({
 
   // Optional (toolbar settings): a finger tap on empty space hides the top bar and shrinks the
   // tools to the pen button; the next tap, or the pen button, brings them back.
-  const tapHidesBars = !!paletteLayout.tapHidesBars;
-  const [barsHiddenState, setBarsHidden] = useState(false);
-  const barsHidden = tapHidesBars && barsHiddenState;
+  const barsHidden = bars.hidden;
   const topBarRef = useRef<HTMLElement>(null);
-  useEmptySpaceTap(tapHidesBars && !settings.fingerDraws, scrollRef, () => setBarsHidden((h) => !h));
+  useEmptySpaceTap(bars.tapHides && !settings.fingerDraws, scrollRef, bars.toggle);
   useSlideAwayBar(barsHidden, topBarRef);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('noteboard.tools', JSON.stringify(settings));
-    } catch {
-      /* ignore */
-    }
-  }, [settings]);
-
-  // ---- Toolbar presets: the pens in the tray belong to the preset in hand -------------------
-  const presetState = usePresets();
-  const [presetId, setPresetId] = useState<string | null>(activePresetId);
-  /** Slots this device last saved into the preset (so our own write isn't applied back). */
-  const lastPresetWrite = useRef<string | null>(null);
-  const creatingPreset = useRef(false);
-  const [presetDialog, setPresetDialog] = useState<null | { kind: 'new' } | { kind: 'rename'; id: string }>(null);
-  const applySlots = (slots: PenSlot[]) =>
-    setSettings((s) => withSlot({ ...s, slots }, slots.some((x) => x.id === s.activeSlot) ? s.activeSlot : slots[0]!.id));
-  useEffect(() => {
-    if (!presetState) return;
-    if (!presetState.presets.length) {
-      // First run: the current tray becomes the "Default" preset (once, while the save lands).
-      if (creatingPreset.current) return;
-      creatingPreset.current = true;
-      const id = makeId();
-      const now = Date.now();
-      lastPresetWrite.current = JSON.stringify(settings.slots);
-      void writePresets({ ...presetState, presets: [{ id, name: 'Default', slots: settings.slots, updatedAt: now }], defaultId: id, defaultAt: now }).then(() => sync.syncSoon());
-      setActivePresetId(id);
-      setPresetId(id);
-      return;
-    }
-    const current =
-      presetState.presets.find((x) => x.id === presetId) ??
-      presetState.presets.find((x) => x.id === presetState.defaultId) ??
-      presetState.presets[0]!;
-    if (current.id !== presetId) {
-      setActivePresetId(current.id);
-      setPresetId(current.id);
-    }
-    // Changed on another device (or switched): put its pens in the tray.
-    const incoming = JSON.stringify(current.slots);
-    if (incoming !== lastPresetWrite.current && incoming !== JSON.stringify(settings.slots) && current.slots.length) {
-      lastPresetWrite.current = incoming;
-      applySlots(current.slots);
-    } else if (incoming === JSON.stringify(settings.slots)) lastPresetWrite.current = incoming; // known: not news when another part of the preset changes
-  }, [presetState, presetId]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Pens edited in the tray are saved into the preset in hand.
-  useEffect(() => {
-    if (!presetState || !presetId) return;
-    const json = JSON.stringify(settings.slots);
-    const current = presetState.presets.find((x) => x.id === presetId);
-    if (!current || JSON.stringify(current.slots) === json) return;
-    const timer = window.setTimeout(() => {
-      lastPresetWrite.current = json;
-      void updatePreset(presetId, { slots: settings.slots }).then(() => sync.syncSoon());
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [settings.slots, presetId]); // eslint-disable-line react-hooks/exhaustive-deps
-  const presetActions = {
-    switchTo: (id: string) => {
-      const target = presetState?.presets.find((x) => x.id === id);
-      if (!target) return;
-      lastPresetWrite.current = JSON.stringify(target.slots);
-      setActivePresetId(id);
-      setPresetId(id);
-      applySlots(target.slots);
-    },
-    create: () => setPresetDialog({ kind: 'new' }),
-    rename: (id: string) => setPresetDialog({ kind: 'rename', id }),
-    setDefault: (id: string) =>
-      void readPresets()
-        .then((st) => writePresets({ ...st, defaultId: id, defaultAt: Date.now() }))
-        .then(() => sync.syncSoon()),
-    remove: (id: string) => {
-      const target = presetState?.presets.find((x) => x.id === id);
-      if (!target || (presetState?.presets.length ?? 0) <= 1) return;
-      if (!confirm(`Delete the preset “${target.name}”? The pens in it will be removed from this toolbar preset.`)) return;
-      void readPresets()
-        .then((st) => {
-          const presets = st.presets.filter((x) => x.id !== id);
-          return writePresets({ ...st, presets, deletedIds: [...st.deletedIds, id], defaultId: st.defaultId === id ? presets[0]!.id : st.defaultId, defaultAt: st.defaultId === id ? Date.now() : st.defaultAt });
-        })
-        .then(() => sync.syncSoon());
-    },
-  };
-
-  const preset = presetState?.presets.find((x) => x.id === presetId);
-  const [customizing, setCustomizing] = useState(false);
-
-  const update = (patch: Partial<ToolSettings>) => setSettings((s) => ({ ...s, ...patch }));
-  const selectTool = useCallback((tool: ToolKind) => {
-    if (tool === 'pen' || tool === 'highlighter') {
-      setSettings((s) => withSlot(s, s.slots.find((x) => x.kind === tool)?.id ?? s.activeSlot));
-      return;
-    }
-    setSettings((s) => ({ ...s, tool }));
-  }, []);
-  const selectSlot = useCallback((id: string) => setSettings((s) => withSlot(s, id)), []);
-  const updateSlot = useCallback(
-    (patch: Partial<PenSlot>) =>
-      setSettings((s) => withSlot({ ...s, slots: s.slots.map((x) => (x.id === s.activeSlot ? { ...x, ...patch } : x)) }, s.activeSlot)),
-    [],
-  );
-  const addSlot = useCallback(() => {
-    // A new pen starts as a copy of the one in hand, ready for a different colour or size.
-    const id = makeId();
-    setSettings((s) => {
-      const base = s.slots.find((x) => x.id === s.activeSlot) ?? DEFAULT_SLOTS[0]!;
-      const index = s.slots.findIndex((x) => x.id === base.id);
-      const slots = [...s.slots];
-      slots.splice(index + 1, 0, { ...base, id });
-      return withSlot({ ...s, slots }, id);
-    });
-  }, []);
-  /** Drag to reorder: the tray (and the hover palette) use this order; it's saved in the preset. */
-  const moveSlot = useCallback((id: string, toIndex: number) => {
-    setSettings((s) => {
-      const from = s.slots.findIndex((x) => x.id === id);
-      if (from < 0) return s;
-      const slots = [...s.slots];
-      const [moved] = slots.splice(from, 1);
-      slots.splice(Math.max(0, Math.min(slots.length, toIndex)), 0, moved!);
-      return { ...s, slots };
-    });
-  }, []);
-  const removeSlot = useCallback((id: string) => {
-    setSettings((s) => {
-      if (s.slots.length <= 1) return s;
-      const index = s.slots.findIndex((x) => x.id === id);
-      const slots = s.slots.filter((x) => x.id !== id);
-      const next = slots[Math.max(0, index - 1)]!;
-      return withSlot({ ...s, slots }, next.id);
-    });
-  }, []);
-
-  useLayoutEffect(() => {
-    const el = scrollEl;
-    if (!el) return;
-    setContainerWidth(el.clientWidth || 800);
-    const observer = new ResizeObserver(([entry]) => setContainerWidth(entry?.contentRect.width ?? 800));
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [scrollEl]);
 
   // Page sizes (small records, no ink). As one string, so saving ink doesn't re-render the editor.
   const sizeKey = useLiveQuery(
@@ -407,7 +239,8 @@ export function NotebookEditor({
     return map;
   }, [sizeKey]);
   const widest = Math.max(PAGE_WIDTH, ...pageIds.map((id) => pageSizes.get(id)?.width ?? PAGE_WIDTH));
-  const fitScale = Math.min((containerWidth - 32) / widest, 1.6);
+  const fit = (width: number) => Math.min((width - 32) / widest, 1.6);
+  const fitScale = fit(containerWidth || 800);
   const scale = Math.max(0.01, fitScale * zoom);
 
   // ---- Editing & undo ----------------------------------------------------------------
@@ -465,46 +298,6 @@ export function NotebookEditor({
   const undo = useCallback(() => void history.undo().catch(ignore), [history]);
   const redo = useCallback(() => void history.redo().catch(ignore), [history]);
 
-  // ---- Keyboard, Pencil gestures --------------------------------------------------------
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // Typing into a text box, field or menu is not a shortcut.
-      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-      } else if (!mod) {
-        const map: Record<string, ToolKind> = { p: 'pen', h: 'highlighter', e: 'eraser', l: 'lasso', k: 'laser', t: 'text', s: 'shape', a: 'tape', g: 'hand' };
-        const tool = map[e.key.toLowerCase()];
-        if (tool) selectTool(tool);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    // Pencil gestures forwarded by the Noteboard Shell app (web pages can't receive them).
-    const offPencil = onPencilGesture(({ gesture, point }) => {
-      if (gesture === 'doubleTap') {
-        // Like Apple Notes: double-tap flips between the current tool and the eraser.
-        const current = settingsRef.current.tool;
-        if (current === 'eraser') {
-          if (previousTool.current === 'lasso' || previousTool.current === 'hand') selectTool(previousTool.current);
-          else selectSlot(settingsRef.current.activeSlot);
-        } else {
-          previousTool.current = current;
-          selectTool('eraser');
-        }
-      } else {
-        // Squeeze (Pencil Pro): open the quick palette right under the Pencil tip.
-        setPalette(point ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 });
-      }
-    });
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      offPencil();
-    };
-  }, [undo, redo, selectTool, selectSlot]);
-
   // ---- Fingers: scroll with momentum, pinch to zoom, two/three-finger tap = undo/redo -------
   // One plain finger is scrolled by the iPad itself (`data-pan="system"`), which stays smooth
   // while the app is busy. Whenever the Pencil hovers, writes or has just lifted, the area goes
@@ -525,7 +318,7 @@ export function NotebookEditor({
   const spotAt = (x: number, y: number, glide: boolean): ZoomSpot | null => {
     let spot: ZoomSpot | null = null;
     let best = Infinity;
-    pagesWrapRef.current?.querySelectorAll<HTMLElement>('.ink-page').forEach((p, page) => {
+    pagesWrapRef.current?.querySelectorAll<HTMLElement>(PAGE).forEach((p, page) => {
       const r = p.getBoundingClientRect();
       const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
       if (d >= best) return;
@@ -539,7 +332,7 @@ export function NotebookEditor({
     const wrap = pagesWrapRef.current;
     const el = scrollRef.current;
     if (wrap) wrap.style.transform = wrap.style.willChange = '';
-    const pageEl = wrap?.querySelectorAll<HTMLElement>('.ink-page')[target.page];
+    const pageEl = wrap?.querySelectorAll<HTMLElement>(PAGE)[target.page];
     if (!wrap || !el || !pageEl) return;
     const off = () => {
       const r = pageEl.getBoundingClientRect();
@@ -567,19 +360,159 @@ export function NotebookEditor({
     const r = el.getBoundingClientRect();
     glideRef.current?.cancel();
     pendingZoomScroll.current = spotAt(r.left + el.clientWidth / 2, r.top + el.clientHeight / 2, false);
-    if (pendingZoomScroll.current) deferPageLayout();
+    if (pendingZoomScroll.current) deferPageLayout(el);
     setZoom(next);
   };
   useLayoutEffect(() => {
     const target = pendingZoomScroll.current;
-    if (!target) return;
+    if (!target || !scrollRef.current) return;
     pendingZoomScroll.current = null;
     // Same frame as the re-render at the new zoom: drop the temporary scale and scroll so the
     // same spot of the same page is under the fingers again — no jump, no shake.
     restoreSpotRef.current(target);
     // Pages stretch their picture to the new zoom now, and redraw it sharply one by one.
-    relayoutPages();
-  }, [zoom]);
+    relayoutPages(scrollRef.current);
+  }, [zoom, containerWidth]);
+
+  // ---- Another size: the divider is dragged, or the iPad turned. What was read stays in view. --
+  /** The spot to keep: the middle of the area (which was `height` high), or the top of page 1. */
+  const spotToKeep = (el: HTMLElement, height: number) => {
+    const r = el.getBoundingClientRect();
+    const top = el.scrollTop < 120;
+    const spot = spotAt(r.left + el.clientWidth / 2, r.top + (top ? TOP_SPOT : height / 2), true);
+    return spot && { spot, top };
+  };
+  /** That spot, at its place in the area as it is now. */
+  const keptSpot = (el: HTMLElement, kept: { spot: ZoomSpot; top: boolean }): ZoomSpot => {
+    const r = el.getBoundingClientRect();
+    return { ...kept.spot, x: r.left + el.clientWidth / 2, y: r.top + (kept.top ? TOP_SPOT : el.clientHeight / 2) };
+  };
+  const resizing = useRef<{ kept: { spot: ZoomSpot; top: boolean } | null; width: number; coveredAt: number } | null>(null);
+  const resize = {
+    start: () => {
+      const el = scrollRef.current;
+      if (!el) return;
+      glideRef.current?.cancel();
+      resizing.current = { kept: spotToKeep(el, el.clientHeight), width: el.clientWidth, coveredAt: 0 };
+    },
+    move: () => {
+      const el = scrollRef.current;
+      const wrap = pagesWrapRef.current;
+      const r = resizing.current;
+      if (!el || !wrap || !r?.kept) return;
+      setPinching(true);
+      const now = performance.now();
+      if (now - r.coveredAt > 90) {
+        r.coveredAt = now;
+        window.dispatchEvent(new CustomEvent(PINCH, { detail: el })); // pages coming into view
+      }
+      // One above the other: only the height changes, the pages stay as they are.
+      if (el.clientWidth === r.width) return;
+      const size = `scale(${fit(el.clientWidth) / fitScale})`;
+      wrap.style.willChange = 'transform';
+      wrap.style.transformOrigin = '0 0';
+      wrap.style.transform = size;
+      const page = wrap.querySelectorAll<HTMLElement>(PAGE)[r.kept.spot.page]?.getBoundingClientRect();
+      if (!page) return;
+      const to = keptSpot(el, r.kept);
+      wrap.style.transform = `translate(${to.x - page.left - to.u * page.width}px, ${to.y - page.top - to.v * page.height}px) ${size}`;
+    },
+    end: () => {
+      const el = scrollRef.current;
+      const r = resizing.current;
+      resizing.current = null;
+      setPinching(false);
+      if (!el || !r?.kept) return;
+      const target = keptSpot(el, r.kept);
+      if (el.clientWidth === containerWidth) {
+        if (pagesWrapRef.current?.style.transform) restoreSpot(target);
+        relayoutPages(el);
+        return;
+      }
+      pendingZoomScroll.current = target;
+      deferPageLayout(el);
+      setContainerWidth(el.clientWidth);
+    },
+    /** Any other change of size. */
+    observed: (heightBefore: number) => {
+      const el = scrollRef.current;
+      if (!el?.clientWidth || resizing.current || el.clientWidth === containerWidth) return;
+      const kept = containerWidth && placed.current ? spotToKeep(el, heightBefore) : null;
+      if (kept) {
+        pendingZoomScroll.current = { ...keptSpot(el, kept), glide: false };
+        deferPageLayout(el);
+      }
+      setContainerWidth(el.clientWidth);
+    },
+  };
+  const resizeRef = useRef(resize);
+  resizeRef.current = resize;
+  useLayoutEffect(() => {
+    const el = scrollEl;
+    if (!el) return;
+    resizeRef.current.observed(el.clientHeight);
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      resizeRef.current.observed(height);
+      height = el.clientHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollEl]);
+
+  // ---- Opens where it was left (this device remembers), or at the page asked for ----
+  const placed = useRef(false);
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const el = scrollEl;
+    // The place can only be found once the size of every page is known.
+    if (placed.current || !el || !containerWidth || sizeKey === undefined) return;
+    setReady(true);
+    if (!pageIds.length) return;
+    placed.current = true;
+    const pages = el.querySelectorAll<HTMLElement>('.page-slot');
+    const asked = initialPageId ? pages[pageIds.indexOf(initialPageId)] : undefined;
+    const place = initialPageId ? null : placeIn(notebookId, pageIds);
+    const page = place && pages[place.index]?.firstElementChild?.getBoundingClientRect();
+    if (asked) asked.scrollIntoView({ block: 'start' });
+    else if (place && page) el.scrollTop += page.top + place.v * page.height - el.getBoundingClientRect().top - el.clientHeight / 2;
+  }, [scrollEl, containerWidth, sizeKey, pageIds.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const notePlace = () => {
+    const el = scrollRef.current;
+    if (!el?.isConnected || !placed.current || resizing.current) return;
+    const r = el.getBoundingClientRect();
+    const spot = spotAt(r.left + el.clientWidth / 2, r.top + el.clientHeight / 2, false);
+    const pageId = spot && pageIds[spot.page];
+    if (pageId) rememberPlace(notebookId, { pageId, index: spot.page, v: spot.v });
+  };
+  const notePlaceRef = useRef(notePlace);
+  notePlaceRef.current = notePlace;
+  // A layout effect: when the notebook closes, its pages are still there to be measured.
+  useLayoutEffect(() => {
+    const el = scrollEl;
+    if (!el) return;
+    let timer = 0;
+    const note = () => {
+      if (!timer) return;
+      window.clearTimeout(timer);
+      timer = 0;
+      notePlaceRef.current();
+    };
+    // Only once the pages rest: nothing is measured or stored while they move.
+    const onScroll = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(note, 300);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('pagehide', note);
+    document.addEventListener('visibilitychange', note);
+    return () => {
+      note();
+      el.removeEventListener('scroll', onScroll);
+      window.removeEventListener('pagehide', note);
+      document.removeEventListener('visibilitychange', note);
+    };
+  }, [scrollEl]);
   useEffect(() => {
     const el = scrollEl;
     if (!el) return;
@@ -617,7 +550,7 @@ export function NotebookEditor({
       const now = performance.now();
       if (pinch.moving && now - coveredAt > 90) {
         coveredAt = now;
-        window.dispatchEvent(new Event(PINCH));
+        window.dispatchEvent(new CustomEvent(PINCH, { detail: el }));
       }
     };
     const dropPinch = () => {
@@ -726,7 +659,7 @@ export function NotebookEditor({
       // Keep the spot between the fingers in place after re-rendering sharply at the new zoom.
       // The scale transform stays on until that re-render is laid out (layout effect above).
       pendingZoomScroll.current = spot;
-      deferPageLayout();
+      deferPageLayout(el);
       setPinching(false);
       setZoom(current);
     };
@@ -762,34 +695,45 @@ export function NotebookEditor({
       else pan = null;
     };
 
+    /** The Pencil landed, here or on the other side: any finger gesture still going stops. */
+    const penLands = () => {
+      penNear();
+      // If it was the palm landing just before the Pencil, its small nudge is undone; a finished
+      // scroll stays where it is.
+      const restore =
+        before &&
+        shouldRestoreView({
+          touching: Math.max(fingers.size, onGlass),
+          ageMs: performance.now() - before.at,
+          scrolledPx: Math.hypot(el.scrollLeft - before.left, el.scrollTop - before.top),
+          zoomed: Math.abs(zoomRef.current - before.zoom) > 0.001,
+        });
+      fingers.clear();
+      adopted = false;
+      pan = null;
+      stopInertia();
+      tap = null;
+      if (pinch) dropPinch();
+      if (restore && before) {
+        el.scrollLeft = before.left;
+        el.scrollTop = before.top;
+      }
+      before = null;
+    };
+    // The Pencil on the other side of a split screen counts here too: the hand may rest on this one.
+    const onPenAnywhere = (e: PointerEvent) => {
+      if (e.pointerType !== 'pen' || el.contains(e.target as Node)) return;
+      if (e.type === 'pointerdown' && (e.target as Element | null)?.closest?.('.pages-scroll')) penLands();
+      else penNear();
+    };
+
     const onDown = (e: PointerEvent) => {
       // Touching a menu or slider on the page is not a scroll or the palm.
       if (isControl(e.target)) return;
       const hand = settingsRef.current.tool === 'hand';
       if (hand && e.pointerType === 'mouse' && e.button === 0) startGrab(e);
       if (e.pointerType === 'pen') {
-        penNear();
-        // The Pencil wins: any finger gesture still going stops. If it was the palm landing just
-        // before the Pencil, its small nudge is undone; a finished scroll stays where it is.
-        const restore =
-          before &&
-          shouldRestoreView({
-            touching: Math.max(fingers.size, onGlass),
-            ageMs: performance.now() - before.at,
-            scrolledPx: Math.hypot(el.scrollLeft - before.left, el.scrollTop - before.top),
-            zoomed: Math.abs(zoomRef.current - before.zoom) > 0.001,
-          });
-        fingers.clear();
-        adopted = false;
-        pan = null;
-        stopInertia();
-        tap = null;
-        if (pinch) dropPinch();
-        if (restore && before) {
-          el.scrollLeft = before.left;
-          el.scrollTop = before.top;
-        }
-        before = null;
+        penLands();
         if (hand) startGrab(e);
         return;
       }
@@ -999,6 +943,8 @@ export function NotebookEditor({
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd);
     el.addEventListener('touchcancel', onTouchEnd);
+    window.addEventListener('pointerdown', onPenAnywhere, true);
+    window.addEventListener('pointermove', onPenAnywhere, true);
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
@@ -1008,6 +954,8 @@ export function NotebookEditor({
       endGrab();
       if (pinchFrame != null) cancelAnimationFrame(pinchFrame);
       setPinching(false);
+      window.removeEventListener('pointerdown', onPenAnywhere, true);
+      window.removeEventListener('pointermove', onPenAnywhere, true);
       el.removeEventListener('pointerdown', onDown);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
@@ -1033,9 +981,9 @@ export function NotebookEditor({
     });
     return pageIds[Math.min(best, pageIds.length - 1)];
   };
-  const pageAction = (detail: Omit<PageAction, 'pageId'>) => {
+  const pageAction = (detail: Omit<PageAction, 'pageId' | 'scroller'>) => {
     const pageId = visiblePageId();
-    if (pageId) window.dispatchEvent(new CustomEvent<PageAction>(PAGE_ACTION, { detail: { ...detail, pageId } }));
+    if (pageId) window.dispatchEvent(new CustomEvent<PageAction>(PAGE_ACTION, { detail: { ...detail, pageId, scroller: scrollRef.current } }));
   };
   const pageActionRef = useRef(pageAction);
   pageActionRef.current = pageAction;
@@ -1045,7 +993,7 @@ export function NotebookEditor({
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest?.('input, textarea, [contenteditable="true"]')) return;
+      if (!side.isActive() || target?.closest?.('input, textarea, [contenteditable="true"]')) return;
       const dropped = readDropped(e.clipboardData);
       if (!dropped.files.length && !dropped.urls.length && getClip()?.kind !== 'ink') return;
       e.preventDefault();
@@ -1057,7 +1005,7 @@ export function NotebookEditor({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, []);
+  }, [side]);
 
   // ---- Links: follow them, with a Back button to where you were ----
   const [backStack, setBackStack] = useState<number[]>([]);
@@ -1098,7 +1046,7 @@ export function NotebookEditor({
       return;
     }
     if (request.kind === 'notebook') {
-      onOpenNotebook?.(request.notebookId);
+      onOpenNotebook(side, request.notebookId);
       return;
     }
     if (request.kind === 'add') {
@@ -1124,10 +1072,10 @@ export function NotebookEditor({
     })();
   };
   useEffect(() => {
-    const on = (e: Event) => followRef.current((e as CustomEvent<FollowRequest>).detail);
+    const on = (e: Event) => side.isActive() && followRef.current((e as CustomEvent<FollowRequest>).detail);
     window.addEventListener(FOLLOW_LINK, on);
     return () => window.removeEventListener(FOLLOW_LINK, on);
-  }, []);
+  }, [side]);
   // ---- Templates: rename or delete a row, change the headings ----
   const [editingTemplate, setEditingTemplate] = useState<Page | null>(null);
   const [renamingRow, setRenamingRow] = useState<{ pageId: string; index: number; name: string } | null>(null);
@@ -1169,10 +1117,10 @@ export function NotebookEditor({
   const onFormActionRef = useRef(onFormAction);
   onFormActionRef.current = onFormAction;
   useEffect(() => {
-    const on = (e: Event) => void onFormActionRef.current((e as CustomEvent<FormAction>).detail);
+    const on = (e: Event) => side.isActive() && void onFormActionRef.current((e as CustomEvent<FormAction>).detail);
     window.addEventListener(FORM_ACTION, on);
     return () => window.removeEventListener(FORM_ACTION, on);
-  }, []);
+  }, [side]);
   const saveHeadings = async (pageId: string, headings: WantedHeading[], everywhere: boolean) => {
     const page = await loadPage(db, pageId); // as it is now
     const kind = page && headingKind(page.strokes);
@@ -1193,14 +1141,6 @@ export function NotebookEditor({
     if (top !== undefined && scrollRef.current) scrollRef.current.scrollTop = top;
   };
 
-  // Opened from a search result: go to that page once the pages are laid out.
-  const openedAt = useRef(false);
-  useEffect(() => {
-    if (openedAt.current || !initialPageId || !pageIds.includes(initialPageId)) return;
-    openedAt.current = true;
-    window.setTimeout(() => openPage(initialPageId), 120);
-  }, [pageIds.length]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const openPage = (pageId: string) => {
     setPagesOpen(false);
     requestAnimationFrame(() => {
@@ -1209,6 +1149,15 @@ export function NotebookEditor({
       slot?.scrollIntoView({ block: 'start' });
     });
   };
+
+  // Night mode: the notebook's own choice, or follow the app's appearance.
+  const pageTheme = notebook?.kind === 'notebook' ? notebook.pageTheme : undefined;
+  const darkPages = pageTheme ? pageTheme === 'dark' : appDark;
+
+  side.handle.current = { undo, redo, selectAll: () => pageAction({ action: 'selectAll', files: [] }), resizeStart: resize.start, resizeMove: resize.move, resizeEnd: resize.end };
+  const [body, setBody] = useState<HTMLElement | null>(null);
+  const backShown = backStack.length > 0;
+  useLayoutEffect(() => side.onState({ body, canUndo, canRedo, back: backShown, dark: darkPages, scale }), [side, body, canUndo, canRedo, backShown, darkPages, scale]);
 
   if (notebook === undefined) return <div className="loading">Loading…</div>;
   if (!notebook || notebook.kind !== 'notebook' || notebook.deleted) {
@@ -1223,9 +1172,6 @@ export function NotebookEditor({
     return <UnlockNotebook notebook={notebook} inline onUnlocked={() => setUnlockTick((n) => n + 1)} onCancel={onClose} />;
   }
 
-  // Night mode: the notebook's own choice, or follow the app's appearance.
-  const darkPages = notebook.pageTheme ? notebook.pageTheme === 'dark' : appDark;
-  setInkDark(darkPages); // read while pages draw (idempotent)
   const clip = getClip();
   const copiedPages = clip?.kind === 'pages' ? clip.pages : [];
   const setPageLook = (patch: NotebookSettings) => void act(() => setNotebookSettings(db, notebook.id, patch));
@@ -1241,8 +1187,11 @@ export function NotebookEditor({
     if (page) await shareOrDownload(await exportPagePng(page), `${safeFilename(notebook.name)} p${index + 1}.png`);
   };
 
+  // A side is narrower than the screen, so it goes by its own width.
+  const narrow = split && containerWidth ? (containerWidth < 470 ? ' side-narrow side-tiny' : containerWidth < 700 ? ' side-narrow' : '') : '';
   return (
-    <div className={`editor${presenting ? ' presenting' : ''}`}>
+    <NightPages.Provider value={darkPages}>
+    <div className={`editor${presenting ? ' presenting' : ''}${narrow}`} style={split ? ({ '--side-width': `${containerWidth}px` } as CSSProperties) : undefined}>
       {presenting && (
         <div className="present-bar" role="toolbar" aria-label="Presentation">
           <button className="header-icon" aria-label="Previous page" onClick={() => stepPage(-1)}>
@@ -1266,13 +1215,20 @@ export function NotebookEditor({
       {/* Small groups floating over the pages: the bar itself lets touches through. */}
       <header className="editor-top" ref={topBarRef}>
         <div className="top-group top-left">
-          <button className="top-pill top-button" onClick={onClose} aria-label="Back to library" title="Library">
-            <Icon name="chevronLeft" size={24} />
-          </button>
+          {split === 'second' ? (
+            <button className="top-pill top-button" onClick={onClose} aria-label="Close this side" title="Close this side">
+              <Icon name="close" size={22} />
+            </button>
+          ) : (
+            <button className="top-pill top-button" onClick={onClose} aria-label="Back to library" title="Library">
+              <Icon name="chevronLeft" size={24} />
+            </button>
+          )}
           <PagesButton
             name={notebook.name}
             pageIds={pageIds}
             scroller={scrollEl}
+            ready={ready}
             currentPageId={visiblePageId}
             onOpenPage={openPage}
             onAllPages={() => setPagesOpen(true)}
@@ -1349,7 +1305,8 @@ export function NotebookEditor({
                   onFind={() => setFindOpen(true)}
                   onRecord={() => setRecordingsOpen(true)}
                   onZoomWindow={() => setZoomPage((z) => (z ? null : visiblePageId() ?? null))}
-                  onPresent={startPresenting}
+                  onPresent={split ? undefined : startPresenting}
+                  onBeside={onBeside}
                   onBookmark={() => addBookmark(notebook, visiblePageId())}
                   templatePage={async () => {
                     const id = visiblePageId();
@@ -1423,35 +1380,8 @@ export function NotebookEditor({
         />
       </header>
 
-      <div className={`editor-body palette-${barsHidden ? 'floating' : paletteLayout.style} palette-${paletteLayout.side}`}>
-      <ToolPalette
-        settings={settings}
-        update={update}
-        selectTool={selectTool}
-        selectSlot={selectSlot}
-        updateSlot={updateSlot}
-        addSlot={addSlot}
-        removeSlot={removeSlot}
-        moveSlot={moveSlot}
-        toolbar={toolbarOf(preset?.toolbar)}
-        onCustomize={() => setCustomizing(true)}
-        quickColors={preset?.quickColors}
-        onQuickColors={(quickColors) => presetId && void updatePreset(presetId, { quickColors }).then(() => sync.syncSoon())}
-        history={{ undo, redo, canUndo, canRedo }}
-        guide={guideKind}
-        onGuide={toggleGuide}
-        layout={paletteLayout}
-        setLayout={setPaletteLayout}
-        onSelectAll={() => pageAction({ action: 'selectAll', files: [] })}
-        barsHidden={barsHidden}
-        backShown={backStack.length > 0}
-        presets={presetState?.presets ?? []}
-        presetId={presetId}
-        defaultPresetId={presetState?.defaultId ?? null}
-        presetActions={presetActions}
-        onShowBars={() => setBarsHidden(false)}
-      />
-
+      {/* With one notebook the toolbar is placed in here (NotebookScreen). */}
+      <div className={`editor-body ${bars.classes}`} ref={setBody}>
       <div
         className={`pages-scroll${settings.tool === 'hand' ? ' hand' : ''}`}
         ref={attachScroll}
@@ -1469,7 +1399,7 @@ export function NotebookEditor({
           });
         }}
       >
-        <div className="pages" ref={pagesWrapRef}>
+        <div className="pages" ref={pagesWrapRef} style={ready ? undefined : { visibility: 'hidden' }}>
           {pageIds.map((pageId, index) => (
             <PageSlot
               key={pageId}
@@ -1502,7 +1432,7 @@ export function NotebookEditor({
       </div>
       </div>
       {zoomPage && pageIds.includes(zoomPage) && (
-        <ZoomWindow pageId={zoomPage} settings={settings} onCommit={(id, strokes) => onChange(id, strokes, [])} onClose={() => setZoomPage(null)} />
+        <ZoomWindow pageId={zoomPage} settings={settings} dark={darkPages} scroller={scrollEl} onCommit={(id, strokes) => onChange(id, strokes, [])} onClose={() => setZoomPage(null)} />
       )}
 
       {templatesOpen && (
@@ -1545,34 +1475,6 @@ export function NotebookEditor({
         />
       )}
 
-      {customizing && <CustomizeToolbar presetId={presetId} onClose={() => setCustomizing(false)} />}
-      {presetDialog && (
-        <PromptDialog
-          title={presetDialog.kind === 'new' ? 'New toolbar preset' : 'Rename preset'}
-          initial={presetDialog.kind === 'new' ? 'New preset' : presetState?.presets.find((x) => x.id === presetDialog.id)?.name ?? ''}
-          confirmLabel={presetDialog.kind === 'new' ? 'Create' : 'Rename'}
-          onConfirm={(name) => {
-            const clean = name.trim().slice(0, 40) || 'Preset';
-            if (presetDialog.kind === 'new') {
-              // A new preset starts with the pens and tools now in the toolbar.
-              const id = makeId();
-              void readPresets()
-                .then((st) => writePresets({ ...st, presets: [...st.presets, { id, name: clean, slots: settings.slots, ...(preset?.toolbar && { toolbar: preset.toolbar }), ...(preset?.quickColors && { quickColors: preset.quickColors }), updatedAt: Date.now() }] }))
-                .then(() => {
-                  lastPresetWrite.current = JSON.stringify(settings.slots);
-                  setActivePresetId(id);
-                  setPresetId(id);
-                  sync.syncSoon();
-                });
-            } else {
-              const id = presetDialog.id;
-              void updatePreset(id, { name: clean }).then(() => sync.syncSoon());
-            }
-          }}
-          onClose={() => setPresetDialog(null)}
-        />
-      )}
-
       {renaming && (
         <PromptDialog
           title="Rename notebook"
@@ -1602,28 +1504,13 @@ export function NotebookEditor({
           }}
         />
       )}
-      {findOpen && <FindPanel notebookId={notebook.id} pageIds={pageIds} onOpenPage={openPage} onClose={() => setFindOpen(false)} />}
+      {findOpen && <FindPanel notebookId={notebook.id} pageIds={pageIds} scroller={scrollEl} onOpenPage={openPage} onClose={() => setFindOpen(false)} />}
       {showDiagnostics && <DiagnosticsOverlay />}
       {sharing && <ShareDialog item={notebook} onClose={() => setSharing(false)} />}
       {backStack.length > 0 && (
         <button className="link-back" aria-label="Back" onClick={goBack}>
           <Icon name="chevronLeft" size={18} /> <span>Back</span>
         </button>
-      )}
-      <GuideOverlay scale={scale} />
-
-      {palette && (
-        <QuickPalette
-          x={palette.x}
-          y={palette.y}
-          settings={settings}
-          selectSlot={selectSlot}
-          selectTool={selectTool}
-          updateSlot={updateSlot}
-          undo={undo}
-          redo={redo}
-          onClose={closePalette}
-        />
       )}
 
       {pagesOpen && (
@@ -1722,8 +1609,9 @@ export function NotebookEditor({
         />
       )}
     </div>
+    </NightPages.Provider>
   );
-}
+});
 
 function DiagnosticsOverlay() {
   const [, tick] = useState(0);

@@ -119,7 +119,7 @@ import {
 } from "../search/textIndex";
 import { getToken } from "../sync/auth";
 import { DriveClient } from "../sync/drive";
-import { displayColor } from "./inkTheme";
+import { displayColor, withInk } from "./inkTheme";
 import {
   audioStamp,
   getPlayback,
@@ -443,16 +443,18 @@ export const RELAYOUT = "noteboard-relayout";
  * After a pinch, the editor first puts the scroll position back and only then asks the pages to
  * draw at the new zoom. Without this each page drew twice (new canvases + all ink, both times).
  */
-let layoutDeferred = false;
-export function deferPageLayout(): void {
-  layoutDeferred = true;
+const layoutDeferred = new Set<HTMLElement | null>();
+export function deferPageLayout(scroller: HTMLElement): void {
+  layoutDeferred.add(scroller);
 }
-export function relayoutPages(): void {
-  layoutDeferred = false;
-  window.dispatchEvent(new Event(RELAYOUT));
+export function relayoutPages(scroller: HTMLElement): void {
+  layoutDeferred.delete(scroller);
+  window.dispatchEvent(new CustomEvent(RELAYOUT, { detail: scroller }));
 }
 export type PageAction = {
   pageId: string;
+  /** The side of the screen it is for: the same notebook may be open twice. */
+  scroller: HTMLElement | null;
   action: "insertPictures" | "paste" | "selectAll";
   files: Blob[];
 };
@@ -562,6 +564,8 @@ export function InkPage({
     region: null,
     ids: new Set(),
   });
+  const darkRef = useRef(dark);
+  darkRef.current = dark;
   const strokesRef = useRef(page.strokes);
   strokesRef.current = page.strokes;
   const [selection, setSelectionState] = useState<Selection | null>(null);
@@ -597,7 +601,7 @@ export function InkPage({
       painted.ids.size === strokes.length &&
       strokes.every((s) => painted.ids.has(s.id));
     if (unchanged) return;
-    drawPage(ctx, strokes, region, hidden);
+    withInk(darkRef.current, () => drawPage(ctx, strokes, region, hidden));
     paintedRef.current = {
       region,
       ids: hidden.size ? new Set() : new Set(strokes.map((s) => s.id)),
@@ -758,7 +762,7 @@ export function InkPage({
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d")!;
-      drawPage(ctx, strokesRef.current, whole, hiddenRef.current);
+      withInk(darkRef.current, () => drawPage(ctx, strokesRef.current, whole, hiddenRef.current));
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (pdf) {
         ctx.globalCompositeOperation = "destination-over";
@@ -1029,12 +1033,8 @@ export function InkPage({
             width: -dx,
             height: keptBottom - keptTop,
           });
-        drawPageParts(
-          ctx,
-          strokesRef.current,
-          region,
-          hiddenRef.current,
-          parts,
+        withInk(darkRef.current, () =>
+          drawPageParts(ctx, strokesRef.current, region, hiddenRef.current, parts),
         );
         paintedRef.current.region = region;
       } else {
@@ -1113,7 +1113,7 @@ export function InkPage({
 
   // Re-layout when zoom changes (before paint, so nothing flashes) …
   useLayoutEffect(() => {
-    if (!layoutDeferred) layout(true);
+    if (!layoutDeferred.has(scroller)) layout(true);
   }, [layout]);
 
   // … and when scrolling or resizing.
@@ -1131,7 +1131,8 @@ export function InkPage({
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     // Zoomed: keep the stretched picture, and redraw it sharply when it is this page's turn.
-    const relayout = () => {
+    const relayout = (e: Event) => {
+      if ((e as CustomEvent).detail !== scroller) return;
       restretchRef.current();
       const r = containerRef.current?.getBoundingClientRect();
       const s = scroller.getBoundingClientRect();
@@ -1139,14 +1140,17 @@ export function InkPage({
       const distance = r ? Math.max(0, r.top - mid, mid - r.bottom) : 0;
       paintSoon(paintKey, distance, () => layoutRef.current(true));
     };
+    const onPinch = (e: Event) => {
+      if ((e as CustomEvent).detail === scroller) cover(e);
+    };
     window.addEventListener(RELAYOUT, relayout);
-    window.addEventListener(PINCH, cover);
+    window.addEventListener(PINCH, onPinch);
     const observer = new ResizeObserver(() => layout());
     observer.observe(scroller);
     return () => {
       scroller.removeEventListener("scroll", onScroll);
       window.removeEventListener(RELAYOUT, relayout);
-      window.removeEventListener(PINCH, cover);
+      window.removeEventListener(PINCH, onPinch);
       observer.disconnect();
       if (raf != null) cancelAnimationFrame(raf);
     };
@@ -1476,7 +1480,8 @@ export function InkPage({
     );
   };
 
-  const renderLive = () => {
+  const renderLive = () => withInk(dark, paintLive);
+  const paintLive = () => {
     frameRef.current = null;
     const g = gestureRef.current;
     const region = regionRef.current;
@@ -1676,7 +1681,7 @@ export function InkPage({
     const ctx = inkRef.current?.getContext("2d");
     const region = regionRef.current;
     if (!ctx || !region) return;
-    drawAdded(ctx, page.strokes, region, hiddenRef.current, strokes);
+    withInk(dark, () => drawAdded(ctx, page.strokes, region, hiddenRef.current, strokes));
     for (const s of strokes) paintedRef.current.ids.add(s.id);
   };
 
@@ -1711,7 +1716,7 @@ export function InkPage({
       bottom = Math.min(bottom, vv.offsetTop + vv.height - 8);
     }
     // The buttons floating in the top corners.
-    const corners = document.querySelector(".editor-top")?.getBoundingClientRect();
+    const corners = scroller?.closest(".editor")?.querySelector(".editor-top")?.getBoundingClientRect();
     if (corners?.height) top = Math.max(top, corners.bottom + 8);
     const palette = document.querySelector<HTMLElement>(
       ".tool-palette.floating:not(.minimized)",
@@ -2033,8 +2038,8 @@ export function InkPage({
               : tool === "tape"
                 ? settings.tape.color
                 : tool === "shape"
-                  ? displayColor(settings.shape.color)
-                  : displayColor(settings.color),
+                  ? displayColor(settings.shape.color, dark)
+                  : displayColor(settings.color, dark),
       });
     } else {
       hideHoverCursor();
@@ -2654,7 +2659,7 @@ export function InkPage({
           if (g.points.length === 3)
             g.points.push(g.points[0]! + 0.1, g.points[1]! + 0.1, g.points[2]!); // a dot
           // Written while recording: remember the moment, for synced playback.
-          const stamp = audioStamp();
+          const stamp = audioStamp(page.notebookId);
           const stroke: Stroke = {
             ...liveStroke(g, false),
             id: newId(),
@@ -2678,7 +2683,7 @@ export function InkPage({
           const ctx = inkRef.current?.getContext("2d");
           const region = regionRef.current;
           if (ctx && region && !bands) {
-            drawAdded(ctx, page.strokes, region, hiddenRef.current, [stroke]); // show immediately; the saved page won't need a repaint
+            withInk(dark, () => drawAdded(ctx, page.strokes, region, hiddenRef.current, [stroke])); // show immediately; the saved page won't need a repaint
             paintedRef.current.ids.add(stroke.id);
           }
           onChange(page.id, made, []);
@@ -2942,8 +2947,10 @@ export function InkPage({
     const region = regionRef.current;
     if (!ctx || !region) return;
     applyRegion(ctx, region);
-    for (const s of targets)
-      drawStroke(ctx, s.fill ? fillStroke(s, s.fill, opacity, s.id) : s);
+    withInk(dark, () => {
+      for (const s of targets)
+        drawStroke(ctx, s.fill ? fillStroke(s, s.fill, opacity, s.id) : s);
+    });
   };
   const endPreview = () => {
     if (!hiddenRef.current.size) return;
@@ -3181,7 +3188,7 @@ export function InkPage({
   useEffect(() => {
     const onAction = (e: Event) => {
       const detail = (e as CustomEvent<PageAction>).detail;
-      if (detail.pageId !== page.id) return;
+      if (detail.pageId !== page.id || detail.scroller !== scroller) return;
       if (detail.action === "selectAll") selectAllOnPage();
       else if (detail.action === "insertPictures")
         void insertPictures(detail.files, null);
@@ -3595,13 +3602,9 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
     canvas.height = Math.max(1, Math.ceil(b.height * k));
     const ctx = canvas.getContext("2d")!;
     await preloadImages(strokes);
-    drawPage(ctx, strokes, {
-      x: b.x,
-      y: b.y,
-      width: b.width,
-      height: b.height,
-      k,
-    });
+    withInk(dark, () =>
+      drawPage(ctx, strokes, { x: b.x, y: b.y, width: b.width, height: b.height, k }),
+    );
     const blob = await new Promise<Blob | null>((r) =>
       canvas.toBlob(r, "image/png"),
     );
@@ -4608,7 +4611,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
                   fontSize: textEdit.style.size * textEdit.factor * scale,
                   fontWeight: textEdit.style.bold ? 700 : 400,
                   fontStyle: textEdit.style.italic ? "italic" : "normal",
-                  color: displayColor(textEdit.color),
+                  color: displayColor(textEdit.color, dark),
                   textAlign: textEdit.style.align,
                   textDecoration: textEdit.style.underline
                     ? "underline"
@@ -4616,7 +4619,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
                   padding: `${Math.max(2, textEdit.style.size * 0.3) * textEdit.factor * scale}px`,
                   lineHeight: 1.3,
                   background: textEdit.style.background
-                    ? displayColor(textEdit.style.background)
+                    ? displayColor(textEdit.style.background, dark)
                     : undefined,
                 }
               : undefined

@@ -1,4 +1,5 @@
-import { inkIsDark } from '../ink/inkTheme';
+import { useContext } from 'react';
+import { NightPages } from './theme';
 import { TEMPLATE_LABELS, templateStyle } from '../ink/templates';
 import { describeSize } from '../model/pageSizes';
 import type { Page, PaperTemplate } from '../model/types';
@@ -12,7 +13,8 @@ const WHOLE: PaperTemplate[] = ['cornell', 'music', 'isometric'];
 
 function PaperSample({ template, paper }: { template: PaperTemplate; paper: string | undefined }) {
   const { width, scale } = WHOLE.includes(template) ? SAMPLE.whole : SAMPLE.close;
-  return <span className="paper-sample" style={templateStyle(template, scale, inkIsDark(), { width, height: (width * 4) / 3 }, paper)} />;
+  const night = useContext(NightPages);
+  return <span className="paper-sample" style={templateStyle(template, scale, night, { width, height: (width * 4) / 3 }, paper)} />;
 }
 
 /** What can be done with one page: its paper, its size, and copying, adding or deleting pages. */
