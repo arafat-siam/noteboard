@@ -116,11 +116,20 @@ interface Sealed {
   files: Map<ID, Uint8Array>;
 }
 
+/** The part of a share link's record that matters here (ShareRecord in share.ts). */
+interface LinkOf {
+  itemId: ID;
+  name: string;
+  contents?: Record<ID, unknown>;
+}
+
 /** Notebooks these items are or contain. Throws if they cannot be hidden. */
 export async function checkHide(db: NoteboardDB, ids: ID[]): Promise<Notebook[]> {
   const { inside } = gather(await db.items.toArray(), ids);
   if (!inside.length) throw new LibraryError('Item not found.');
-  const shares = (await db.getMeta<{ itemId: ID; name: string }[]>('shares')) ?? [];
+  const shares = (await db.getMeta<LinkOf[]>('shares')) ?? [];
+  const holds = shares.find((s) => inside.some((i) => i.id !== s.itemId && s.contents?.[i.id]) && !inside.some((i) => i.id === s.itemId));
+  if (holds) throw new LibraryError(`The view-only link of “${holds.name}” contains these notes. Take them out of it with “Manage shared link”, then hide them.`);
   const share = shares.find((s) => inside.some((i) => i.id === s.itemId));
   if (share) throw new LibraryError(`“${share.name}” has an active view-only link. Stop sharing it first, then hide it.`);
   return inside.filter((i): i is Notebook => i.kind === 'notebook');
@@ -268,8 +277,8 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[], sealed: Seale
     for (const p of pages) if (pagesNow.get(p.id)?.updatedAt !== p.updatedAt) throw new StaleRow();
     if (((await db.vault.get(open.primary))?.v ?? 0) !== library.v) throw new StaleRow();
     // A link made meanwhile: the next attempt says that it has to be stopped first.
-    const shares = (await db.getMeta<{ itemId: ID }[]>('shares')) ?? [];
-    if (shares.some((s) => itemsNow.has(s.itemId))) throw new StaleRow();
+    const shares = (await db.getMeta<LinkOf[]>('shares')) ?? [];
+    if (shares.some((s) => itemsNow.has(s.itemId) || inside.some((i) => s.contents?.[i.id]))) throw new StaleRow();
 
     // A file used by two hidden notebooks is already there: same id, same content.
     await db.vault.bulkPut(rows);

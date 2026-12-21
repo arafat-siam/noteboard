@@ -334,8 +334,8 @@ describe('sharing by link', () => {
     await setNotebookSettings(a, nb.id, { lock: await makeNotebookLock('river stone 9') });
     const drive = new DriveClient('test-token');
 
-    await expect(createShare(a, drive, nb.id, new Map())).rejects.toThrow(/passcode/);
-    const record = await createShare(a, drive, nb.id, new Map([[nb.id, 'river stone 9']]));
+    await expect(createShare(a, drive, nb.id)).rejects.toThrow(/passcode/);
+    const record = await createShare(a, drive, nb.id, { passcodes: new Map([[nb.id, 'river stone 9']]) });
     expect(record.link).toContain(`#/s/${record.manifestId}`);
     const manifestFile = files.get(record.manifestId)!;
     expect(manifestFile.appProperties.public).toBe('1');
@@ -350,11 +350,12 @@ describe('sharing by link', () => {
     expect(content.pages[0]!.strokes.map((s) => s.id)).toEqual(['ink-1']);
 
     // Downloads are off unless allowed, and can be allowed later for the same link.
-    const { setShareDownload } = await import('../share/share');
+    // The passcode is not needed, as nothing was written in the notebook.
+    const { updateShare } = await import('../share/share');
     expect(manifest.allowDownload).toBe(false);
-    await setShareDownload(a, drive, record.manifestId, true);
+    await updateShare(a, drive, record.manifestId, { allowDownload: true });
     const changed = await readManifest(files.get(record.manifestId)!.data);
-    expect(changed).toEqual({ ...manifest, allowDownload: true });
+    expect(changed).toEqual({ ...manifest, allowDownload: true, updatedAt: expect.any(Number) });
     expect((await listShares(a))[0]!.allowDownload).toBe(true);
 
     await stopShare(a, drive, record.manifestId);
@@ -377,7 +378,7 @@ describe('sharing by link', () => {
     await createNotebook(a, 'Diary', outside.id);
     await trashItems(a, [gone.id]);
 
-    const record = await createShare(a, new DriveClient('test-token'), root.id, new Map());
+    const record = await createShare(a, new DriveClient('test-token'), root.id);
     const manifest = await readManifest(files.get(record.manifestId)!.data);
     expect(manifest.rootId).toBe(root.id);
     expect(manifest.folders!.map((f) => [f.id, f.name, f.parentId])).toEqual([
@@ -1169,11 +1170,11 @@ describe('giving back the space of deleted things', () => {
     const other = await createNotebook(a, 'Still shared', null);
     await syncDevice(a);
     const drive = new DriveClient('test-token');
-    await createShare(a, drive, nb.id, new Map());
+    await createShare(a, drive, nb.id);
     // As made by an older version: nothing on the copies says what they belong to.
     for (const f of files.values()) delete f.appProperties.of;
-    await createShare(a, drive, nb.id, new Map());
-    const kept = await createShare(a, drive, other.id, new Map());
+    await createShare(a, drive, nb.id);
+    const kept = await createShare(a, drive, other.id);
     const b = new NoteboardDB(`b-${crypto.randomUUID()}`);
     await syncDevice(b);
     await trashItems(b, [nb.id]);
@@ -1443,20 +1444,20 @@ describe('PDFs from the "Add to Noteboard" shortcut', () => {
 
 describe('share links on other devices', () => {
   it('appear, change and disappear there, and can be stopped from there', async () => {
-    const { createShare, listShares, setShareDownload, stopShare, syncShares } = await import('../share/share');
+    const { createShare, listShares, stopShare, syncShares, updateShare } = await import('../share/share');
     const drive = new DriveClient('test-token');
     const a = new NoteboardDB(`la-${crypto.randomUUID()}`);
     const b = new NoteboardDB(`lb-${crypto.randomUUID()}`);
     const nb = await createNotebook(a, 'Physics', null);
     await a.files.put({ id: 'pic', name: 'p', mime: 'image/png', size: 3, data: new Blob(['PIC']), createdAt: 1, uploaded: 0 });
     await applyStrokeChange(a, nb.pageIds[0]!, [{ ...stroke('img'), tool: 'image', image: { fileId: 'pic' } } as Stroke], []);
-    const first = await createShare(a, drive, nb.id, new Map());
+    const first = await createShare(a, drive, nb.id);
     const shareFiles = () => [...files.values()].filter((f) => f.appProperties.kind === 'share').length;
     expect(shareFiles()).toBe(2);
 
     await syncDevice(b);
     expect(await listShares(b)).toMatchObject([{ itemId: nb.id, manifestId: first.manifestId, name: 'Physics', allowDownload: false }]);
-    await setShareDownload(a, drive, first.manifestId, true);
+    await updateShare(a, drive, first.manifestId, { allowDownload: true });
     await syncShares(b, drive);
     expect((await listShares(b))[0]!.allowDownload).toBe(true);
 
@@ -1467,11 +1468,200 @@ describe('share links on other devices', () => {
     expect(await listShares(a)).toEqual([]);
 
     // Nothing changed: the list only, no downloads.
-    const second = await createShare(a, drive, nb.id, new Map());
+    const second = await createShare(a, drive, nb.id);
     await syncShares(a, drive);
     const spy = vi.spyOn(drive, 'downloadJson');
     await syncShares(a, drive);
     expect(spy).not.toHaveBeenCalled();
     expect((await listShares(a)).map((s) => s.manifestId)).toEqual([second.manifestId]);
+  });
+});
+
+describe('updating a share link', () => {
+  const drive = new DriveClient('test-token');
+  const load = () => import('../share/share');
+  const pic = (id: string, fileId: string) => ({ ...stroke(id), tool: 'image', image: { fileId } }) as Stroke;
+  const copies = () => [...files.values()].filter((f) => f.appProperties.kind === 'share' && f.name.startsWith('asset_')).map((f) => f.name).sort();
+  /** Tuition: Class 9 (Algebra with a picture, Geometry), Class 10 (Trigonometry), Answer key. */
+  async function tuition() {
+    const db = new NoteboardDB(`up-${crypto.randomUUID()}`);
+    const root = await createFolder(db, 'Tuition', null);
+    const nine = await createFolder(db, 'Class 9', root.id);
+    const ten = await createFolder(db, 'Class 10', root.id);
+    const algebra = await createNotebook(db, 'Algebra', nine.id);
+    const geometry = await createNotebook(db, 'Geometry', nine.id);
+    const trig = await createNotebook(db, 'Trigonometry', ten.id);
+    const key = await createNotebook(db, 'Answer key', root.id);
+    for (const id of ['one', 'two']) await db.files.put({ id, name: id, mime: 'image/png', size: 3, data: new Blob([id]), createdAt: 1, uploaded: 0 });
+    await applyStrokeChange(db, algebra.pageIds[0]!, [pic('p1', 'one')], []);
+    const read = async (id: string) => (await load()).readManifest(files.get(id)!.data);
+    /** What the window shows: changed notebooks of the link. */
+    const changed = async (manifestId: string) => {
+      const { shareCandidates, isChanged, listShares } = await load();
+      const link = (await listShares(db)).find((s) => s.manifestId === manifestId)!;
+      const items = await db.items.toArray();
+      return (await shareCandidates(db, items, items.find((i) => i.id === root.id)!)).filter((c) => link.contents![c.notebook.id] && isChanged(c, link.contents![c.notebook.id]!, link.updatedAt!)).map((c) => c.notebook.name);
+    };
+    return { db, root, nine, ten, algebra, geometry, trig, key, read, changed };
+  }
+
+  it('holds only what was chosen; the rest is not even named', async () => {
+    const { createShare } = await load();
+    const t = await tuition();
+    const link = await createShare(t.db, drive, t.root.id, { chosen: new Set([t.algebra.id]), label: 'Class 9 students' });
+    const m = await t.read(link.manifestId);
+    expect(m.notebooks.map((n) => n.name)).toEqual(['Algebra']);
+    expect(m.folders!.map((f) => f.name)).toEqual(['Class 9']);
+    for (const secret of ['Geometry', 'Class 10', 'Trigonometry', 'Answer key', 'students', t.geometry.id, t.ten.id]) expect(JSON.stringify(m)).not.toContain(secret);
+    expect(files.get(link.manifestId)!.appProperties.label).toBe('Class 9 students');
+    await expect(createShare(t.db, drive, t.root.id, { chosen: new Set() })).rejects.toThrow('at least one');
+  });
+
+  it('adds, changes and removes under the same address, only when asked', async () => {
+    const { createShare, updateShare, listShares, stopShare } = await load();
+    const t = await tuition();
+    const { manifestId } = await createShare(t.db, drive, t.root.id, { chosen: new Set([t.algebra.id, t.geometry.id]) });
+    expect(await t.changed(manifestId)).toEqual([]);
+    const before = files.get(manifestId)!.data;
+
+    await applyStrokeChange(t.db, t.algebra.pageIds[0]!, [pic('p2', 'two')], []);
+    expect(await t.changed(manifestId)).toEqual(['Algebra']);
+    await syncDevice(t.db);
+    expect(files.get(manifestId)!.data).toBe(before); // a sync does not touch the link
+    const picture = [...files.values()].find((f) => f.name === 'asset_one')!.id;
+
+    await updateShare(t.db, drive, manifestId, { chosen: new Set([t.algebra.id, t.trig.id]) });
+    let m = await t.read(manifestId);
+    expect(m.notebooks.map((n) => n.name)).toEqual(['Algebra', 'Trigonometry']);
+    expect(m.folders!.map((f) => f.name)).toEqual(['Class 9', 'Class 10']);
+    const algebra = m.notebooks[0]!;
+    if (algebra.locked) throw new Error('not locked');
+    expect(algebra.content.pages[0]!.strokes.map((s) => s.id)).toEqual(['p1', 'p2']);
+    expect(algebra.content.assets.one!.driveId).toBe(picture); // not uploaded again
+    expect(copies()).toEqual(['asset_one', 'asset_two']);
+    expect(await t.changed(manifestId)).toEqual([]);
+
+    // A picture that is gone from the notes leaves the link too, and so do renames arrive.
+    await applyStrokeChange(t.db, t.algebra.pageIds[0]!, [], ['p1']);
+    const { renameItem } = await import('../db/library');
+    await renameItem(t.db, t.trig.id, 'Trig 2');
+    expect((await t.changed(manifestId)).sort()).toEqual(['Algebra', 'Trig 2']);
+    await updateShare(t.db, drive, manifestId, { chosen: new Set([t.algebra.id, t.trig.id]) });
+    m = await t.read(manifestId);
+    expect(m.notebooks.map((n) => n.name)).toEqual(['Algebra', 'Trig 2']);
+    expect(copies()).toEqual(['asset_two']);
+
+    await stopShare(t.db, drive, manifestId);
+    expect([...files.values()].filter((f) => f.appProperties.kind === 'share')).toEqual([]);
+    expect(await listShares(t.db)).toEqual([]);
+  });
+
+  it('an update that fails leaves the old content, and nothing half done', async () => {
+    const { createShare, updateShare } = await load();
+    const t = await tuition();
+    const { manifestId } = await createShare(t.db, drive, t.root.id, { chosen: new Set([t.algebra.id]) });
+    const before = files.get(manifestId)!.data;
+    await applyStrokeChange(t.db, t.algebra.pageIds[0]!, [pic('p2', 'two')], ['p1']);
+    vi.stubGlobal('fetch', async (input: RequestInfo, init?: RequestInit) => {
+      if (init?.method === 'PATCH') throw new TypeError('offline');
+      return fakeFetch(input, init);
+    });
+    await expect(updateShare(t.db, drive, manifestId, {})).rejects.toThrow('offline');
+    expect(files.get(manifestId)!.data).toBe(before);
+    expect(copies()).toEqual(['asset_one']);
+
+    // Drive took it, but the answer was lost: the new pictures must stay.
+    vi.stubGlobal('fetch', async (input: RequestInfo, init?: RequestInit) => {
+      const answer = await fakeFetch(input, init);
+      if (init?.method === 'PATCH') throw new TypeError('lost');
+      return answer;
+    });
+    await updateShare(t.db, drive, manifestId, { chosen: new Set([t.algebra.id]) });
+    expect(copies()).toEqual(['asset_two']);
+    expect(await t.changed(manifestId)).toEqual([]);
+  });
+
+  it('asks for the passcode of a locked notebook only when it is new in the link or changed', async () => {
+    const { createShare, updateShare, openLocked, stopShare } = await load();
+    const { makeNotebookLock } = await import('../security/notebookLock');
+    const { setNotebookSettings } = await import('../db/library');
+    const t = await tuition();
+    await setNotebookSettings(t.db, t.algebra.id, { lock: await makeNotebookLock('river stone 9') });
+    const passcodes = new Map([[t.algebra.id, 'river stone 9']]);
+    const both = new Set([t.algebra.id, t.key.id]);
+    const { manifestId } = await createShare(t.db, drive, t.root.id, { chosen: new Set([t.key.id]) });
+    await expect(updateShare(t.db, drive, manifestId, { chosen: both })).rejects.toThrow('passcode');
+    await updateShare(t.db, drive, manifestId, { chosen: both, passcodes });
+    const sealed = async () => {
+      const n = (await t.read(manifestId)).notebooks.find((x) => x.id === t.algebra.id)!;
+      if (!n.locked) throw new Error('must stay locked');
+      return n;
+    };
+    const first = await sealed();
+    await applyStrokeChange(t.db, t.key.pageIds[0]!, [stroke('k')], []);
+    await updateShare(t.db, drive, manifestId, { chosen: both });
+    expect((await sealed()).sealed).toBe(first.sealed);
+
+    await applyStrokeChange(t.db, t.algebra.pageIds[0]!, [stroke('new')], []);
+    expect(await t.changed(manifestId)).toEqual(['Algebra']);
+    await expect(updateShare(t.db, drive, manifestId, { chosen: both })).rejects.toThrow('passcode');
+    await updateShare(t.db, drive, manifestId, { chosen: both, passcodes });
+    const now = await openLocked(await sealed(), 'river stone 9');
+    expect(now.pages[0]!.strokes.map((s) => s.id).sort()).toEqual(['new', 'p1']);
+    expect(Object.values(now.assets).map((a) => a.driveId)).toEqual(first.files); // the encrypted picture is used again
+
+    // With another passcode everything is encrypted anew, the picture too.
+    await setNotebookSettings(t.db, t.algebra.id, { lock: await makeNotebookLock('second word') });
+    expect(await t.changed(manifestId)).toEqual(['Algebra']);
+    await updateShare(t.db, drive, manifestId, { chosen: both, passcodes: new Map([[t.algebra.id, 'second word']]) });
+    expect((await sealed()).files).not.toEqual(first.files);
+    expect(copies()).toEqual(['asset_one']);
+    // Taken out of the link: its picture goes with it.
+    await updateShare(t.db, drive, manifestId, { chosen: new Set([t.key.id]) });
+    expect(copies()).toEqual([]);
+    await stopShare(t.db, drive, manifestId);
+  });
+
+  it('another device has the same choice and can update; links of older versions work too', async () => {
+    const { createShare, updateShare, syncShares, listShares, stopShare } = await load();
+    const t = await tuition();
+    const { manifestId } = await createShare(t.db, drive, t.root.id, { chosen: new Set([t.algebra.id]), label: 'Class 9' });
+    await syncDevice(t.db);
+    const b = new NoteboardDB(`up-b-${crypto.randomUUID()}`);
+    await syncDevice(b);
+    expect((await listShares(b))[0]).toMatchObject({ label: 'Class 9', contents: { [t.algebra.id]: { locked: false } } });
+    expect(Object.keys((await listShares(b))[0]!.contents!)).toEqual([t.algebra.id]);
+    await applyStrokeChange(b, t.algebra.pageIds[0]!, [pic('p2', 'two')], []);
+    await updateShare(b, drive, manifestId, { chosen: new Set([t.algebra.id, t.geometry.id]) });
+    await syncDevice(b);
+    await syncDevice(t.db);
+    await syncShares(t.db, drive);
+    expect(Object.keys((await listShares(t.db))[0]!.contents!).sort()).toEqual([t.algebra.id, t.geometry.id].sort());
+
+    // As an older version left it: no versions in the link, no contents on the device.
+    const m = await t.read(manifestId);
+    for (const n of m.notebooks) delete n.rev;
+    delete m.updatedAt;
+    await drive.updateJson(manifestId, m);
+    await t.db.setMeta('shares', (await listShares(t.db)).map(({ contents: _c, updatedAt: _u, label: _l, ...old }) => old));
+    await syncDevice(t.db);
+    expect(await t.changed(manifestId)).toEqual([]);
+
+    // Stopped on the other device while this one still shows it.
+    await stopShare(b, drive, manifestId);
+    expect([...files.values()].filter((f) => f.appProperties.kind === 'share')).toEqual([]);
+    await expect(updateShare(t.db, drive, manifestId, {})).rejects.toThrow('stopped on another device');
+    expect(await listShares(t.db)).toEqual([]);
+  });
+
+  it('notes in the link of a folder cannot be hidden until they are taken out', async () => {
+    const { createShare, updateShare } = await load();
+    const t = await tuition();
+    const { manifestId } = await createShare(t.db, drive, t.root.id, { chosen: new Set([t.algebra.id, t.key.id]) });
+    const keys = await createSpace(t.db, 'open sesame');
+    await expect(hideInto(t.db, keys, [t.key.id])).rejects.toThrow('contains these notes');
+    await updateShare(t.db, drive, manifestId, { chosen: new Set([t.algebra.id]) });
+    await hideInto(t.db, keys, [t.key.id]);
+    expect((await t.db.items.get(t.key.id))!.deleted).toBe(true);
   });
 });

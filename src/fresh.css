@@ -1982,7 +1982,6 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
 .viewer-cell { display: flex; flex-direction: column; align-items: center; min-width: 0; }
 .viewer-cell .viewer-tile { width: 100%; }
 .viewer-download { bottom: calc(20px + env(safe-area-inset-bottom)); }
-.share-download { width: 100%; min-height: 44px; margin: 10px 0; }
 
 /* ---- Phones ---- */
 @media (max-width: 700px) {
@@ -2040,7 +2039,6 @@ button.viewer-row-open { flex: 1; min-width: 0; display: flex; align-items: cent
   .sharein-step :is(ol, ul) { padding-left: 24px; }
   .sharein-check { margin-left: 0; }
 }
-.share-link { margin: 12px 0; }
 .pen-panel > .slider-row { margin: 2px 0 8px; }
 
 /* ---- Edit template ---- */
@@ -2309,3 +2307,73 @@ button.pin-now { gap: 6px; height: 46px; padding: 0 15px; font-weight: 600; }
 .pair-card .icon { flex: none; color: var(--muted); }
 .pair-card-names { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .pair-card-label { flex: none; font-size: 14px; color: var(--muted); }
+
+/* ---- Share by link: choose what goes in, update the same link ---- */
+:root { --mark-new: #2457b8; --mark-new-bg: #e6edfb; --mark-changed: #825400; --mark-changed-bg: #fbf0d9; --mark-add: #1b7040; --mark-add-bg: #e4f3ea; --mark-remove: #b92c20; --mark-remove-bg: #fce8e6; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme='light']) { --mark-new: #9dbcff; --mark-new-bg: #24324f; --mark-changed: #f0c26a; --mark-changed-bg: #40331a; --mark-add: #7bd3a0; --mark-add-bg: #1e3a2a; --mark-remove: #ff9387; --mark-remove-bg: #472724; } }
+:root[data-theme='dark'] { --mark-new: #9dbcff; --mark-new-bg: #24324f; --mark-changed: #f0c26a; --mark-changed-bg: #40331a; --mark-add: #7bd3a0; --mark-add-bg: #1e3a2a; --mark-remove: #ff9387; --mark-remove-bg: #472724; }
+.modal.share-window { display: flex; flex-direction: column; width: min(480px, 100%); max-width: none; max-height: 100%; padding: 0; overflow: hidden; }
+.modal.share-window.tall { height: min(720px, 100%); }
+.share-window .chooser-head { flex: none; gap: 8px; padding-bottom: 8px; }
+.share-window .chooser-head h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-window .icon-button { flex: none; width: 44px; height: 44px; padding: 0; }
+.share-note { margin: 0; padding: 4px 24px 24px; }
+.share-links { flex: none; display: flex; gap: 6px; padding: 2px 24px 12px; overflow-x: auto; scrollbar-width: none; }
+.share-links::-webkit-scrollbar { display: none; }
+.share-links button { flex: none; min-height: 40px; padding: 0 14px; border-radius: 12px; font-weight: 500; white-space: nowrap; }
+.share-links button[aria-pressed='true'] { background: var(--accent); color: var(--on-accent); }
+.share-address { flex: none; display: flex; align-items: center; gap: 2px; margin: 0 24px 14px; padding: 6px 6px 6px 14px; border-radius: 16px; background: var(--surface-2); }
+.share-address > div { flex: 1; min-width: 0; }
+.share-address b { display: block; overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.share-address small { color: var(--muted); font-size: 13px; }
+.share-address button { flex: none; min-height: 44px; padding: 0 12px; border-radius: 12px; background: none; }
+.share-label { flex: none; display: block; margin: 0 24px 14px; color: var(--muted); font-size: 13px; }
+.share-label .text-input { width: 100%; margin: 6px 0 0; font-size: 16px; }
+.share-count { flex: none; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 14px 0 24px; border-bottom: 1px solid var(--hairline); color: var(--muted); font-size: 14px; }
+.share-count button { min-height: 44px; padding: 0 10px; background: none; }
+.share-tree { flex: 1; min-height: 110px; padding: 4px 12px; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.share-row { display: flex; align-items: center; min-height: 52px; padding-left: calc(var(--depth, 0) * 26px); border-radius: 12px; }
+.share-row > button.share-pick { flex: 1; min-width: 0; min-height: 52px; justify-content: flex-start; gap: 11px; padding: 4px 8px 4px 12px; border-radius: 12px; background: none; color: var(--text); font-weight: 400; text-align: left; }
+.share-pick > svg { flex: none; }
+.share-pick:disabled { opacity: 1; }
+@media (hover: hover) { .share-row > button.share-pick:hover:not(:disabled) { background: var(--fill); } }
+.share-box { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border: 1.6px solid var(--disabled); border-radius: 7px; color: var(--on-accent); }
+.share-pick:is([aria-checked='true'], [aria-checked='mixed']) .share-box { border-color: var(--accent); background: var(--accent); }
+.share-text { flex: 1; min-width: 0; }
+.share-text b { display: block; overflow: hidden; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.share-text small { display: block; color: var(--muted); font-size: 13px; }
+.share-mark { flex: none; padding: 3px 8px; border-radius: 8px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.share-mark.new { background: var(--mark-new-bg); color: var(--mark-new); }
+.share-mark.changed { background: var(--mark-changed-bg); color: var(--mark-changed); }
+.share-mark.add { background: var(--mark-add-bg); color: var(--mark-add); }
+.share-mark.remove { background: var(--mark-remove-bg); color: var(--mark-remove); }
+.share-gone { padding: 4px 8px 4px 45px; }
+.share-twist .icon { transition: transform 0.15s; }
+.share-twist[aria-expanded='true'] .icon { transform: rotate(90deg); }
+.share-code { flex: none; display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0 8px 10px calc(var(--depth, 0) * 26px + 45px); }
+.share-code p { flex: 1 0 100%; margin: 0; color: var(--muted); font-size: 13px; }
+.share-code .text-input { flex: 1; min-width: 0; height: 44px; margin: 0; font-size: 16px; }
+.share-code button { min-height: 44px; border-radius: 12px; }
+.share-window > .share-code { margin: 0 24px 10px; }
+.share-foot { flex: none; padding: 4px 24px max(16px, env(safe-area-inset-bottom)); border-top: 1px solid var(--hairline); }
+.share-foot .share-download { width: 100%; min-height: 54px; margin: 0; padding: 0; background: none; }
+.share-foot .share-download small { font-size: 13px; font-weight: 400; }
+.share-summary, .share-foot .form-error { margin: 2px 0 10px; font-size: 14px; }
+.share-summary { min-height: 20px; color: var(--muted); }
+.share-foot .share-send { width: 100%; min-height: 50px; border-radius: 16px; font-size: 15px; }
+.share-foot .share-stop { width: 100%; min-height: 44px; margin-top: 4px; background: none; }
+.share-stop-sure { display: flex; gap: 8px; margin-top: 8px; }
+.share-stop-sure button { flex: 1; min-height: 44px; border-radius: 12px; }
+@media (max-width: 520px) {
+  .share-links, .share-foot { padding-left: 16px; padding-right: 16px; }
+  .share-address, .share-label, .share-window > .share-code { margin-left: 16px; margin-right: 16px; }
+  .share-count { padding-left: 16px; padding-right: 6px; }
+  .share-tree { padding-left: 4px; padding-right: 4px; }
+  .share-window .chooser-head { padding-left: 16px; padding-right: 8px; }
+}
+/* A phone held sideways: the whole window scrolls, so that the button can be reached. */
+@media (max-height: 600px) {
+  .modal.share-window { overflow-y: auto; }
+  .share-tree { flex: none; overflow: visible; }
+}
+@media (prefers-reduced-motion: reduce) { .share-twist .icon { transition: none; } }

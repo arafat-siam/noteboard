@@ -36,7 +36,12 @@ so we lock it to your website and to Google Drive only. It costs nothing.
 - **Share link** (a notebook's or folder's menu, or Export and more → Share) uploads a read-only
   copy into a "Noteboard shared links" folder in *your* Google Drive and makes only those copies
   viewable by anyone with the link.
-- It's a snapshot: later changes aren't included. Share again for a fresh link.
+- In a folder you tick what goes into the link. Notebooks without a tick are not uploaded, and
+  viewers cannot see their names.
+- Later changes are not included by themselves. Open **Manage shared link**, change the ticks if
+  you like, and press **Update link**: the same link then shows the notes as they are now. Marks
+  show what is new, changed, or will be added or removed.
+- One folder can have several links with their own ticks (**New link**), for example one per class.
 - **Stop sharing** deletes the copy, and the link stops working immediately.
 - Locked notebooks are encrypted with their passcode before upload. Without the passcode, the
   shared file is unreadable, even to Google.

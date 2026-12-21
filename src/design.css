@@ -551,7 +551,6 @@ label.menu-file {
 .selection-menu .sel-color.current {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text);
 }
-.share-link,
 .recording-row {
   background: none;
   border: 1px solid var(--border);
@@ -568,8 +567,7 @@ label.menu-file {
 /* Cards and tiles are buttons, but their text is normal text. */
 .recording-info,
 .viewer-tile,
-.link-pages button:not(.on),
-.share-link-actions button:not(.danger-text) {
+.link-pages button:not(.on) {
   color: var(--text);
 }
 .link-pages button.on {
