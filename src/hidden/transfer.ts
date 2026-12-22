@@ -265,11 +265,13 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[], sealed: Seale
   const library = await readLibrary(db, open);
   // Where they were is kept only here, encrypted, so that they can go back there.
   const from = (i: LibraryItem) => ancestors(byId, i.parentId).map((f) => f.id).reverse();
-  const moved = inside.map((i) => (roots.has(i.id) ? { ...i, parentId: null, hiddenFrom: from(i) } : i));
+  // Deleted pages are not taken along, and are erased with the rest.
+  const clean = (i: LibraryItem): LibraryItem => (i.kind === 'notebook' && i.trashedPages ? { ...i, trashedPages: undefined } : i);
+  const moved = inside.map((i) => clean(roots.has(i.id) ? { ...i, parentId: null, hiddenFrom: from(i) } : i));
   const items = mergeLibrary(library.items, moved).merged;
   const sealedLibrary = await sealPayload(open, open.primary, { type: 'library', items });
 
-  await db.transaction('rw', [db.items, db.pages, db.strokes, db.files, db.pageText, db.meta, db.sync, db.vault], async () => {
+  await db.transaction('rw', [db.items, db.pages, db.strokes, db.files, db.pageText, db.meta, db.sync, db.vault, db.versions, db.audioParts], async () => {
     // Anything written meanwhile? Then start over with the new content.
     const itemsNow = new Map((await db.items.bulkGet(inside.map((i) => i.id))).map((i) => [i?.id, i]));
     for (const i of inside) if (itemsNow.get(i.id)?.updatedAt !== i.updatedAt) throw new StaleRow();
@@ -287,6 +289,8 @@ async function tryHide(db: NoteboardDB, open: OpenKeys, ids: ID[], sealed: Seale
     const allPages = (await db.pages.where('notebookId').anyOf([...notebookIds]).primaryKeys()) as ID[];
     await db.setMeta(INK_TO_REMOVE, [...((await db.getMeta<ID[]>(INK_TO_REMOVE)) ?? []), ...allPages]);
     await db.pages.bulkDelete(allPages);
+    await db.versions.where('pageId').anyOf(allPages).delete();
+    await db.audioParts.filter((p) => notebookIds.has(p.notebookId)).delete();
     await db.pageText.where('notebookId').anyOf([...notebookIds]).delete();
     const gone = files.filter((id) => !stillUsed.has(id));
     await db.files.bulkDelete(gone);
@@ -359,6 +363,7 @@ export async function unhideInto(hidden: NoteboardDB, main: NoteboardDB, ids: ID
       ...common,
       pageIds: i.pageIds.map(to),
       deletedPageIds: [],
+      trashedPages: undefined,
       ...(i.recordings ? { recordings: i.recordings.map((r) => ({ ...r, fileId: to(r.fileId) })) } : {}),
       ...(i.bookmarks ? { bookmarks: i.bookmarks.map((b) => ({ ...b, pageId: to(b.pageId) })) } : {}),
     };

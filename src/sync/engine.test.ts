@@ -264,6 +264,53 @@ describe('two devices writing on the same page', () => {
   });
 });
 
+describe('deleted pages and earlier versions on two devices', () => {
+  it('a page deleted on one device is put back on the other, once', async () => {
+    const { addPage, deletePage } = await import('../db/pages');
+    const { restorePages } = await import('../db/pageTrash');
+    const a = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const b = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    const nb = await createNotebook(a, 'Physics', null);
+    const second = (await addPage(a, nb.id))!.id;
+    await applyStrokeChange(a, second, [stroke('ink')], []);
+    await syncDevice(a);
+    await syncDevice(b);
+    await deletePage(a, nb.id, second);
+    await syncDevice(a);
+    await syncDevice(b);
+    // Both put it back before they hear of each other.
+    const [onB] = await restorePages(b, nb.id, [second]);
+    const [onA] = await restorePages(a, nb.id, [second]);
+    expect(onA).toBe(onB);
+    for (const db of [a, b, a, b]) await syncDevice(db);
+    for (const db of [a, b]) {
+      const now = (await db.items.get(nb.id)) as Notebook;
+      expect(now.pageIds).toEqual([nb.pageIds[0], onA]);
+      expect(now.trashedPages!.every((t) => t.gone)).toBe(true);
+      expect((await loadPage(db, onA!))!.strokes).toHaveLength(1);
+    }
+  });
+
+  it('ink erased on another device can be brought back from an earlier version', async () => {
+    const { listVersions, readVersion } = await import('../db/versions');
+    const a = new NoteboardDB(`a-${crypto.randomUUID()}`);
+    const b = new NoteboardDB(`b-${crypto.randomUUID()}`);
+    const page = (await createNotebook(a, 'Physics', null)).pageIds[0]!;
+    await applyStrokeChange(a, page, [stroke('one'), stroke('two')], []);
+    await syncDevice(a);
+    await syncDevice(b);
+    await applyStrokeChange(b, page, [], ['one', 'two']);
+    await syncDevice(b);
+    await syncDevice(a);
+    expect((await loadPage(a, page))!.strokes).toEqual([]);
+    const versions = await listVersions(a, page);
+    expect((await readVersion(versions[0]!)).strokes).toHaveLength(2);
+    // Hiding the notebook leaves nothing of them.
+    await hideInto(a, await createSpace(a, 'open sesame'), [(await a.pages.get(page))!.notebookId]);
+    expect(await a.versions.count()).toBe(0);
+  });
+});
+
 describe('pausing sync', () => {
   it('a paused engine never contacts Drive on its own, but "Sync now" still works', async () => {
     const { setToken } = await import('./auth.testing');

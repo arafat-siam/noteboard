@@ -2377,3 +2377,24 @@ button.pin-now { gap: 6px; height: 46px; padding: 0 15px; font-weight: 600; }
   .share-tree { flex: none; overflow: visible; }
 }
 @media (prefers-reduced-motion: reduce) { .share-twist .icon { transition: none; } }
+
+/* ---- Data safety: unsaved changes, backup notice, deleted pages, earlier versions ---- */
+.save-warning { position: fixed; left: 50%; top: calc(76px + env(safe-area-inset-top)); transform: translateX(-50%); z-index: 90; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; width: min(680px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 16px; background: var(--surface); color: var(--text); border: 2px solid var(--danger); box-shadow: 0 10px 34px rgb(0 0 0 / 0.24); font-size: 14px; }
+.save-warning > .icon { flex: none; color: var(--danger); }
+.save-warning > div { flex: 1 1 260px; }
+.save-warning p, .backup-notice p { margin: 2px 0 0; color: var(--muted); }
+.backup-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; margin: 0 0 18px; padding: 14px 18px; border-radius: 16px; background: var(--surface); color: var(--text); border: 1px solid var(--border); font-size: 14px; }
+.backup-notice > .icon { flex: none; color: var(--danger); }
+.backup-notice > div:first-of-type { flex: 1 1 260px; }
+.backup-notice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.backup-notice-actions button { min-height: 44px; }
+.trashed-pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 18px; }
+button.trashed-page { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 6px; border-radius: 12px; background: none; color: var(--text); text-align: left; font-size: 14px; }
+.trashed-page-art { display: grid; place-items: center; width: 120px; height: 160px; margin-bottom: 5px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--surface-2); }
+.trashed-page-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.trashed-page small { color: var(--muted); }
+.versions { display: flex; flex-wrap: wrap; gap: 16px; }
+.versions-list { flex: 1 1 170px; display: flex; flex-direction: column; gap: 4px; max-height: 340px; overflow-y: auto; }
+.versions-list button { min-height: 44px; flex: none; padding: 0 12px; border-radius: 10px; background: none; color: var(--text); text-align: left; justify-content: flex-start; }
+.versions-list button.on { background: var(--surface-2); font-weight: 600; }
+.versions-page { flex: none; width: 240px; min-height: 200px; max-height: 340px; overflow: hidden; border-radius: 8px; border: 1px solid var(--border); }

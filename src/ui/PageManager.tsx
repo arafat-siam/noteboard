@@ -97,10 +97,9 @@ export function PageManager(props: {
     done(`Duplicated ${plural(ids.length)}`);
   };
   const remove = async () => {
-    if (!confirm(`Delete ${plural(selected.length)}?`)) return;
     const n = await deletePages(db, notebookId, selected);
     setSelected([]);
-    done(`Deleted ${plural(n)}`);
+    done(`Moved ${plural(n)} to the Trash`);
   };
   const add = async () => {
     const after = selected.length ? pageIds[lastSelectedIndex()] : undefined;
@@ -260,6 +259,53 @@ export function PageManager(props: {
   );
 }
 
+/** Draws a whole page (without its paper) at `k` CSS pixels per page unit. */
+async function paintPage(canvas: HTMLCanvasElement, page: Page, k: number, night: boolean, cancelled: () => boolean): Promise<void> {
+  const px = k * Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(page.width * px);
+  canvas.height = Math.round(page.height * px);
+  const ctx = canvas.getContext('2d')!;
+  const region = { x: 0, y: 0, width: page.width, height: page.height, k: px };
+  if (page.background) {
+    const doc = await getPdf(db, page.background.fileId);
+    if (doc && !cancelled()) {
+      const { canvas: rendered, task } = await renderPdfRegion(doc, page.background.pageIndex, region, canvas.width, canvas.height);
+      await task.promise.catch(() => undefined);
+      if (cancelled()) return;
+      ctx.drawImage(rendered, 0, 0);
+    }
+  }
+  await preloadImages(page.strokes);
+  if (cancelled()) return;
+  const ink = document.createElement('canvas');
+  ink.width = canvas.width;
+  ink.height = canvas.height;
+  const previous = setInkDark(night);
+  drawPage(ink.getContext('2d')!, page.strokes, region);
+  setInkDark(previous);
+  ctx.drawImage(ink, 0, 0);
+}
+
+/** A picture of a page that is not in the notebook (an earlier version). */
+export function PagePicture({ page, width }: { page: Page; width: number }) {
+  const night = useContext(NightPages);
+  const ref = useRef<HTMLCanvasElement>(null);
+  const k = width / page.width;
+  useEffect(() => {
+    let cancelled = false;
+    void paintPage(ref.current!, page, k, night, () => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [page, k, night]);
+  const height = page.height * k;
+  return (
+    <div className="page-thumb-paper" style={{ width, height, ...(page.background ? { background: night ? '#1c1d21' : '#fff' } : templateStyle(page.template, k, night, page, page.paper)) }}>
+      <canvas ref={ref} style={{ width, height }} />
+    </div>
+  );
+}
+
 /** A small picture of a page (paper, PDF page, pictures and ink), drawn when it scrolls into view. */
 export function PageThumbnail({
   pageId,
@@ -303,31 +349,7 @@ export function PageThumbnail({
     void (async () => {
       const page = await loadPage(db, pageId);
       const canvas = canvasRef.current;
-      if (!page || !canvas || cancelled) return;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const px = k * dpr;
-      canvas.width = Math.round(page.width * px);
-      canvas.height = Math.round(page.height * px);
-      const ctx = canvas.getContext('2d')!;
-      const region = { x: 0, y: 0, width: page.width, height: page.height, k: px };
-      if (page.background) {
-        const doc = await getPdf(db, page.background.fileId);
-        if (doc && !cancelled) {
-          const { canvas: rendered, task } = await renderPdfRegion(doc, page.background.pageIndex, region, canvas.width, canvas.height);
-          await task.promise.catch(() => undefined);
-          if (cancelled) return;
-          ctx.drawImage(rendered, 0, 0);
-        }
-      }
-      await preloadImages(page.strokes);
-      if (cancelled) return;
-      const ink = document.createElement('canvas');
-      ink.width = canvas.width;
-      ink.height = canvas.height;
-      const previous = setInkDark(night);
-      drawPage(ink.getContext('2d')!, page.strokes, region);
-      setInkDark(previous);
-      ctx.drawImage(ink, 0, 0);
+      if (page && canvas && !cancelled) await paintPage(canvas, page, k, night, () => cancelled);
     })();
     return () => {
       cancelled = true;

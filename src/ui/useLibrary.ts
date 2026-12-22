@@ -3,6 +3,8 @@ import { listShares } from '../share/share';
 import { useMemo } from 'react';
 import { db } from '../db/db';
 import { isVisible } from '../db/library';
+import { trashedPages, type TrashEntry } from '../db/pageTrash';
+import { saveErrorText } from '../db/unsaved';
 import type { Folder, ID, LibraryItem } from '../model/types';
 import { sync } from '../sync/instance';
 import { expandLocalOnly } from '../sync/localOnly';
@@ -14,6 +16,8 @@ export interface LibraryState {
   folders: Folder[];
   tags: string[];
   trashed: LibraryItem[];
+  /** Deleted pages that can be put back. */
+  trashedPages: TrashEntry[];
   /** Items kept on this iPad only (marked ones and everything inside them). */
   localOnly: Set<ID>;
   /** The items the user marked themselves. */
@@ -40,7 +44,7 @@ export function useLibrary(): LibraryState | undefined {
       .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0));
     const localOnlyRoots = roots ?? new Set<ID>();
     const localOnly = expandLocalOnly(items, localOnlyRoots);
-    return { all: items, byId, visible, folders, tags, trashed, localOnly, localOnlyRoots, shared: new Set((links ?? []).map((s) => s.itemId)) };
+    return { all: items, byId, visible, folders, tags, trashed, trashedPages: trashedPages(byId), localOnly, localOnlyRoots, shared: new Set((links ?? []).map((s) => s.itemId)) };
   }, [items, roots, links]);
 }
 
@@ -50,7 +54,7 @@ export async function act(action: () => Promise<unknown>): Promise<void> {
     await action();
     sync.syncSoon();
   } catch (error) {
-    alert(error instanceof Error ? error.message : String(error));
+    alert(saveErrorText(error));
   }
 }
 

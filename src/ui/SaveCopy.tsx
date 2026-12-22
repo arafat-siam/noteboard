@@ -4,6 +4,7 @@ import { isVisible } from '../db/library';
 import { notebookPages } from '../db/pages';
 import { exportBackup, exportNotebookPdf, safeFilename, shareOrDownloadAll } from '../export/exporters';
 import type { Notebook } from '../model/types';
+import { LAST_BACKUP } from './BackupNotice';
 import { Icon } from './Icon';
 
 type Files = { blob: Blob; name: string }[];
@@ -34,7 +35,7 @@ async function pdfs(database: NoteboardDB, progress: (text: string) => void): Pr
  * Saves all notes outside Noteboard. In two taps: iPadOS opens the share sheet only right after
  * a tap, and preparing many notes takes longer than that.
  */
-export function SaveCopy({ kind, label, className = 'secondary' }: { kind: 'pdf' | 'backup'; label?: string; className?: string }) {
+export function SaveCopy({ kind, label, className = 'secondary', onSaved }: { kind: 'pdf' | 'backup'; label?: string; className?: string; onSaved?: () => void }) {
   const [busy, setBusy] = useState('');
   const [files, setFiles] = useState<Files | null>(null);
   const [message, setMessage] = useState('');
@@ -61,8 +62,11 @@ export function SaveCopy({ kind, label, className = 'secondary' }: { kind: 'pdf'
   const ready = kind === 'backup' ? 'Save the backup' : files && files.length > 1 ? `Save ${files.length} PDF files` : 'Save the PDF file';
   // Prepared afresh next time, so that an old copy is never saved by mistake.
   const save = async (prepared: Files) => {
-    await shareOrDownloadAll(prepared);
+    const saved = await shareOrDownloadAll(prepared);
     setFiles(null);
+    if (!saved) return;
+    if (kind === 'backup') await db.setMeta(LAST_BACKUP, Date.now());
+    onSaved?.();
   };
   return (
     <>

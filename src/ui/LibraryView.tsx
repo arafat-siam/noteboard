@@ -41,6 +41,9 @@ import { HideDialog } from './HiddenNotes';
 import { hiddenIsOpen, unhideItems } from '../hidden';
 import { PageThumbnail } from './PageManager';
 import { readPair } from './sideBySide';
+import { purgePages } from '../db/pageTrash';
+import { BackupNotice } from './BackupNotice';
+import { TrashedPages } from './TrashedPages';
 import { useAppIsDark } from './theme';
 import { isNotebookUnlocked } from '../security/notebookLock';
 
@@ -391,12 +394,15 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
             </MenuButton>
           </>
         )}
-        {inTrash && library.trashed.length > 0 && (
+        {inTrash && library.trashed.length + library.trashedPages.length > 0 && (
           <button
             className="danger"
             onClick={() => {
               if (confirm('Permanently delete everything in the Trash? This cannot be undone.')) {
-                void act(() => purgeItems(db, library.trashed.map((i) => i.id)));
+                void act(async () => {
+                  await purgePages(db, library.trashedPages.map((t) => ({ notebookId: t.notebook.id, id: t.id })));
+                  await purgeItems(db, library.trashed.map((i) => i.id));
+                });
               }
             }}
           >
@@ -438,6 +444,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
       )}
 
       {inTrash && <p className="hint">Items in the Trash are deleted permanently after 30 days.</p>}
+      {atHome && !selecting && <BackupNotice />}
 
       {latest && !selecting && (
         <button className="continue-card" data-drop-notebook={latest.id} onClick={() => onOpenNotebook(latest.id)} aria-label={`Continue writing in ${latest.name}`}>
@@ -495,7 +502,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
       )}
 
       {items.length === 0 ? (
-        textMatches.length > 0 ? null : <EmptyState
+        textMatches.length > 0 || (inTrash && library.trashedPages.length > 0) ? null : <EmptyState
           route={route}
           searching={!!query}
           onNewNotebook={() => setDialog({ kind: 'new-notebook' })}
@@ -507,6 +514,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           {notebooks.length > 0 && renderSection('Notebooks', notebooks, true)}
         </>
       )}
+      {inTrash && !query && <TrashedPages entries={library.trashedPages} label={editedLabel} isNight={(nb) => isNight(nb, appDark)} />}
 
       {menuFor && library.byId.get(menuFor) && (
         <ItemMenu
@@ -1044,7 +1052,7 @@ function EmptyState(props: { route: Route; searching: boolean; onNewNotebook: ()
   const [icon, title, text]: [IconName, string, string] = searching
     ? ['search', 'No results', 'Nothing matches your search. Try a different word or tag.']
     : route.view === 'trash'
-      ? ['trash', 'Trash is empty', 'Deleted notebooks and folders stay here for 30 days.']
+      ? ['trash', 'Trash is empty', 'Deleted notebooks, folders and pages stay here for 30 days.']
       : route.view === 'favorites'
         ? ['star', 'No favourites yet', 'Open the menu on a notebook or folder and choose Add to Favourites.']
         : route.view === 'recents'

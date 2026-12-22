@@ -1,5 +1,6 @@
 import type { NoteboardDB } from '../db/db';
 import { removePages } from '../db/pages';
+import { inPageTrash } from '../db/pageTrash';
 import { filesInUse, HIDDEN_HERE, isHiddenTombstone } from '../hidden/transfer';
 import type { ID } from '../model/types';
 import type { DriveClient, DriveFile } from './drive';
@@ -66,16 +67,19 @@ export async function cleanupDue(db: NoteboardDB, time = Date.now()): Promise<bo
 }
 
 /** Files used by pages and notebooks that are still there (also in the app's trash), and deleted pages. */
-async function survey(db: NoteboardDB, pause: () => Promise<void>): Promise<{ used: Set<ID>; deadPages: Set<ID>; deleted: Set<ID> }> {
+async function survey(db: NoteboardDB, pause: () => Promise<void>, time: number): Promise<{ used: Set<ID>; deadPages: Set<ID>; deleted: Set<ID>; /** Can still be put back: pages in the Trash, and what they and earlier versions of pages need. */ waiting: Set<string> }> {
   const items = await db.items.toArray();
   const deleted = new Set(items.filter((i) => i.deleted).map((i) => i.id));
   const deadPages = new Set<ID>();
   const used = new Set<ID>();
   const listed = new Set<ID>();
+  const inTrash = new Set<ID>();
+  const waiting = new Set<string>();
   for (const i of items) {
     if (i.kind !== 'notebook' || i.deleted) continue;
     for (const id of i.pageIds) listed.add(id);
     for (const id of i.deletedPageIds) deadPages.add(id);
+    for (const t of i.trashedPages ?? []) if (inPageTrash(t, time)) inTrash.add(t.id);
     for (const r of i.recordings ?? []) used.add(r.fileId);
   }
   for (const id of listed) deadPages.delete(id);
@@ -90,7 +94,13 @@ async function survey(db: NoteboardDB, pause: () => Promise<void>): Promise<{ us
     await pause();
     for (const s of await db.strokes.where('pageId').anyOf(live.slice(i, i + PAGES_AT_ONCE)).toArray()) if (s.image) used.add(s.image.fileId);
   }
-  return { used, deadPages, deleted };
+  for (const id of inTrash) waiting.add(PAGE + id);
+  for (const p of await db.pages.bulkGet([...inTrash])) if (p?.background) waiting.add(FILE + p.background.fileId);
+  if (inTrash.size) for (const s of await db.strokes.where('pageId').anyOf([...inTrash]).toArray()) if (s.image) waiting.add(FILE + s.image.fileId);
+  await db.versions.each((v) => {
+    for (const id of v.files) waiting.add(FILE + id);
+  });
+  return { used, deadPages, deleted, waiting };
 }
 
 export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Promise<Cleaned & { used: Set<ID> }> {
@@ -98,7 +108,7 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
   const pause = options.pause ?? (async () => undefined);
   const { drive } = options;
   const remote = drive?.files ?? [];
-  const { used, deadPages, deleted } = await survey(db, pause);
+  const { used, deadPages, deleted, waiting } = await survey(db, pause, time);
   const keep = new Set(options.keep ?? []);
 
   // Notes hidden on another device, which has not finished yet: it may still need their files.
@@ -144,7 +154,7 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
   const since: Record<string, number> = {};
   // A time in the future means that the clock was wrong: count again from now.
   for (const key of unused) since[key] = before[key] !== undefined && before[key] <= time ? before[key] : time;
-  const due = [...unused].filter((key) => !options.only || options.only.has(key)).filter((key) => options.now || time - since[key]! >= GRACE_MS);
+  const due = [...unused].filter((key) => !waiting.has(key) && (!options.only || options.only.has(key))).filter((key) => options.now || time - since[key]! >= GRACE_MS);
 
   const out: Cleaned = { files: 0, pages: 0, driveBytes: 0, deviceBytes: 0, keys: [] };
   const count = async (key: string) => {
@@ -160,6 +170,7 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
   const inTrash = (options.now ? (drive?.trashed ?? []) : []).filter((f) => {
     if (options.only && !options.only.has(TRASH + f.id)) return false;
     const page = pageIdOf(f);
+    if (waiting.has(page ? PAGE + page : FILE + fileIdOf(f))) return false;
     if (page) return deadPages.has(page) || deleted.has(f.appProperties?.notebookId ?? '');
     const file = fileIdOf(f);
     return !!file && !hidingElsewhere && !used.has(file) && !keep.has(file);

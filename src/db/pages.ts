@@ -1,6 +1,7 @@
 import { scaleStrokeXY } from '../ink/geometry';
 import type { NoteboardDB, PageRecord, StoredStroke } from './db';
 import { markLibraryChanged, blankPage } from './library';
+import { keepUnsaved, setUnsavedWriter, unsavedCount, unsavedOf, type UnsavedEdit } from './unsaved';
 import { newId, type ID, type Page, type PaperTemplate, type Stroke } from '../model/types';
 import { compactStroke } from '../sync/compact';
 
@@ -28,7 +29,7 @@ export async function loadPage(db: NoteboardDB, pageId: ID): Promise<Page | unde
     const record = await db.pages.get(pageId);
     if (!record) return undefined;
     const rows = await db.strokes.where('pageId').equals(pageId).toArray();
-    return { ...record, strokes: rows.map(toStroke).sort(byCreation) };
+    return withUnsaved(db, { ...record, strokes: rows.map(toStroke).sort(byCreation) });
   });
 }
 
@@ -44,7 +45,7 @@ export async function loadPages(db: NoteboardDB, pageIds: ID[]): Promise<(Page |
       list.push(toStroke(row));
       byPage.set(row.pageId, list);
     }
-    return records.map((r) => (r ? { ...r, strokes: (byPage.get(r.id) ?? []).sort(byCreation) } : undefined));
+    return records.map((r) => (r ? withUnsaved(db, { ...r, strokes: (byPage.get(r.id) ?? []).sort(byCreation) }) : undefined));
   });
 }
 
@@ -97,9 +98,18 @@ export async function removePages(db: NoteboardDB, pageIds: ID[]): Promise<void>
   });
 }
 
+/** The page with the ink that could not be saved yet. */
+function withUnsaved(db: NoteboardDB, page: Page): Page {
+  return unsavedOf(db, page.id).reduce((p, edit) => ({ ...applyEdit(p, edit), dirty: p.dirty }), page);
+}
+
 /** The strokes with these ids that are on the page now. */
 export async function existingStrokes(db: NoteboardDB, pageId: ID, ids: ID[]): Promise<Stroke[]> {
   if (!ids.length) return [];
+  if (unsavedOf(db, pageId).length) {
+    const wanted = new Set(ids);
+    return ((await loadPage(db, pageId))?.strokes ?? []).filter((s) => wanted.has(s.id));
+  }
   const rows = await db.strokes.bulkGet(ids);
   return rows.filter((r): r is StoredStroke => r?.pageId === pageId).map(toStroke);
 }
@@ -160,19 +170,43 @@ export async function applyStrokeChange(
   const edit: LocalEdit = { db, pageId, added: compacted, removedIds, updatedAt };
   for (const listener of editListeners) listener(edit);
   try {
-    await db.transaction('rw', db.pages, db.strokes, async () => {
-      const page = await db.pages.get(pageId);
-      if (!page) return;
-      if (removedIds.length) await db.strokes.bulkDelete(removedIds);
-      if (compacted.length) await db.strokes.bulkPut(compacted.map((s) => ({ ...s, pageId })));
-      if (removedIds.length) page.deletedStrokeIds = [...new Set([...page.deletedStrokeIds, ...removedIds])];
-      page.updatedAt = updatedAt;
-      page.dirty = 1;
-      await db.pages.put(page);
-    });
+    await writeEdit(edit);
   } catch (error) {
     for (const listener of editListeners) listener({ ...edit, failed: true });
     throw error;
+  }
+}
+
+async function writeEdit({ db, pageId, added, removedIds, updatedAt }: UnsavedEdit): Promise<void> {
+  await db.transaction('rw', db.pages, db.strokes, async () => {
+    const page = await db.pages.get(pageId);
+    if (!page) return;
+    if (removedIds.length) await db.strokes.bulkDelete(removedIds);
+    if (removedIds.length) page.deletedStrokeIds = [...new Set([...page.deletedStrokeIds, ...removedIds])];
+    // Ink that had to wait may have been erased meanwhile.
+    const gone = new Set(page.deletedStrokeIds);
+    const rows = added.filter((s) => !gone.has(s.id)).map((s) => ({ ...s, pageId }));
+    if (rows.length) await db.strokes.bulkPut(rows);
+    page.updatedAt = Math.max(updatedAt, page.updatedAt);
+    page.dirty = 1;
+    await db.pages.put(page);
+  });
+}
+setUnsavedWriter(writeEdit);
+
+/**
+ * `applyStrokeChange` for what the user writes: when it cannot be saved, the ink stays on the page
+ * and is tried again until it is (unsaved.ts), instead of vanishing.
+ */
+export async function keepStrokeChange(db: NoteboardDB, pageId: ID, added: Stroke[], removedIds: ID[]): Promise<void> {
+  const edit: UnsavedEdit = { db, pageId, added: added.map(compactStroke), removedIds, updatedAt: Date.now() };
+  for (const listener of editListeners) listener(edit);
+  // In the order they were made.
+  if (unsavedCount()) return keepUnsaved(edit);
+  try {
+    await writeEdit(edit);
+  } catch (error) {
+    keepUnsaved(edit, error);
   }
 }
 
@@ -196,15 +230,7 @@ export async function addPage(db: NoteboardDB, notebookId: ID, afterPageId?: ID)
 }
 
 export async function deletePage(db: NoteboardDB, notebookId: ID, pageId: ID): Promise<void> {
-  await db.transaction('rw', db.items, db.meta, async () => {
-    const notebook = await db.items.get(notebookId);
-    if (!notebook || notebook.kind !== 'notebook' || notebook.pageIds.length <= 1) return;
-    notebook.pageIds = notebook.pageIds.filter((id) => id !== pageId);
-    notebook.deletedPageIds = [...new Set([...notebook.deletedPageIds, pageId])];
-    notebook.updatedAt = Date.now();
-    await db.items.put(notebook);
-    await markLibraryChanged(db);
-  });
+  await deletePages(db, notebookId, [pageId]);
 }
 
 export async function setPageTemplate(db: NoteboardDB, pageId: ID, template: PaperTemplate): Promise<void> {
@@ -314,6 +340,10 @@ export async function deletePages(db: NoteboardDB, notebookId: ID, pageIds: ID[]
       removing.delete(notebook.pageIds[0]!);
     }
     if (!removing.size) return 0;
+    const at = Date.now();
+    // They wait in the Trash for 30 days (pageTrash.ts).
+    const trashed = notebook.pageIds.flatMap((id, index) => (removing.has(id) ? [{ id, at, index }] : []));
+    notebook.trashedPages = [...(notebook.trashedPages ?? []).filter((t) => !removing.has(t.id)), ...trashed];
     notebook.pageIds = notebook.pageIds.filter((id) => !removing.has(id));
     notebook.deletedPageIds = [...new Set([...notebook.deletedPageIds, ...removing])];
     notebook.updatedAt = Date.now();

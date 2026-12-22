@@ -202,6 +202,8 @@ export interface Notebook extends LibraryBase {
   pageIds: ID[];
   /** Removed pages, so a page deleted on one device isn't brought back by another. */
   deletedPageIds: ID[];
+  /** Deleted pages that can still be put back (db/pageTrash.ts). */
+  trashedPages?: TrashedPage[];
   tags: string[];
   lastOpenedAt: number | null;
   /** Page look: night mode ('dark'), always light, or missing = follow the app's appearance. */
@@ -229,6 +231,16 @@ export interface Notebook extends LibraryBase {
   formHeadings?: Record<string, FormHeading[]>;
   /** Removed bookmarks, so another device doesn't bring them back. */
   deletedBookmarkIds?: ID[];
+}
+
+/** A deleted page in the Trash. */
+export interface TrashedPage {
+  id: ID;
+  at: number;
+  /** Where it was in the notebook. */
+  index: number;
+  /** Put back or deleted for good (kept, so that another device does not bring it back). */
+  gone?: true;
 }
 
 /** A printed heading of a template page: its left edge and baseline, at the layout's own size. */

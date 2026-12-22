@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { db, mainDb } from './db/db';
 import { markOpened, purgeExpiredTrash } from './db/library';
+import { recoverRecordings } from './db/recordingParts';
+import { isLow, keepStorage, storageState } from './db/storage';
+import { recoverUnsaved } from './db/unsaved';
+import { pruneVersions } from './db/versions';
+import { SaveWarning } from './ui/SaveWarning';
+import { notify } from './ui/tasks';
 import { removeHiddenInk } from './hidden/transfer';
 import { cleanUpOffline } from './sync/cleanup';
 import { sync } from './sync/instance';
@@ -23,17 +29,37 @@ export type Route =
   | { view: 'tag'; tag: string }
   | { view: 'notebook'; id: string; from: Route; pageId?: string; beside?: string };
 
+/** What an earlier run could not finish, and the state of the device's storage. */
+async function lookAfterStorage(): Promise<void> {
+  if (await recoverUnsaved(mainDb)) notify({ text: 'Changes that could not be saved last time were brought back.', failed: false });
+  await keepStorage();
+  if (isLow(await storageState())) notify({ text: 'Storage on this iPad is almost full. Free up space, or new notes may not be saved.', failed: true });
+}
+async function lookForRecordings(): Promise<void> {
+  for (const { notebookId, recording } of await recoverRecordings(mainDb)) {
+    const notebook = await mainDb.items.get(notebookId);
+    notify({ text: `A recording that was interrupted was saved in “${notebook?.name ?? ''}”: ${recording.name}`, failed: false });
+    sync.syncSoon();
+  }
+}
+
 export function App() {
   const hidden = useHiddenState();
 
   useEffect(() => {
     void purgeExpiredTrash(mainDb)
       .then(() => cleanUpOffline(mainDb))
+      .then(() => pruneVersions(mainDb))
       .catch(() => undefined);
+    void lookAfterStorage().catch(() => undefined);
+    void lookForRecordings().catch(() => undefined);
+    // Again a little later, for one that ended just before this launch.
+    const later = setTimeout(() => void lookForRecordings().catch(() => undefined), 40_000);
     void removeHiddenInk(mainDb, sync.whenQuiet).catch(() => undefined);
     const stopSync = sync.start();
     const stopIndex = startIndexer();
     return () => {
+      clearTimeout(later);
       stopSync();
       stopIndex();
     };
@@ -47,6 +73,7 @@ export function App() {
       <AccountChoice />
       <FreeSpaceDialog />
       <BackgroundTasks />
+      <SaveWarning />
     </>
   );
 }

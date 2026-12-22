@@ -2,7 +2,10 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { db } from '../db/db';
 import { renameItem } from '../db/library';
-import { addPage, applyStrokeChange, copyPagesTo, existingStrokes, setPageSize, deletePage, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
+import { addPage, copyPagesTo, existingStrokes, keepStrokeChange, setPageSize, deletePage, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
+import { pageNow } from '../db/pageTrash';
+import { keepVersion, restoreChange } from '../db/versions';
+import { VersionsDialog } from './VersionsDialog';
 import { appendPdf } from '../pdf/pdf';
 import { CopyPageDialog } from './CopyPageDialog';
 import { ExportDialog } from './ExportDialog';
@@ -272,7 +275,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   const history = (historyRef.current ??= new History(
     {
       apply: async (pageId, added, removedIds) => {
-        await applyStrokeChange(db, pageId, added, removedIds);
+        await keepStrokeChange(db, pageId, added, removedIds);
         sync.syncSoon();
       },
       existing: (pageId, ids) => existingStrokes(db, pageId, ids),
@@ -282,7 +285,7 @@ export const NotebookEditor = memo(function NotebookEditor({
       setCanRedo(history.canRedo);
     },
   ));
-  // A failed save is reported by the history itself, and the page is read again (onLocalEdit).
+  // What cannot be saved stays on the page and is tried again (db/unsaved.ts, SaveWarning).
   const ignore = () => undefined;
 
   const onChange = useCallback(
@@ -1085,7 +1088,9 @@ export const NotebookEditor = memo(function NotebookEditor({
         const pages = await db.pages.where('notebookId').equals(notebookId).toArray();
         target = pages.find((p) => p.background?.fileId === request.fileId && p.background.pageIndex === request.pageIndex)?.id;
       }
-      if (!target || !pageIds.includes(target)) {
+      // A page that was deleted and put back has a new id.
+      target = target && pageNow(pageIds, target);
+      if (!target) {
         setNotice('That page is no longer in this notebook');
         return;
       }
@@ -1106,6 +1111,21 @@ export const NotebookEditor = memo(function NotebookEditor({
     window.addEventListener(FOLLOW_LINK, on);
     return () => window.removeEventListener(FOLLOW_LINK, on);
   }, [side]);
+  // ---- Earlier versions of a page ----
+  const [versionsOf, setVersionsOf] = useState<string | null>(null);
+  const restoreVersion = async (version: Page) => {
+    const now = await loadPage(db, version.id);
+    if (!now) return;
+    await keepVersion(db, now);
+    const change = restoreChange(now, version);
+    if (change.added.length || change.removedIds.length) await history.change(version.id, change.added, change.removedIds);
+    const { width, height, template, paper } = version;
+    if (now.width !== width || now.height !== height || now.template !== template || now.paper !== paper) {
+      await db.pages.update(version.id, { width, height, template, paper, updatedAt: Date.now(), dirty: 1 });
+    }
+    sync.syncSoon();
+    setNotice('The earlier version was restored.');
+  };
   // ---- Templates: rename or delete a row, change the headings ----
   const [editingTemplate, setEditingTemplate] = useState<Page | null>(null);
   const [renamingRow, setRenamingRow] = useState<{ pageId: string; index: number; name: string } | null>(null);
@@ -1613,6 +1633,10 @@ export const NotebookEditor = memo(function NotebookEditor({
         />
       )}
 
+      {versionsOf && (
+        <VersionsDialog pageId={versionsOf} onRestore={(v) => void restoreVersion(v).catch(() => setNotice('The version could not be restored.'))} onClose={() => setVersionsOf(null)} />
+      )}
+
       {notice && (
         <div className="toast" role="status">
           {notice}
@@ -1643,9 +1667,13 @@ export const NotebookEditor = memo(function NotebookEditor({
           }
           onCopyTo={() => setCopyingPage(pageMenu)}
           onAllPages={() => setPagesOpen(true)}
-          onDelete={() => {
-            if (confirm('Delete this page?')) void deletePage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon());
-          }}
+          onVersions={() => setVersionsOf(pageMenu.id)}
+          onDelete={() =>
+            void deletePage(db, notebook.id, pageMenu.id).then(() => {
+              sync.syncSoon();
+              setNotice('Page moved to the Trash');
+            })
+          }
           onClose={() => setPageMenu(null)}
         />
       )}

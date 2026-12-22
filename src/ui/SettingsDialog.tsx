@@ -1,5 +1,9 @@
-import { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
+import { storageState, type StorageState } from '../db/storage';
+import { formatBytes } from '../sync/account';
+import { LAST_BACKUP } from './BackupNotice';
 import { importBackup } from '../export/exporters';
 import { SecurityDialog } from '../security/SecurityDialog';
 import { CustomizeToolbar } from './CustomizeToolbar';
@@ -8,6 +12,21 @@ import { Icon } from './Icon';
 import { SaveCopy } from './SaveCopy';
 import { act } from './useLibrary';
 import { useTheme, type ThemeChoice } from './theme';
+
+/** The last backup, and what the browser says about its storage. */
+function StorageInfo() {
+  const last = useLiveQuery(() => db.getMeta<number>(LAST_BACKUP), []);
+  const [state, setState] = useState<StorageState | null>(null);
+  useEffect(() => void storageState().then(setState), []);
+  return (
+    <p className="settings-hint">
+      {last ? `Last backup: ${new Date(last).toLocaleDateString(undefined, { dateStyle: 'medium' })}. ` : 'No backup has been made on this device yet. '}
+      {state?.used != null && `Noteboard uses ${formatBytes(state.used)} here${state.free !== null ? `, and ${formatBytes(state.free)} are available` : ''}. `}
+      {state?.kept === true && 'The browser keeps these notes until you delete them.'}
+      {state?.kept === false && 'The browser may clear these notes when the device runs out of space, so keep a copy in Google Drive or a backup.'}
+    </p>
+  );
+}
 
 /** App settings: appearance, security, backups. */
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -81,6 +100,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               if (file) void act(async () => alert(`Imported ${await importBackup(db, file)} items.`));
             }}
           />
+          <StorageInfo />
           <p className="settings-hint">A backup holds your notes with their PDFs, pictures and recordings. Restoring merges the backup into your library. Nothing you have now is overwritten.</p>
         </section>
       </div>

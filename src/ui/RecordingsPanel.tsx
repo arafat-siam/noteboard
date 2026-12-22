@@ -4,6 +4,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { adoptRecordings, convertLinks, pagesWithLinks, pinsOn, removePins } from '../db/audioPins';
 import { db, type StoredStroke } from '../db/db';
 import { addRecording, deleteRecording, renameRecording } from '../db/library';
+import { dropParts, savePart } from '../db/recordingParts';
+import { saveErrorText } from '../db/unsaved';
 import { makePin } from '../ink/audioPins';
 import {
   AUDIO_REQUEST,
@@ -184,7 +186,25 @@ export function RecordingsButton({
     const chunks: Blob[] = [];
     const started = Date.now();
     const id = crypto.randomUUID();
-    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    // Saved every few seconds, so that it survives when iPadOS closes the app. Hidden notes are
+    // the exception: nothing readable of them may be written to the device.
+    const library = db;
+    const keep = !library.inMemory;
+    let saved = 0;
+    let n = 0;
+    const savePending = () => {
+      if (!keep || saved >= chunks.length) return;
+      const data = new Blob(chunks.slice(saved));
+      saved = chunks.length;
+      void savePart(library, { rec: id, n: n++, notebookId: notebook.id, mime: mime.split(';')[0]!, startedAt: started, at: Date.now(), ...(spot ? { note: true } : {}), data }).catch(() => undefined);
+    };
+    rec.ondataavailable = (e) => {
+      if (!e.data.size) return;
+      chunks.push(e.data);
+      if (chunks.length - saved >= 5) savePending();
+    };
+    const finished = () => (keep ? dropParts(library, id).catch(() => undefined) : undefined);
+    const failed = (error: unknown) => onNotice(`The recording could not be saved yet. ${keep ? 'Noteboard tries again at the next launch.' : ''} ${saveErrorText(error)}`);
     rec.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
       stopRecordingSession();
@@ -193,18 +213,23 @@ export function RecordingsButton({
       const discard = recorder.current?.discard;
       recorder.current = null;
       const blob = new Blob(chunks, { type: mime.split(';')[0] });
-      if (!blob.size || discard) return;
+      if (!blob.size || discard) return void finished();
+      savePending();
       if (spot) {
         const replaced = spot.replaces ? [spot.replaces] : [];
-        void addRecording(db, notebook.id, blob, Date.now() - started, 'Voice note', id, true).then(() => {
+        void addRecording(library, notebook.id, blob, Date.now() - started, 'Voice note', id, true).then(() => {
+          void finished();
           onChange(spot.pageId, [makePin(spot, { rec: id, t: 0 })], replaced);
           onNotice('Voice note saved. Drag the pin to move it.');
-        });
+        }, failed);
         return;
       }
       const name = `Recording ${new Date(started).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`;
       // The ink was stamped with this session id; the saved recording gets the same id.
-      void addRecording(db, notebook.id, blob, Date.now() - started, name, id).then(() => sync.syncSoon());
+      void addRecording(library, notebook.id, blob, Date.now() - started, name, id).then(() => {
+        void finished();
+        sync.syncSoon();
+      }, failed);
     };
     rec.start(1000);
     recorder.current = { rec, stream, chunks, started };

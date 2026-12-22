@@ -1,4 +1,4 @@
-import type { LibraryItem, Page } from '../model/types';
+import type { LibraryItem, Page, TrashedPage } from '../model/types';
 
 /**
  * Merges two copies of a page without losing ink from either device.
@@ -74,6 +74,7 @@ export function mergeLibrary(local: LibraryItem[], remote: LibraryItem[]): Libra
       const pageIds = [...new Set([...winner.pageIds, ...loser.pageIds])].filter((id) => !removed.has(id));
       // lastOpenedAt is a local convenience; keep this device's value.
       winner = { ...winner, pageIds, deletedPageIds, lastOpenedAt: l.lastOpenedAt };
+      if (l.trashedPages || r.trashedPages) winner = { ...winner, trashedPages: mergeTrashedPages(l.trashedPages ?? [], r.trashedPages ?? []) };
       // Bookmarks made on either device are kept (newer title wins); removed ones stay removed.
       if (l.bookmarks || r.bookmarks || l.deletedBookmarkIds || r.deletedBookmarkIds) {
         const removedMarks = new Set([...(l.deletedBookmarkIds ?? []), ...(r.deletedBookmarkIds ?? [])]);
@@ -108,6 +109,20 @@ export function mergeLibrary(local: LibraryItem[], remote: LibraryItem[]): Libra
     merged.push(winner);
   }
   return { merged, localChanged, remoteChanged };
+}
+
+/** Every deleted page of either device; put back or deleted for good on one device counts for both. */
+function mergeTrashedPages(a: TrashedPage[], b: TrashedPage[]): TrashedPage[] {
+  const byId = new Map<string, TrashedPage>();
+  for (const t of [...a, ...b]) {
+    const other = byId.get(t.id);
+    if (!other) byId.set(t.id, t);
+    else {
+      const latest = other.at > t.at || (other.at === t.at && other.index >= t.index) ? other : t;
+      byId.set(t.id, { id: t.id, at: latest.at, index: latest.index, ...(other.gone || t.gone ? { gone: true as const } : {}) });
+    }
+  }
+  return [...byId.values()].sort((x, y) => x.at - y.at || x.id.localeCompare(y.id));
 }
 
 function sameItem(a: LibraryItem, b: LibraryItem): boolean {

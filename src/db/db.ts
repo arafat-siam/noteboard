@@ -1,5 +1,6 @@
 import Dexie, { type DexieOptions, type Table } from 'dexie';
 import type { LibraryItem, Page, Stroke, StoredFile } from '../model/types';
+import type { VersionRow } from './versions';
 import { activeLibrary } from './libraries';
 
 export interface MetaRow {
@@ -69,6 +70,19 @@ export interface VaultRow {
   removed?: boolean;
 }
 
+/** A few seconds of a recording that is still being made (src/db/recordingParts.ts). */
+export interface AudioPart {
+  rec: string;
+  n: number;
+  notebookId: string;
+  mime: string;
+  startedAt: number;
+  /** When this part was saved. */
+  at: number;
+  note?: boolean;
+  data: Blob;
+}
+
 /** Local working copy (IndexedDB). Google Drive is the durable copy shared across devices. */
 export class NoteboardDB extends Dexie {
   items!: Table<LibraryItem, string>;
@@ -82,6 +96,11 @@ export class NoteboardDB extends Dexie {
 
   /** Hidden notes, encrypted. */
   vault!: Table<VaultRow, string>;
+
+  /** Earlier versions of pages (versions.ts). Local only. */
+  versions!: Table<VersionRow, string>;
+  /** Recordings being made. */
+  audioParts!: Table<AudioPart, [string, number]>;
 
   /** Held in memory only (open hidden notes). */
   inMemory = false;
@@ -139,6 +158,8 @@ export class NoteboardDB extends Dexie {
     this.version(6).stores({ strokes: 'id, pageId, audioLink.rec' });
     // v7: finds audio pins.
     this.version(7).stores({ strokes: 'id, pageId, audioLink.rec, pin.rec' });
+    // v8: earlier versions of pages, and recordings while they are made.
+    this.version(8).stores({ versions: 'id, pageId, notebookId', audioParts: '[rec+n], rec' });
   }
 
   async getMeta<T>(key: string): Promise<T | undefined> {

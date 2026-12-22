@@ -88,7 +88,7 @@ export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; 
         </div>
         {navItem('clock', 'Recent', { view: 'recents' })}
         {navItem('star', 'Favourites', { view: 'favorites' }, counts.favorites)}
-        {navItem('trash', 'Trash', { view: 'trash' }, library?.trashed.length)}
+        {navItem('trash', 'Trash', { view: 'trash' }, library && library.trashed.length + library.trashedPages.length)}
       </nav>
 
       {hasFolders && (

@@ -2,6 +2,8 @@ import { liveQuery } from 'dexie';
 import { memo, useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
 import { applyEdit, loadPage, onLocalEdit } from '../db/pages';
+import { noteBefore } from '../db/versions';
+import { sync } from '../sync/instance';
 import { InkPage, type ToolSettings } from '../ink/InkPage';
 import { PAGE_HEIGHT, PAGE_WIDTH, type Page, type Stroke } from '../model/types';
 
@@ -74,6 +76,8 @@ export const PageSlot = memo(function PageSlot(props: Props) {
     const stopEdits = onLocalEdit((edit) => {
       if (edit.db !== db || edit.pageId !== pageId) return;
       const shown = shownRef.current;
+      // The page as it was before may be kept as an earlier version.
+      if (shown && !edit.failed) void noteBefore(db, shown, edit.removedIds.length, sync.whenQuiet).catch(() => undefined);
       if (edit.failed || !shown || loading) void reload();
       else show(applyEdit(shown, edit));
     });

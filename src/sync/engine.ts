@@ -6,6 +6,7 @@ import { mergeLibrary, mergePage, samePageContent } from './merge';
 import { EMPTY_PRESETS, mergePresets, readPresets, writePresets, type PresetState } from '../ink/presets';
 import { compactPage } from './compact';
 import { loadPage, writePage, removePages } from '../db/pages';
+import { keepVersion, pruneVersions } from '../db/versions';
 import { clearRemovalQueue, expandLocalOnly, getLocalOnlyRoots, takeRemovalQueue } from './localOnly';
 import { hiddenChangesWaiting, syncHidden } from '../hidden/sync';
 import { filesInUse, GONE_FILES, HIDDEN_HERE, isHiddenTombstone, rescuePages, rescueUnsynced } from '../hidden/transfer';
@@ -672,6 +673,8 @@ export class SyncEngine {
           }
           if (result.remoteChanged) libraryNeedsPush = true;
         });
+        // Also earlier versions of notes that were hidden or deleted on another device.
+        await pruneVersions(db);
         // Toolbar presets travel in the same file.
         const presetMerge = mergePresets(await readPresets(db), remote.presets ?? EMPTY_PRESETS);
         if (presetMerge.localChanged) await writePresets(presetMerge.merged, db, false);
@@ -716,15 +719,19 @@ export class SyncEngine {
     await inParallel(toPull, PARALLEL, async (file) => {
       await this.pauseWhileBusy();
       const remote = await drive.downloadJson<Page>(file.id);
-      await db.transaction('rw', db.pages, db.strokes, async () => {
+      const before = await db.transaction('rw', db.pages, db.strokes, async () => {
         const local = await loadPage(db, remote.id);
         if (!local) {
           await writePage(db, { ...remote, dirty: 0 });
-          return;
+          return null;
         }
         const merged = mergePage(local, remote);
         await writePage(db, { ...merged, dirty: samePageContent(merged, remote) ? 0 : 1 });
+        const left = new Set(merged.strokes.map((s) => s.id));
+        return local.strokes.some((s) => !left.has(s.id)) ? local : null;
       });
+      // Ink was erased on another device: the page as it was here can be brought back.
+      if (before) await keepVersion(db, before).catch(() => undefined);
       await db.sync.put({ key: file.name, fileId: file.id, remoteModified: file.modifiedTime });
       step();
     });

@@ -360,18 +360,19 @@ export async function importBackup(db: NoteboardDB, file: Blob): Promise<number>
   return backup.items.filter((i) => !i.deleted).length;
 }
 
-/** Share sheet on iPad (Save to Files, AirDrop, Mail…), download elsewhere. */
-export async function shareOrDownload(blob: Blob, filename: string): Promise<void> {
+/** Share sheet on iPad (Save to Files, AirDrop, Mail…), download elsewhere. False when the user cancelled. */
+export async function shareOrDownload(blob: Blob, filename: string): Promise<boolean> {
   const file = new File([blob], filename, { type: blob.type });
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title: filename });
-      return;
+      return true;
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (error instanceof DOMException && error.name === 'AbortError') return false;
     }
   }
   saveFile(blob, filename);
+  return true;
 }
 
 /** An ordinary download. */
@@ -385,21 +386,22 @@ export function saveFile(blob: Blob, filename: string): void {
 }
 
 /** Several files at once (e.g. one PNG per page): one share sheet, or one download each. */
-export async function shareOrDownloadAll(files: { blob: Blob; name: string }[]): Promise<void> {
+export async function shareOrDownloadAll(files: { blob: Blob; name: string }[]): Promise<boolean> {
   if (files.length === 1) return shareOrDownload(files[0]!.blob, files[0]!.name);
   const list = files.map((f) => new File([f.blob], f.name, { type: f.blob.type }));
   if (navigator.canShare?.({ files: list })) {
     try {
       await navigator.share({ files: list });
-      return;
+      return true;
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (error instanceof DOMException && error.name === 'AbortError') return false;
     }
   }
   for (const f of files) {
     await shareOrDownload(f.blob, f.name);
     await new Promise((r) => setTimeout(r, 250));
   }
+  return true;
 }
 
 export function safeFilename(name: string): string {
