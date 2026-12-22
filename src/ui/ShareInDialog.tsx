@@ -1,3 +1,4 @@
+import { askConfirm, showToCopy } from './ask';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createShareKey, removeShareKey, savedShareKey, shareKeyStatus, type ShareKeyStatus } from '../sync/shareKey';
@@ -14,7 +15,7 @@ function CopyRow({ label, value, secret }: { label: string; value: string; secre
       <button
         className="secondary"
         aria-label={`Copy ${label.toLowerCase()}`}
-        onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true), () => window.prompt('Copy this text:', value))}
+        onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true), () => showToCopy(value))}
       >
         <Icon name={copied ? 'check' : 'copy'} size={16} /> {copied ? 'Copied' : 'Copy'}
       </button>
@@ -46,12 +47,12 @@ export function ShareInDialog({ onClose }: { onClose: () => void }) {
   };
   useEffect(() => void run(shareKeyStatus), []);
 
-  const create = () => {
-    if (status?.on && !window.confirm('Create a new key? The old key stops working, and the shortcut needs the new one.')) return;
+  const create = async () => {
+    if (status?.on && !(await askConfirm('Create a new key?', { text: 'The old key stops working, and the shortcut needs the new one.', action: 'Create' }))) return;
     void run(createShareKey);
   };
-  const turnOff = () => {
-    if (!window.confirm('Turn off “Add to Noteboard”? The shortcut stops working on all devices. PDFs that were already added remain.')) return;
+  const turnOff = async () => {
+    if (!(await askConfirm('Turn off “Add to Noteboard”?', { text: 'The shortcut stops working on all devices. PDFs that were already added remain.', action: 'Turn off' }))) return;
     void run(async () => {
       await removeShareKey();
       return { status: { on: false }, key: null };

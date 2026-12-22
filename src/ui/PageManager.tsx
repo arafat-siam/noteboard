@@ -1,3 +1,4 @@
+import { tell } from './ask';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
@@ -74,7 +75,7 @@ export function PageManager(props: {
   };
   const cut = async () => {
     if (selected.length >= pageIds.length) {
-      alert('A notebook must contain at least one page. Copy the pages instead, or add a page first.');
+      tell('A notebook must contain at least one page. Copy the pages instead, or add a page first.');
       return;
     }
     await copy();

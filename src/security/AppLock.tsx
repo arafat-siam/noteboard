@@ -1,3 +1,4 @@
+import { askConfirm } from '../ui/ask';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { mainDb as db } from '../db/db';
 import { allLibraries } from '../db/libraries';
@@ -6,6 +7,7 @@ import { signOut, wasConnected } from '../sync/auth';
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH, isValidPin, pinLock } from './pin';
 import { Icon } from '../ui/Icon';
 import { lockAllNotebooks } from './notebookLock';
+import { Welcome } from './Welcome';
 
 const LOCK_EVENT = 'noteboard-lock';
 
@@ -58,6 +60,11 @@ export function AppLock({ children }: { children: ReactNode }) {
     if (state === 'locked') lockAllNotebooks();
   }, [state]);
 
+  const [introduced, setIntroduced] = useState(false);
+  const skip = () => {
+    pinLock.skipSetup();
+    setState('unlocked');
+  };
   const unlocked = state === 'unlocked';
   return (
     <>
@@ -66,15 +73,10 @@ export function AppLock({ children }: { children: ReactNode }) {
           {children}
         </div>
       )}
-      {!unlocked && (
-        <LockScreen
-          mode={state}
-          onUnlocked={() => setState('unlocked')}
-          onSkip={() => {
-            pinLock.skipSetup();
-            setState('unlocked');
-          }}
-        />
+      {state === 'setup' && !introduced ? (
+        <Welcome onPasscode={() => setIntroduced(true)} onDone={skip} />
+      ) : (
+        !unlocked && <LockScreen mode={state} onUnlocked={() => setState('unlocked')} onSkip={skip} />
       )}
     </>
   );
@@ -206,7 +208,7 @@ function LockScreen({ mode, onUnlocked, onSkip }: { mode: 'setup' | 'locked'; on
         </div>
         {mode === 'setup' && (
           <button className="link lock-forgot" onClick={onSkip}>
-            Skip for now
+            Continue without a passcode
           </button>
         )}
         {mode === 'locked' && (
@@ -216,9 +218,9 @@ function LockScreen({ mode, onUnlocked, onSkip }: { mode: 'setup' | 'locked'; on
               const driveNote = wasConnected()
                 ? 'Your notes in Google Drive are not affected and will download again after you sign in to Google.'
                 : 'Google Drive is not connected. Notes on this iPad will be permanently deleted.';
-              if (confirm(`Reset Noteboard on this iPad?\n\nAll local data will be erased and you can set a new passcode.\n\n${driveNote}`)) {
-                void resetThisDevice();
-              }
+              void askConfirm('Reset Noteboard on this iPad?', { text: `All local data will be erased and you can set a new passcode.\n\n${driveNote}`, action: 'Erase and reset', danger: true }).then((yes) => {
+                if (yes) void resetThisDevice();
+              });
             }}
           >
             Forgot passcode?

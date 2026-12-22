@@ -1,3 +1,4 @@
+import { askConfirm } from './ask';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Route } from '../App';
 import { db } from '../db/db';
@@ -398,12 +399,13 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           <button
             className="danger"
             onClick={() => {
-              if (confirm('Permanently delete everything in the Trash? This cannot be undone.')) {
+              void askConfirm('Empty the Trash?', { text: 'Everything in it is deleted permanently. This cannot be undone.', action: 'Empty Trash', danger: true }).then((yes) => {
+                if (!yes) return;
                 void act(async () => {
                   await purgePages(db, library.trashedPages.map((t) => ({ notebookId: t.notebook.id, id: t.id })));
                   await purgeItems(db, library.trashed.map((i) => i.id));
                 });
-              }
+              });
             }}
           >
             Empty Trash
@@ -912,7 +914,9 @@ function ItemMenu(props: {
               label="Delete permanently"
               danger
               onClick={run(() => {
-                if (confirm(`Permanently delete “${item.name}”? This cannot be undone.`)) void act(() => purgeItems(db, [item.id]));
+                void askConfirm(`Delete “${item.name}” permanently?`, { text: 'This cannot be undone.', action: 'Delete', danger: true }).then((yes) => {
+                  if (yes) void act(() => purgeItems(db, [item.id]));
+                });
               })}
             />
           </>
@@ -955,7 +959,9 @@ function ItemMenu(props: {
                 icon="cloud"
                 label="Sync with Google Drive again"
                 onClick={run(() => {
-                  if (confirm(`Sync “${item.name}” with Google Drive again?`)) void act(() => setLocalOnly(db, item.id, false));
+                  void askConfirm(`Sync “${item.name}” with Google Drive again?`, { action: 'Sync' }).then((yes) => {
+                  if (yes) void act(() => setLocalOnly(db, item.id, false));
+                });
                 })}
               />
             ) : props.localOnly ? (
@@ -965,14 +971,12 @@ function ItemMenu(props: {
                 icon="tablet"
                 label="Keep on this iPad only"
                 onClick={run(() => {
-                  const ok = confirm(
-                    `Keep ${what} on this iPad only?
-
-- It will not be uploaded to Google Drive, and any existing copy there will be removed.
-- It will not appear on your other devices.
-- If this iPad is lost or reset, these notes cannot be recovered. Export a PDF or backup to keep a copy.`,
-                  );
-                  if (ok) void act(() => setLocalOnly(db, item.id, true));
+                  void askConfirm(`Keep ${what} on this iPad only?`, {
+                    text: 'It will not be uploaded to Google Drive, and any existing copy there will be removed.\n\nIt will not appear on your other devices.\n\nIf this iPad is lost or reset, these notes cannot be recovered. Export a PDF or backup to keep a copy.',
+                    action: 'Keep on this iPad',
+                  }).then((yes) => {
+                  if (yes) void act(() => setLocalOnly(db, item.id, true));
+                });
                 })}
               />
             )}

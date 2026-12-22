@@ -1,3 +1,4 @@
+import { askConfirm, tell } from './ask';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { db } from '../db/db';
@@ -1162,7 +1163,7 @@ export const NotebookEditor = memo(function NotebookEditor({
       later ? `The ${{ chapter: 'chapters', topic: 'topics', exam: 'topics', type: 'types', problem: 'problems' }[row.kind]} after it will move up${row.kind === 'exam' ? '' : ' and get new numbers'}.` : '',
       pages || row.ink.length || later ? 'This cannot be undone.' : '',
     ].filter(Boolean);
-    if (confirm(`Delete ${what}?${details.length ? `\n\n${details.join(' ')}` : ''}`)) moveFormRows(pageId, () => deleteFormRow(db, pageId, index));
+    if (await askConfirm(`Delete ${what}?`, { text: details.join(' '), action: 'Delete', danger: true })) moveFormRows(pageId, () => deleteFormRow(db, pageId, index));
   };
   const onFormActionRef = useRef(onFormAction);
   onFormActionRef.current = onFormAction;
@@ -1430,7 +1431,7 @@ export const NotebookEditor = memo(function NotebookEditor({
                   if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
                 });
               })
-              .catch(() => alert('This PDF could not be opened.'))
+              .catch(() => tell('This PDF could not be opened.'))
               .finally(() => setAddingPdf(false));
           }}
         />

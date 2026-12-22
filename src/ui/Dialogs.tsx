@@ -1,18 +1,15 @@
+import { useDialog } from './useDialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ID } from '../model/types';
 import type { LibraryState } from './useLibrary';
 import { isWithin } from '../db/library';
 import { Icon } from './Icon';
 
-export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+export function Modal({ title, children, onClose, alert }: { title: string; children: ReactNode; onClose: () => void; /** A question or message that needs an answer first. */ alert?: boolean }) {
+  const ref = useDialog(onClose);
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" role="dialog" aria-label={title} onClick={(e) => e.stopPropagation()}>
+      <div className="modal" ref={ref} tabIndex={-1} role={alert ? 'alertdialog' : 'dialog'} aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <h2>{title}</h2>
         {children}
       </div>

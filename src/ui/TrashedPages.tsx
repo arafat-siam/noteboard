@@ -1,3 +1,4 @@
+import { askConfirm } from './ask';
 import { db } from '../db/db';
 import { purgePages, restorePages, type TrashEntry } from '../db/pageTrash';
 import { isNotebookUnlocked } from '../security/notebookLock';
@@ -48,7 +49,9 @@ export function TrashedPages({ entries, label, isNight }: { entries: TrashEntry[
               danger
               onClick={() => {
                 setOpen(null);
-                if (confirm('Permanently delete this page? This cannot be undone.')) void act(() => purgePages(db, [{ notebookId: open.notebook.id, id: open.id }]));
+                void askConfirm('Delete this page permanently?', { text: 'This cannot be undone.', action: 'Delete', danger: true }).then((yes) => {
+                  if (yes) void act(() => purgePages(db, [{ notebookId: open.notebook.id, id: open.id }]));
+                });
               }}
             />
           </div>

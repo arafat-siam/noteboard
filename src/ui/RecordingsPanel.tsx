@@ -1,3 +1,4 @@
+import { askConfirm, askText } from './ask';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -410,8 +411,9 @@ function RecordingRow(props: { notebook: Notebook; recording: Recording; active:
           className="icon-button"
           aria-label="Rename"
           onClick={() => {
-            const name = prompt('Recording name', r.name);
-            if (name) void renameRecording(db, props.notebook.id, r.id, name).then(() => sync.syncSoon());
+            void askText('Recording name', r.name, 'Rename').then((name) => {
+                  if (name) void renameRecording(db, props.notebook.id, r.id, name).then(() => sync.syncSoon());
+                });
           }}
         >
           <Icon name="pen" size={18} />
@@ -420,10 +422,12 @@ function RecordingRow(props: { notebook: Notebook; recording: Recording; active:
           className="icon-button danger-text"
           aria-label="Delete recording"
           onClick={() => {
-            if (confirm(`Delete “${r.name}”? Your writing is kept. Only the audio and its pins are removed.`))
+            void askConfirm(`Delete “${r.name}”?`, { text: 'Your writing is kept. Only the audio and its pins are removed.', action: 'Delete', danger: true }).then((yes) => {
+              if (!yes) return;
               void deleteRecording(db, props.notebook.id, r.id)
                 .then(() => removePins(db, props.notebook.pageIds, r.id))
                 .then(() => sync.syncSoon());
+            });
           }}
         >
           <Icon name="trash" size={18} />

@@ -1,3 +1,4 @@
+import { useDialog } from './useDialog';
 import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { MenuItem } from './Menu';
@@ -84,11 +85,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
   const [copied, setCopied] = useState(false);
   const [stopping, setStopping] = useState(false);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
   useEffect(() => {
     // Links made, updated or stopped on another device a moment ago.
     void ensureToken()
@@ -98,7 +95,7 @@ export function ShareDialog({ item, onClose }: { item: LibraryItem; onClose: () 
 
   const frame = (body: ReactNode) => (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className={`modal share-window${item.kind === 'folder' && GOOGLE_API_KEY ? ' tall' : ''}`} role="dialog" aria-modal="true" aria-label={`Share ${item.name}`} onClick={(e) => e.stopPropagation()}>
+      <div className={`modal share-window${item.kind === 'folder' && GOOGLE_API_KEY ? ' tall' : ''}`} ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Share ${item.name}`} onClick={(e) => e.stopPropagation()}>
         <div className="chooser-head">
           <h2>Share “{item.name}”</h2>
           <button className="icon-button" aria-label="Close" onClick={onClose}>

@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { db } from '../db/db';
 import { lockNow } from '../security/AppLock';
 import { pinLock } from '../security/pin';
@@ -9,7 +10,9 @@ import type { SyncStatus } from '../sync/engine';
 import { sync, useSyncStatus } from '../sync/instance';
 import { DisconnectDialog, openAccountChoice } from './AccountDialogs';
 import { openFreeSpace } from './FreeSpaceDialog';
+import { HelpDialog } from './HelpDialog';
 import { Icon, type IconName } from './Icon';
+import { ProblemReport } from './ProblemReport';
 import { ShareInDialog } from './ShareInDialog';
 
 /** How the sync state shows on the account picture: tick, turning ring, arrow, "!" or grey cloud. */
@@ -105,6 +108,7 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
   const [open, setOpen] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [sharingIn, setSharingIn] = useState(false);
+  const [help, setHelp] = useState<'help' | 'report' | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const waiting = useLiveQuery(() => db.pages.where('dirty').equals(1).count(), []) ?? 0;
   const connected = !['signed-out', 'not-configured'].includes(status.state);
@@ -132,6 +136,8 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
   return (
     <div className="account" ref={rootRef}>
       {sharingIn && <ShareInDialog onClose={() => setSharingIn(false)} />}
+      {/* In the body: the sidebar may slide away, and would take the window with it. */}
+      {help && createPortal(help === 'help' ? <HelpDialog onClose={() => setHelp(null)} onReport={() => setHelp('report')} /> : <ProblemReport onClose={() => setHelp(null)} />, document.body)}
       {disconnecting && <DisconnectDialog onClose={() => setDisconnecting(false)} />}
       {open && (
         <div className="account-panel" role="dialog" aria-label="Account">
@@ -229,6 +235,15 @@ export function AccountButton({ onOpenSettings }: { onOpenSettings: () => void }
               }}
             >
               <Icon name="settings" size={18} /> Settings
+            </button>
+            <button
+              className="menu-row"
+              onClick={() => {
+                setOpen(false);
+                setHelp('help');
+              }}
+            >
+              <Icon name="info" size={18} /> Help
             </button>
             {requests !== null && (
               <a className="menu-row" href="/admin/">

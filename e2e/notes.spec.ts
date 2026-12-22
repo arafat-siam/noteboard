@@ -29,7 +29,7 @@ test('ink that cannot be saved stays, with a warning, and is saved later', async
   await write(page);
   await expect(page.getByText('Your latest changes are not saved yet')).toBeVisible();
   await page.evaluate(() => ((window as unknown as { broken: boolean }).broken = false));
-  await page.getByRole('button', { name: 'Try again' }).click();
+  // By itself, within a few seconds.
   await expect(page.getByText('Your latest changes are not saved yet')).toBeHidden();
   await expect.poll(() => storedInk(page)).toBe(1);
   errors.length = 0; // the failed save is meant to happen here

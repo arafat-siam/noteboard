@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import { passWelcome } from './app';
 
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/json' };
 let folder: string;
@@ -32,7 +33,7 @@ test.afterAll(async () => {
 
 test('a new version waits for the user, and the old one keeps its files until then', async ({ page }) => {
   await page.goto(`http://localhost:${(server.address() as AddressInfo).port}/noteboard/`);
-  await page.getByRole('button', { name: 'Skip for now' }).click();
+  await passWelcome(page);
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
 
   // The new version: another page, and a service worker that lists it.

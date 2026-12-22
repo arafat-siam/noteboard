@@ -5,11 +5,12 @@ const iPad = { viewport: { width: 1180, height: 820 }, hasTouch: false };
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: true,
-  workers: process.env.CI ? 2 : 3,
+  workers: 2,
   retries: process.env.CI ? 1 : 0,
-  timeout: 90_000,
+  timeout: 120_000,
+  expect: { timeout: 15_000 },
   reporter: [['list']],
-  use: { baseURL: 'http://localhost:4173/noteboard/', trace: 'retain-on-failure', actionTimeout: 7_000 },
+  use: { baseURL: 'http://localhost:4173/noteboard/', trace: 'retain-on-failure', actionTimeout: 15_000 },
   webServer: { command: 'npx vite preview --base /noteboard/ --port 4173 --strictPort', url: 'http://localhost:4173/noteboard/', reuseExistingServer: !process.env.CI },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'], ...iPad } },

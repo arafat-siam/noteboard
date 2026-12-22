@@ -1,3 +1,4 @@
+import { tell } from './ask';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
@@ -111,7 +112,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = '';
-              if (file) void act(async () => alert(`Imported ${await importBackup(db, file)} items.`));
+              if (file) void act(async () => tell(`Imported ${await importBackup(db, file)} items.`, 'Backup restored'));
             }}
           />
           <StorageInfo />

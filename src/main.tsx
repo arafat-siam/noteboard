@@ -1,3 +1,4 @@
+import { Questions } from './ui/ask';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
@@ -115,6 +116,7 @@ function open(): void {
             <App />
           </AccessGate>
         </AppLock>
+        <Questions />
       </ErrorScreen>
     </StrictMode>,
   );

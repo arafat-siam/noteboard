@@ -1,3 +1,4 @@
+import { askText } from './ask';
 import { useEffect, useMemo, useState } from 'react';
 import { db } from '../db/db';
 import { setNotebookSettings } from '../db/library';
@@ -8,9 +9,9 @@ import { sync } from '../sync/instance';
 import { Icon } from './Icon';
 
 /** Bookmarks a page under a title the user types. */
-export function addBookmark(notebook: Notebook, pageId: string | undefined): void {
+export async function addBookmark(notebook: Notebook, pageId: string | undefined): Promise<void> {
   if (!pageId) return;
-  const title = prompt('Bookmark title', `Page ${notebook.pageIds.indexOf(pageId) + 1}`)?.trim();
+  const title = await askText('Bookmark title', `Page ${notebook.pageIds.indexOf(pageId) + 1}`, 'Add');
   if (!title) return;
   const bookmarks = [...(notebook.bookmarks ?? []), { id: newId(), pageId, title: title.slice(0, 80), createdAt: Date.now() }];
   void setNotebookSettings(db, notebook.id, { bookmarks }).then(() => sync.syncSoon());
@@ -63,8 +64,9 @@ export function ContentsPanel(props: {
               aria-label={`Rename ${b.title}`}
               title="Rename"
               onClick={() => {
-                const title = prompt('Bookmark title', b.title)?.trim();
-                if (title) save((notebook.bookmarks ?? []).map((x) => (x.id === b.id ? { ...x, title: title.slice(0, 80) } : x)));
+                void askText('Bookmark title', b.title, 'Rename').then((title) => {
+                  if (title) void save((notebook.bookmarks ?? []).map((x) => (x.id === b.id ? { ...x, title: title.slice(0, 80) } : x)));
+                });
               }}
             >
               <Icon name="edit" size={16} />

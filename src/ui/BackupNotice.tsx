@@ -31,7 +31,22 @@ export function BackupNotice() {
     const only = !ink ? 0 : connected ? where.localOnly : where.localOnly + where.waiting;
     return { only, last, due: backupDue(only, last, later) };
   }, [connected]);
-  if (!found || (!found.due && !saving)) return null;
+  if (!found || !found.only) return null;
+  if (!found.due && !saving) {
+    // Put off, or backed up lately: one line stays for as long as Google Drive is not connected.
+    if (connected || state === 'not-configured') return null;
+    return (
+      <div className="backup-line" role="status">
+        <Icon name="cloudOff" size={18} />
+        <span>
+          Google Drive is not connected. {found.last ? `Last backup: ${new Date(found.last).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}.` : 'Your notes are not backed up.'}
+        </span>
+        <button className="link" onClick={() => signIn()}>
+          Connect
+        </button>
+      </div>
+    );
+  }
   const pages = `${found.only} page${found.only === 1 ? ' is' : 's are'}`;
   return (
     <div className="backup-notice" role="status">

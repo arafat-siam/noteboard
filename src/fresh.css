@@ -2403,3 +2403,34 @@ button.trashed-page { display: flex; flex-direction: column; align-items: flex-s
 .report-what { width: 100%; min-height: 76px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: 16px; resize: vertical; }
 .report-facts { max-height: 220px; margin: 0; padding: 12px; overflow: auto; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .report-clear { align-self: flex-start; min-height: 44px; }
+
+/* ---- Questions, first launch, help ---- */
+.modal:focus, .welcome:focus { outline: none; }
+.questions .modal-backdrop { z-index: 2100; }
+.questions .modal { width: min(420px, 100%); }
+.dialog-text { margin: 0 0 10px; line-height: 1.5; }
+.welcome { display: flex; flex-direction: column; align-items: center; gap: 12px; width: min(440px, 100%); max-height: 100%; padding: 24px 8px; overflow-y: auto; text-align: center; }
+.welcome-icon { display: grid; place-items: center; flex: none; width: 72px; height: 72px; border-radius: 22px; background: var(--surface-2); }
+.welcome h1 { margin: 8px 0 0; font-size: 26px; line-height: 1.2; }
+.welcome > p { margin: 0; color: var(--muted); font-size: 16px; line-height: 1.45; }
+.welcome ul { display: flex; flex-direction: column; gap: 16px; margin: 14px 0; padding: 0; list-style: none; text-align: left; font-size: 16px; line-height: 1.4; }
+.welcome li { display: flex; gap: 14px; }
+.welcome li > .icon { flex: none; margin-top: 1px; color: var(--muted); }
+.welcome-actions { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: min(320px, 100%); margin-top: 10px; }
+.welcome-actions button { min-height: 48px; justify-content: center; font-size: 16px; }
+.welcome-steps { display: flex; gap: 8px; margin-top: 6px; }
+.welcome-steps i { width: 7px; height: 7px; border-radius: 50%; background: var(--fill-strong); }
+.welcome-steps i.on { background: var(--text); }
+.help { display: flex; flex-direction: column; max-height: min(560px, 62vh); overflow-y: auto; }
+.help section { border-bottom: 1px solid var(--hairline); }
+.help section:last-child { border-bottom: none; }
+.help h3 { margin: 0; font-size: 16px; }
+.help h3 button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 0 4px; background: none; color: var(--text); font: inherit; text-align: left; }
+.help h3 button span { flex: 1; }
+.help h3 .icon { color: var(--muted); }
+.help dl { display: flex; flex-direction: column; gap: 12px; margin: 2px 4px 18px 36px; font-size: 15px; line-height: 1.45; }
+.help dt { font-weight: 600; }
+.help dd { margin: 2px 0 0; color: var(--muted); }
+.backup-line { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+.backup-line .icon { flex: none; color: var(--danger); }
+.backup-line button { min-height: 44px; }

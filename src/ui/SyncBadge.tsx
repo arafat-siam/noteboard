@@ -1,3 +1,4 @@
+import { askConfirm } from './ask';
 import type { ReactNode } from 'react';
 import { signIn, signOut } from '../sync/auth';
 import { sync, useSyncStatus } from '../sync/instance';
@@ -96,10 +97,11 @@ export function SyncBadge({ compact = false }: { compact?: boolean }) {
           <button
             className="link muted"
             onClick={() => {
-              if (confirm('Disconnect Google Drive on this iPad? Your notes stay on this iPad and in Drive.')) {
+              void askConfirm('Disconnect Google Drive on this iPad?', { text: 'Your notes stay on this iPad and in Drive.', action: 'Disconnect' }).then((yes) => {
+                if (!yes) return;
                 signOut();
                 void sync.syncNow();
-              }
+              });
             }}
           >
             Disconnect Google Drive

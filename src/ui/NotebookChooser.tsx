@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDialog } from './useDialog';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ancestors } from '../db/library';
 import type { Folder, ID, LibraryItem, Notebook } from '../model/types';
 import { FolderGlyph } from './Dialogs';
@@ -22,11 +23,7 @@ export function NotebookChooser(props: { title: string; currentNotebookId: ID; o
   /** Which way the list slides in. */
   const [moved, setMoved] = useState<'in' | 'out' | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
   const searched = query.trim().toLowerCase();
   // A folder that was deleted meanwhile leads back to the top.
   const folder = folderId ? library?.visible.find((i): i is Folder => i.id === folderId && i.kind === 'folder') : undefined;
@@ -83,7 +80,7 @@ export function NotebookChooser(props: { title: string; currentNotebookId: ID; o
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal chooser" role="dialog" aria-modal="true" aria-label={props.title} onClick={(e) => e.stopPropagation()}>
+      <div className="modal chooser" ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={props.title} onClick={(e) => e.stopPropagation()}>
         <div className="chooser-head">
           <h2>{props.title}</h2>
           <button className="icon-button" aria-label="Close" onClick={onClose}>

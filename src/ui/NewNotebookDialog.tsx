@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useDialog } from './useDialog';
+import { useState } from 'react';
 import { DARK_PAPER, PAPER_COLORS, TEMPLATE_LABELS, templateStyle } from '../ink/templates';
 import { dimsFor, orientationOf, PAGE_SIZE_ORDER, PAGE_SIZES, sizeIdOf, type PageDims } from '../model/pageSizes';
 import { COVER_COLORS, type PaperTemplate } from '../model/types';
@@ -32,12 +33,8 @@ export function NewNotebookDialog(props: { onCreate: (options: NewNotebookOption
   const [paper, setPaper] = useState<string>(PAPER_COLORS[0]!.value);
   const [size, setSize] = useState<PageDims>(() => dimsFor('a4', 'portrait'));
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [props]);
 
+  const dialog = useDialog(props.onClose);
   const orientation = orientationOf(size);
   const sizeId = sizeIdOf(size);
   const night = paper === NIGHT;
@@ -56,7 +53,7 @@ export function NewNotebookDialog(props: { onCreate: (options: NewNotebookOption
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
-      <div className="modal nb-create" role="dialog" aria-label="New notebook" onClick={(e) => e.stopPropagation()}>
+      <div className="modal nb-create" ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label="New notebook" onClick={(e) => e.stopPropagation()}>
         <div className="nb-create-head">
           <h2>New notebook</h2>
           <button className="header-icon" aria-label="Close" onClick={props.onClose}>

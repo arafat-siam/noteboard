@@ -1,3 +1,4 @@
+import { askConfirm, showToCopy, tell } from '../ui/ask';
 import {
   useCallback,
   useContext,
@@ -3243,7 +3244,7 @@ export function InkPage({
           createdAt: Date.now() + i,
         });
       } catch {
-        alert("This picture could not be added.");
+        tell("This picture could not be added.");
       }
     }
     if (!added.length) return;
@@ -3275,7 +3276,7 @@ export function InkPage({
     setCanvasMenu(null);
     if (pasteInk(at)) return;
     if (!(await pasteFromSystem(at)))
-      alert("Nothing to paste. Copy ink or a picture first.");
+      tell("Nothing to paste. Copy ink or a picture first.");
   };
 
   const arrangeSelection = (action: ArrangeAction) => {
@@ -3638,16 +3639,15 @@ export function InkPage({
     onRequestSelect?.();
   };
   /** Makes items part of the page for good, after asking. */
-  const flattenItems = (ids: Iterable<string> | null) => {
+  const flattenItems = async (ids: Iterable<string> | null) => {
     const wanted = ids && new Set(ids);
     const items = page.strokes.filter((s) => !s.flat && s.tool !== "audio" && (!wanted || wanted.has(s.id)));
     if (!items.length) return;
     const what = !ids ? "everything on this page" : items.length === 1 ? "this item" : `these ${items.length} items`;
-    const ok = confirm(
-      `Flatten ${what}?
-
-It becomes a permanent part of the page. It can no longer be selected, moved, edited, erased or unlocked. This cannot be undone.`,
-    );
+    const ok = await askConfirm(`Flatten ${what}?`, {
+      text: "It becomes a permanent part of the page. It can no longer be selected, moved, edited, erased or unlocked. This cannot be undone.",
+      action: "Flatten",
+    });
     if (!ok) return;
     onFlatten(page.id, items);
     setSelection(null);
@@ -3672,7 +3672,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
     if (handwriting(strokes).length) {
       const token = getToken();
       if (!token || !navigator.onLine) {
-        alert(
+        tell(
           "Reading handwriting requires an internet connection and Google Drive. Connect Google Drive from the account menu, then try again.",
         );
         return;
@@ -3688,7 +3688,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
           : "";
         text = [read, typed].filter(Boolean).join("\n");
       } catch {
-        alert(
+        tell(
           "The handwriting could not be read. Check the connection and try again.",
         );
         return;
@@ -3697,13 +3697,13 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
       }
     }
     if (!text) {
-      alert("No text was found in the selection.");
+      tell("No text was found in the selection.");
       return;
     }
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      prompt("Copy this text:", text);
+      showToCopy(text);
     }
     setMenuPanel(null);
   };
@@ -3834,7 +3834,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
         void resolveDropped(dropped).then((blobs) => {
           if (blobs.length) void insertPictures(blobs, at);
           else if (dropped.files.length || dropped.urls.length)
-            alert(
+            tell(
               "This picture could not be added. Save it to Photos first, then drag it from there.",
             );
         });
@@ -3910,7 +3910,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
                   setCanvasMenu(null);
                   void navigator.clipboard
                     .writeText(line)
-                    .catch(() => prompt("Copy this text:", line));
+                    .catch(() => showToCopy(line));
                 }}
               >
                 Copy line
@@ -3924,7 +3924,7 @@ It becomes a permanent part of the page. It can no longer be selected, moved, ed
                 setCanvasMenu(null);
                 void navigator.clipboard
                   .writeText(all)
-                  .catch(() => prompt("Copy this text:", all));
+                  .catch(() => showToCopy(all));
               }}
             >
               Copy page text

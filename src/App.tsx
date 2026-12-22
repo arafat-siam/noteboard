@@ -1,3 +1,4 @@
+import { tell } from './ui/ask';
 import { useEffect, useState } from 'react';
 import { db, mainDb } from './db/db';
 import { markOpened, purgeExpiredTrash } from './db/library';
@@ -95,7 +96,7 @@ function Library({ hidden }: { hidden: boolean }) {
   const canSplit = !hidden && !isPhone();
   const onOpening = async (id: string): Promise<boolean> => {
     if (await isBeingHidden(id)) {
-      alert('This notebook is being encrypted and cannot be opened now.');
+      tell('This notebook is being encrypted and cannot be opened now.');
       return false;
     }
     void markOpened(db, id);

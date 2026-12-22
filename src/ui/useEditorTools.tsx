@@ -1,3 +1,4 @@
+import { askConfirm } from './ask';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isBrushKind } from '../ink/brushes';
 import type { ToolKind, ToolSettings } from '../ink/InkPage';
@@ -160,10 +161,10 @@ export function useEditorTools(openPalette: (x: number, y: number) => void) {
       void readPresets()
         .then((st) => writePresets({ ...st, defaultId: id, defaultAt: Date.now() }))
         .then(() => sync.syncSoon()),
-    remove: (id: string) => {
+    remove: async (id: string) => {
       const target = presetState?.presets.find((x) => x.id === id);
       if (!target || (presetState?.presets.length ?? 0) <= 1) return;
-      if (!confirm(`Delete the preset “${target.name}”? The pens in it will be removed from this toolbar preset.`)) return;
+      if (!(await askConfirm(`Delete the preset “${target.name}”?`, { text: 'The pens in it will be removed from this toolbar preset.', action: 'Delete', danger: true }))) return;
       void readPresets()
         .then((st) => {
           const presets = st.presets.filter((x) => x.id !== id);

@@ -1,3 +1,4 @@
+import { tell } from './ask';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { listShares } from '../share/share';
 import { useMemo } from 'react';
@@ -54,7 +55,7 @@ export async function act(action: () => Promise<unknown>): Promise<void> {
     await action();
     sync.syncSoon();
   } catch (error) {
-    alert(saveErrorText(error));
+    tell(saveErrorText(error));
   }
 }
 

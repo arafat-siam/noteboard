@@ -1,3 +1,4 @@
+import { tell } from './ask';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { mainDb, NoteboardDB } from '../db/db';
@@ -62,7 +63,7 @@ export function AccountChoice() {
     try {
       await work();
     } catch (error) {
-      alert(`That did not work. Your notes have not changed. ${error instanceof Error ? error.message : ''}`);
+      tell(`That did not work. Your notes have not changed. ${error instanceof Error ? error.message : ''}`);
     } finally {
       setBusy(false);
     }

@@ -1,3 +1,4 @@
+import { askConfirm } from './ask';
 import { useState } from 'react';
 import { db } from '../db/db';
 import { setNotebookSettings } from '../db/library';
@@ -177,7 +178,7 @@ export function NotebookLockDialog({ notebook, onClose }: { notebook: Notebook; 
   };
 
   const remove = async () => {
-    if (!confirm(`Remove the lock from “${notebook.name}”? Anyone who can open Noteboard will be able to open it.`)) return;
+    if (!(await askConfirm(`Remove the lock from “${notebook.name}”?`, { text: 'Anyone who can open Noteboard will be able to open it.', action: 'Remove lock' }))) return;
     await act(() => setNotebookSettings(db, notebook.id, { lock: undefined }));
     lockNotebook(notebook.id);
     onClose();

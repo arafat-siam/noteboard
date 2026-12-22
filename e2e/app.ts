@@ -28,10 +28,17 @@ export const test = base.extend<{ errors: string[] }>({
 });
 export { expect };
 
+/** The introduction of the first launch. */
+export async function passWelcome(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Start without a passcode' }).click();
+}
+
 /** Opens the app on a device that has never used it, up to the library. */
 export async function openLibrary(page: Page): Promise<void> {
   await page.goto('./');
-  await page.getByRole('button', { name: 'Skip for now' }).click();
+  await passWelcome(page);
   await expect(page.getByRole('heading', { name: 'All notes' })).toBeVisible();
 }
 

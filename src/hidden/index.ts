@@ -1,3 +1,4 @@
+import { tell } from '../ui/ask';
 import { useSyncExternalStore } from 'react';
 import { mainDb, showDatabase } from '../db/db';
 import { clearClip } from '../ink/clipboard';
@@ -81,7 +82,7 @@ export async function openHidden(passcode: string, create = false): Promise<void
     await next.end();
     return;
   }
-  next.onError = (error) => alert(`A change to your hidden notes could not be saved: ${error instanceof Error ? error.message : String(error)}`);
+  next.onError = (error) => tell(`A change to your hidden notes could not be saved: ${error instanceof Error ? error.message : String(error)}`);
   session = next;
   clearClip();
   showDatabase(next.db);
@@ -99,7 +100,7 @@ export async function closeHidden(): Promise<void> {
   } catch (error) {
     // Never throw notes away that are not saved: show them again instead.
     setState('open');
-    alert(`The hidden notes could not be closed because a change could not be saved: ${error instanceof Error ? error.message : String(error)}`);
+    tell(`The hidden notes could not be closed because a change could not be saved: ${error instanceof Error ? error.message : String(error)}`);
     return;
   }
   session = null;
