@@ -15,7 +15,7 @@ status=${PIPESTATUS[0]}
 
 if [ "$status" -ne 0 ]; then
   errors="$log.errors"
-  grep -E "(error|fatal error):|✘|FAILED|failed with|Fatal|Testing failed" "$log" \
+  grep -E "(error|fatal error):|  error  |Error: |✘|FAILED|failed with|Fatal|Testing failed" "$log" \
     | sed -E "s|${GITHUB_WORKSPACE:-$PWD}/||g" \
     | awk '!seen[$0]++' \
     | head -80 > "$errors" || true

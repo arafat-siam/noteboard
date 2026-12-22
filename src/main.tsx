@@ -15,10 +15,14 @@ import './design.css';
 import './shell.css';
 import './fresh.css';
 import { applyTheme } from './ui/theme';
+import { watchForUpdates } from './ui/updates';
+import { watchProblems } from './problems';
 import { mainDb } from './db/db';
 import { pinLock } from './security/pin';
 
 applyTheme();
+watchProblems();
+if (import.meta.env.PROD) watchForUpdates(location.hash.startsWith('#/s/'));
 
 // Safari's own pinch-zoom of the whole page enlarges canvases as bitmaps (blurry ink); the
 // editor implements its own sharp zoom instead.

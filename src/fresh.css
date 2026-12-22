@@ -2398,3 +2398,8 @@ button.trashed-page { display: flex; flex-direction: column; align-items: flex-s
 .versions-list button { min-height: 44px; flex: none; padding: 0 12px; border-radius: 10px; background: none; color: var(--text); text-align: left; justify-content: flex-start; }
 .versions-list button.on { background: var(--surface-2); font-weight: 600; }
 .versions-page { flex: none; width: 240px; min-height: 200px; max-height: 340px; overflow: hidden; border-radius: 8px; border: 1px solid var(--border); }
+
+/* ---- Report a problem ---- */
+.report-what { width: 100%; min-height: 76px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; font-size: 16px; resize: vertical; }
+.report-facts { max-height: 220px; margin: 0; padding: 12px; overflow: auto; border-radius: 10px; background: var(--surface-2); color: var(--text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.report-clear { align-self: flex-start; min-height: 44px; }

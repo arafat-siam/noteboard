@@ -34,7 +34,9 @@ npm install
 npm run dev        # http://localhost:5173 (also reachable from the iPad on the same Wi-Fi via the printed network URL)
 npm test           # vitest
 npm run typecheck
+npm run lint       # ESLint: only rules that find real mistakes
 npm run build
+npm run e2e        # Playwright: the built app in Chromium and WebKit (build first; WebKit is slow on Windows)
 ```
 Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic pointer events work for ink tests (see how InkPage handles setPointerCapture).
 
@@ -151,6 +153,10 @@ Verify UI changes in the browser pane (launch config `noteboard-dev`). Synthetic
 - Earlier versions (`src/db/versions.ts`): Dexie `versions` (v8), this device only, gzip pages, about every 10 min of writing, before big erasing and before another device's erasing arrives; 30 days, 150 MB at most. Their files count as in use. Hiding a notebook must erase them, as they are readable.
 - Recordings are saved in parts every 5 s (`audioParts`, `recordingParts.ts`) and put together at the next launch when the app was closed. Never for hidden notes.
 - `BackupNotice` (library home): shown while pages are only on this device and the last backup (meta `lastBackupAt`) is older than 14 days.
+- Updates (`src/ui/updates.ts`): a new version waits (`registerType: 'prompt'`) until the user taps "Update" or the app is closed, so the open version keeps its lazy files. Tested with a real service worker in `e2e/update.spec.ts`. The version (date + commit) comes from vite.config.ts (`APP_VERSION`).
+- Report a problem (`src/problems.ts`, tested; `ProblemReport.tsx`): errors are noted on the device without names, addresses or ids (`withoutNames`); nothing is ever sent by itself.
+- Files over 6 MB go to Drive in pieces and go on after a lost connection or a restart (`createInPieces` in drive.ts, tested in engine.test.ts “large files”). Only `file_…` uploads are remembered, as their content never changes.
+- Content Security Policy: of the app in vite.config.ts (a meta tag, inline scripts by hash), of the home page in vercel.json. No inline scripts in `site/` (they are blocked): use a file.
 - Public pages for Google's OAuth branding: `site/index.html` (home page) and `site/privacy.html` (+ `pages.css`), Vercel only. The home page pictures (`site/img`) are the real app with made-up notes, taken by `scripts/home-pictures/take.mjs` (never the owner's own notes). Keep the privacy policy true to what the app does: update it whenever the app starts sending data anywhere new or asks for another Google scope.
 
 ## Subagents (.claude/agents)

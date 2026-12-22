@@ -111,6 +111,14 @@ describe('access server', () => {
     expect((await ask('a@x.com')).status).toBe(429);
   });
 
+  it('only waiting people count towards the limit of requests', async () => {
+    for (let i = 0; i < 600; i++) people.set(`p${i}`, JSON.stringify({ email: `p${i}@x.com`, name: 'P', reason: '', status: 'approved', at: 1 }));
+    const ask = (email: string) => call('POST', 'request', { body: { name: 'Ann', email } });
+    expect((await ask('ann@x.com')).status).toBe(200);
+    for (let i = 0; i < 499; i++) people.set(`w${i}`, JSON.stringify({ email: `w${i}@x.com`, name: 'W', reason: '', status: 'waiting', at: 1 }));
+    expect((await ask('late@x.com')).status).toBe(503);
+  });
+
   it('the owner signing in on the admin page comes back to it', async () => {
     expect((await signIn(OWNER, OWNER, '?to=admin')).to).toBe('/admin/#signed-in');
     expect((await signIn('stranger@x.com', OWNER, '?to=admin')).to).toBe('/?status=unknown');

@@ -28,7 +28,10 @@ jobs:
       # Errors are re-emitted as annotations, which are readable without signing in to GitHub.
       - name: Type check
         if: success() || failure()
-        run: bash scripts/ci-run.sh "Type check" npx tsc --noEmit
+        run: bash scripts/ci-run.sh "Type check" npm run typecheck
+      - name: Code check
+        if: success() || failure()
+        run: bash scripts/ci-run.sh "Code check" npm run lint
       - name: Unit tests
         if: success() || failure()
         run: bash scripts/ci-run.sh "Unit tests" npx vitest run
@@ -49,6 +52,14 @@ jobs:
         env:
           VITE_GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
           VITE_GOOGLE_API_KEY: ${{ vars.GOOGLE_API_KEY || secrets.GOOGLE_API_KEY }}
+
+      # The built app in real browsers: Chromium, and WebKit (the engine of Safari on the iPad).
+      # Nothing is published when this fails.
+      - name: Screen tests
+        if: success() || failure()
+        run: |
+          npx playwright install --with-deps chromium webkit
+          bash scripts/ci-run.sh "Screen tests" npx playwright test
 
       # Design preview: the redesign branch (if there is one) at https://arafat-siam.github.io/noteboard/preview/
       # It's rebuilt whenever main is published. It shares the app's notes on the device, so it

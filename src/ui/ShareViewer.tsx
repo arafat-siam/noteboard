@@ -350,7 +350,11 @@ export function ShareViewer({ fileId }: { fileId: string }) {
     let grew = true;
     while (grew) {
       grew = false;
-      for (const f of tree.folders) if (ids.has(f.parentId) && !ids.has(f.id)) (ids.add(f.id), (grew = true));
+      for (const f of tree.folders) {
+        if (!ids.has(f.parentId) || ids.has(f.id)) continue;
+        ids.add(f.id);
+        grew = true;
+      }
     }
     return manifest.notebooks.filter((n) => ids.has(tree.folderOf(n))).length;
   };

@@ -1,3 +1,4 @@
+import { noteProblem } from '../problems';
 import { newId, type ID, type Stroke } from '../model/types';
 
 /**
@@ -52,7 +53,10 @@ export class History {
   /** Runs after everything before it. */
   run<T>(job: () => Promise<T>): Promise<T> {
     const result = this.queue.then(job);
-    this.queue = result.catch((error) => console.error('Edit failed', error));
+    this.queue = result.catch((error) => {
+      console.error('Edit failed', error);
+      noteProblem('Edit failed', error);
+    });
     return result;
   }
 

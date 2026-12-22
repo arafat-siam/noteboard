@@ -117,7 +117,7 @@ function angles(vertices: Point[]): number[] {
 
 /** Removes vertices that are too close together or barely bend the outline. */
 function cleanCorners(vertices: Point[], minGap: number): Point[] {
-  let v = vertices.slice();
+  const v = vertices.slice();
   let changed = true;
   while (changed && v.length > 3) {
     changed = false;

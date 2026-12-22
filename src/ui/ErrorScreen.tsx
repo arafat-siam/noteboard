@@ -1,4 +1,6 @@
 import { Component, type ReactNode } from 'react';
+import { noteProblem, withoutNames } from '../problems';
+import { APP_VERSION } from '../version';
 
 /**
  * Shown when drawing the screen fails. Without it React removes everything and only the
@@ -11,6 +13,10 @@ export class ErrorScreen extends Component<{ children: ReactNode }, { error: str
     return { error: String((error as Error | null)?.message ?? error).slice(0, 200) };
   }
 
+  componentDidCatch(error: unknown) {
+    noteProblem('Screen', error);
+  }
+
   render() {
     if (this.state.error === null) return this.props.children;
     return (
@@ -20,6 +26,9 @@ export class ErrorScreen extends Component<{ children: ReactNode }, { error: str
           <p>Noteboard could not show this screen. Your saved notes are still on this device.</p>
           <button className="primary" onClick={() => location.reload()}>
             Open Noteboard again
+          </button>
+          <button className="link" onClick={() => void navigator.clipboard.writeText(`Noteboard ${APP_VERSION}\n${navigator.userAgent}\n${withoutNames(this.state.error ?? '')}`).catch(() => undefined)}>
+            Copy the error
           </button>
           <small>{this.state.error}</small>
         </div>

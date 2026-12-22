@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NoteboardDB } from '../db/db';
 import { createFolder, createNotebook, trashItems } from '../db/library';
 import { applyStrokeChange, loadPage } from '../db/pages';
@@ -52,10 +52,46 @@ async function parseMultipart(body: Blob, contentType: string) {
   return { metadata, data: bytes.slice(dataStart, dataEnd) };
 }
 
+/** An upload in pieces: what arrived so far. `cut` = how many more pieces arrive before the connection is lost. */
+let uploads: Map<string, { metadata: Record<string, unknown>; data: Uint8Array }>;
+let cut = Infinity;
+let pieces = 0;
+
+async function takePiece(key: string, init: RequestInit): Promise<Response> {
+  const upload = uploads.get(key);
+  if (!upload) return new Response('gone', { status: 404 });
+  const range = (init.headers as Record<string, string>)['Content-Range']!;
+  const total = Number(range.split('/')[1]);
+  if (!range.startsWith('bytes *')) {
+    if (cut-- <= 0) throw new TypeError('Load failed');
+    pieces++;
+    const from = Number(/bytes (\d+)-/.exec(range)![1]);
+    if (from !== upload.data.length) return new Response('wrong place', { status: 400 });
+    const next = new Uint8Array(await (init.body as Blob).arrayBuffer());
+    const joined = new Uint8Array(from + next.length);
+    joined.set(upload.data);
+    joined.set(next, from);
+    upload.data = joined;
+  }
+  if (upload.data.length < total) return new Response(null, { status: 308, headers: upload.data.length ? { Range: `bytes=0-${upload.data.length - 1}` } : {} });
+  const m = upload.metadata as { name: string; parents: string[]; mimeType: string; appProperties: Record<string, string> };
+  const f: FakeFile = { ...m, id: crypto.randomUUID(), data: upload.data, modifiedTime: stamp(), trashed: false };
+  files.set(f.id, f);
+  changeLog.push(f.id);
+  uploads.delete(key);
+  return json(meta(f));
+}
+
 async function fakeFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const url = new URL(String(input));
   const method = init.method ?? 'GET';
   const path = url.pathname;
+  if (path === '/resume') return takePiece(url.search, init);
+  if (url.searchParams.get('uploadType') === 'resumable') {
+    const key = `?${crypto.randomUUID()}`;
+    uploads.set(key, { metadata: JSON.parse(String(init.body)), data: new Uint8Array() });
+    return new Response(null, { status: 200, headers: { Location: `https://upload.example/resume${key}` } });
+  }
   if (path === '/drive/v3/about') return json({ user: { emailAddress: account } });
   if (path === '/drive/v3/changes/startPageToken') return json({ startPageToken: String(changeLog.length) });
   if (path === '/drive/v3/changes') {
@@ -308,6 +344,62 @@ describe('deleted pages and earlier versions on two devices', () => {
     // Hiding the notebook leaves nothing of them.
     await hideInto(a, await createSpace(a, 'open sesame'), [(await a.pages.get(page))!.notebookId]);
     expect(await a.versions.count()).toBe(0);
+  });
+});
+
+describe('large files', () => {
+  const MB = 1024 * 1024;
+  const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const kept = new Map<string, string>();
+  beforeEach(() => {
+    uploads = new Map();
+    pieces = 0;
+    cut = Infinity;
+    kept.clear();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.stubGlobal('fetch', fakeFetch);
+  });
+  const big = () => {
+    const bytes = new Uint8Array(14 * MB);
+    for (let i = 0; i < bytes.length; i += 997) bytes[i] = i % 251;
+    return bytes;
+  };
+  const send = (bytes: Uint8Array) => new DriveClient('t', 20).createBinary('root', 'file_big.pdf', new Blob([bytes]), 'application/pdf', { kind: 'file', fileId: 'big' });
+
+  it('go on after a lost connection, with nothing sent twice', async () => {
+    const bytes = big();
+    cut = 2;
+    const sending = send(bytes);
+    await vi.waitUntil(() => cut < 0, { timeout: 20_000 });
+    cut = Infinity;
+    const saved = await sending;
+    expect(pieces).toBe(4);
+    expect(same(files.get(saved.id)!.data, bytes)).toBe(true);
+    expect(kept.size).toBe(0);
+  });
+
+  it('go on at the next sync when the app was closed or stayed offline', async () => {
+    const bytes = big();
+    cut = 2;
+    await expect(send(bytes)).rejects.toThrow('Load failed');
+    expect([...files.values()].some((f) => f.name === 'file_big.pdf')).toBe(false);
+    cut = Infinity;
+    const saved = await send(bytes);
+    expect(pieces).toBe(4);
+    expect(same(files.get(saved.id)!.data, bytes)).toBe(true);
+  });
+
+  it('start again when Google no longer knows the upload', async () => {
+    const bytes = big();
+    cut = 1;
+    await expect(send(bytes)).rejects.toThrow();
+    uploads.clear();
+    cut = Infinity;
+    const saved = await send(bytes);
+    expect(files.get(saved.id)!.data.length).toBe(bytes.length);
   });
 });
 

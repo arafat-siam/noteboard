@@ -294,7 +294,8 @@ async function requestAccess(request: Request): Promise<Response> {
   if (!(await within(request, 'requests', REQUESTS_PER_HOUR))) return json({ error: 'too-many' }, 429);
 
   if (!isOwner(email) && !(await getPerson(email))) {
-    if ((await redis<number>('HLEN', PEOPLE)) >= MAX_WAITING) return json({ error: 'full' }, 503);
+    // Approved people do not take up places in the queue.
+    if ((await everyone()).filter((p) => p.status === 'waiting').length >= MAX_WAITING) return json({ error: 'full' }, 503);
     await putPerson({ email: email.toLowerCase(), name, reason, status: 'waiting', at: Date.now() });
   }
   return json({ ok: true });

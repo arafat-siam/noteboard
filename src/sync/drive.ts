@@ -48,6 +48,39 @@ export async function downloadPublic(fileId: string, apiKey: string): Promise<Ui
 const TIMEOUT_MS = 45_000;
 const DOWNLOAD_TIMEOUT_MS = 4 * 60_000;
 
+/** Larger files go up in pieces, so that a lost connection costs one piece and not the whole file. */
+const RESUME_FROM = 6 * 1024 * 1024;
+/** Google asks for a multiple of 256 KB. */
+const PIECE = 4 * 1024 * 1024;
+/** Google keeps an unfinished upload for a week. */
+const UPLOAD_KEPT_MS = 6 * 86_400_000;
+const UPLOAD_KEY = 'noteboard.upload.';
+
+interface UnfinishedUpload {
+  url: string;
+  size: number;
+  at: number;
+}
+
+function readUpload(key: string | null, size: number): string | null {
+  try {
+    const found = JSON.parse((key && localStorage.getItem(key)) || 'null') as UnfinishedUpload | null;
+    return found && found.size === size && Date.now() - found.at < UPLOAD_KEPT_MS ? found.url : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeUpload(key: string | null, upload: UnfinishedUpload | null): void {
+  if (!key) return;
+  try {
+    if (upload) localStorage.setItem(key, JSON.stringify(upload));
+    else localStorage.removeItem(key);
+  } catch {
+    /* it then starts again after the app is closed */
+  }
+}
+
 /** fetch with a time limit that covers the whole answer, not only its first bytes. */
 async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
   const abort = new AbortController();
@@ -65,7 +98,8 @@ async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<
 }
 
 export class DriveClient {
-  constructor(private readonly token: string) {}
+  /** `pause`: the first wait before a piece of a large file is sent again (ms). */
+  constructor(private readonly token: string, private readonly pause = 500) {}
 
   private async request(url: string, init: RequestInit = {}, attempt = 0): Promise<Response> {
     // Uploads get more time the bigger they are (assuming a slow 50 KB/s).
@@ -194,8 +228,12 @@ export class DriveClient {
     mime: string,
     appProperties: Record<string, string>,
   ): Promise<DriveFile> {
-    const boundary = `noteboard-${crypto.randomUUID()}`;
     const metadata = { name, parents: [folderId], mimeType: mime, appProperties };
+    if (data.size > RESUME_FROM) {
+      const done = await this.createInPieces(folderId, metadata, data);
+      if (done) return done;
+    }
+    const boundary = `noteboard-${crypto.randomUUID()}`;
     const body = new Blob([
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n`,
       `--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`,
@@ -208,6 +246,74 @@ export class DriveClient {
       body,
     });
     return (await res.json()) as DriveFile;
+  }
+
+  /**
+   * Uploads a large file in pieces and goes on where it stopped, also after the app was closed.
+   * null when the browser does not show us Google's upload address: then it goes up in one go.
+   */
+  private async createInPieces(folderId: string, metadata: { name: string; mimeType: string }, data: Blob): Promise<DriveFile | null> {
+    // Remembered only for files whose content never changes under the same name (PDFs, pictures,
+    // recordings), and per Drive folder, as an upload belongs to one Google account.
+    const key = metadata.name.startsWith('file_') ? `${UPLOAD_KEY}${folderId}.${metadata.name}` : null;
+    let url = readUpload(key, data.size);
+    let sent = 0;
+    let asked = !!url; // ask Google how far it got before sending
+    let failures = 0;
+    let restarted = false;
+    for (;;) {
+      if (!url) {
+        const res = await this.request(`${UPLOAD}/files?uploadType=resumable&fields=${FILE_FIELDS}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': metadata.mimeType, 'X-Upload-Content-Length': String(data.size) },
+          body: JSON.stringify(metadata),
+        });
+        url = res.headers.get('Location');
+        if (!url) return null;
+        sent = 0;
+        writeUpload(key, { url, size: data.size, at: Date.now() });
+      }
+      const piece = data.slice(sent, sent + PIECE);
+      let res: Response;
+      try {
+        res = asked
+          ? await fetchWithin(url, { method: 'PUT', headers: { 'Content-Range': `bytes */${data.size}` } }, TIMEOUT_MS)
+          : await fetchWithin(url, { method: 'PUT', headers: { 'Content-Range': `bytes ${sent}-${sent + piece.size - 1}/${data.size}` }, body: piece }, TIMEOUT_MS + piece.size / 50);
+      } catch (error) {
+        // The connection was lost. What Google already has stays; the next sync goes on with it.
+        if (++failures > 4) throw error;
+        await new Promise((r) => setTimeout(r, this.pause * 2 ** failures));
+        asked = true;
+        continue;
+      }
+      if (res.ok) {
+        writeUpload(key, null);
+        return (await res.json()) as DriveFile;
+      }
+      if (res.status === 308) {
+        const end = /bytes=0-(\d+)/.exec(res.headers.get('Range') ?? '')?.[1];
+        const next: number = end ? Number(end) + 1 : 0;
+        // Pieces arrive but none is kept: do not go on for ever.
+        if (next > sent) failures = 0;
+        else if (!asked && ++failures > 4) throw new DriveError('Google Drive did not take the file. Noteboard will try again.', 308);
+        sent = next;
+        asked = false;
+        continue;
+      }
+      if (res.status === 401) throw new DriveAuthError('Google sign-in expired.');
+      if (res.status === 429 || res.status >= 500) {
+        if (++failures > 4) throw new DriveError(`Google Drive error ${res.status}.`, res.status);
+        await new Promise((r) => setTimeout(r, this.pause * 2 ** failures));
+        asked = true;
+        continue;
+      }
+      // The upload is not known any more: once from the beginning.
+      writeUpload(key, null);
+      if (restarted) throw new DriveError(`Google Drive error ${res.status}: ${(await res.text()).slice(0, 200)}`, res.status);
+      restarted = true;
+      url = null;
+      asked = false;
+    }
   }
 
   async downloadBlob(fileId: string): Promise<Blob> {
@@ -320,7 +426,7 @@ export class DriveClient {
     try {
       const text = await this.request(`${API}/files/${id}/export?mimeType=text%2Fplain`);
       // Google Docs exports start with a byte-order mark.
-      return (await text.text()).replace(/^﻿/, '').trim();
+      return (await text.text()).replace(/^\uFEFF/, '').trim();
     } finally {
       await this.deleteFile(id).catch(() => undefined);
     }

@@ -11,7 +11,10 @@ import { Modal } from './Dialogs';
 import { Icon } from './Icon';
 import { SaveCopy } from './SaveCopy';
 import { act } from './useLibrary';
+import { ProblemReport } from './ProblemReport';
 import { useTheme, type ThemeChoice } from './theme';
+import { applyUpdate, checkForUpdate } from './updates';
+import { APP_VERSION } from '../version';
 
 /** The last backup, and what the browser says about its storage. */
 function StorageInfo() {
@@ -33,11 +36,22 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [theme, setTheme] = useTheme();
   const [securityOpen, setSecurityOpen] = useState(false);
   const [toolbarOpen, setToolbarOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [update, setUpdate] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
 
   if (securityOpen) return <SecurityDialog onClose={() => setSecurityOpen(false)} />;
 
   if (toolbarOpen) return <CustomizeToolbar onClose={() => setToolbarOpen(false)} />;
+
+  if (reportOpen) return <ProblemReport onClose={() => setReportOpen(false)} />;
+
+  const lookForUpdate = async () => {
+    setUpdate('Looking for a new version.');
+    const found = await checkForUpdate();
+    if (found === 'ready') void applyUpdate();
+    else setUpdate(found === 'current' ? 'This is the latest version.' : 'Noteboard could not look for a new version now. Please try again when you are online.');
+  };
 
   const themes: { value: ThemeChoice; label: string; icon: 'display' | 'sun' | 'moon' }[] = [
     { value: 'system', label: 'Automatic', icon: 'display' },
@@ -102,6 +116,21 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           />
           <StorageInfo />
           <p className="settings-hint">A backup holds your notes with their PDFs, pictures and recordings. Restoring merges the backup into your library. Nothing you have now is overwritten.</p>
+        </section>
+
+        <section>
+          <div className="field-label">About</div>
+          <div className="menu-list">
+            <button onClick={() => void lookForUpdate()}>
+              <Icon name="download" size={18} /> Check for updates
+            </button>
+            <button onClick={() => setReportOpen(true)}>
+              <Icon name="warning" size={18} /> Report a problem
+            </button>
+          </div>
+          <p className="settings-hint" role="status">
+            {update || `Version ${APP_VERSION}`}
+          </p>
         </section>
       </div>
       <div className="modal-actions">
