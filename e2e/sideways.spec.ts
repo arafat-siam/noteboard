@@ -76,17 +76,22 @@ test('pages turn sideways, one for each swipe', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Row, page 3 of 4/ })).toBeVisible();
   expect((await view(page)).left).toBe(2 * width);
 
-  // Wheel: rests on a whole page.
+  // Wheel: rests on a whole page. How far one turn of it scrolls depends on the system.
   await page.mouse.move(600, 400);
-  await page.mouse.wheel(-width * 0.7, 0);
-  await expect.poll(async () => (await view(page)).left).toBe(width);
+  await expect(async () => {
+    await page.mouse.wheel(-width * 0.7, 0);
+    await page.waitForTimeout(900);
+    expect((await view(page)).left).toBeLessThan(2 * width);
+  }).toPass({ timeout: 30_000 });
+  await expect.poll(async () => (await view(page)).left % width).toBe(0);
+  const shown = (await view(page)).left / width + 1;
 
   // Back to pages below each other: the same page stays.
   await page.waitForTimeout(500);
   await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Pencil and scrolling' }).or(page.getByRole('button', { name: 'Pencil and scrolling' })).first().click();
   await page.getByText('Turn pages sideways').click();
-  await expect(page.getByRole('button', { name: /Row, page 2 of 4/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: new RegExp(`Row, page ${shown} of 4`) })).toBeVisible();
 });
 
 test('zooming in a row stays on the page, and a zoomed page turns only past its edge', async ({ page }) => {

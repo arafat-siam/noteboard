@@ -19,6 +19,8 @@ if [ "$status" -ne 0 ]; then
     | sed -E "s|${GITHUB_WORKSPACE:-$PWD}/||g" \
     | awk '!seen[$0]++' \
     | head -80 > "$errors" || true
+  # Screen tests: the line that failed and what was found there.
+  grep -E "^ +> +[0-9]+ \||^ *(Expected|Received|Timeout)[^|]*:|^ *[-+] +[^ ]" "$log" | cut -c1-400 | awk '!seen[$0]++' | head -20 >> "$errors" || true
   # Nothing recognisable: fall back to the end of the log.
   if [ ! -s "$errors" ]; then tail -40 "$log" > "$errors"; fi
 
