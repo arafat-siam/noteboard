@@ -66,8 +66,8 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
     icon: 'folder',
     title: 'Library',
     rows: [
-      ['Move things', 'Hold a notebook or folder for a moment, then drag it onto a folder.'],
-      ['Menu', 'Hold it longer, or tap “…”: rename, tags, export, share, lock.'],
+      ['Move things', 'Hold a notebook or folder until it lifts, then drag it onto a folder.'],
+      ['Menu', 'Hold it until it lifts and let go, or tap “…”: rename, tags, export, share, lock.'],
       ['Search', 'Finds names, tags, typed text, PDF text and, with Google Drive, your handwriting.'],
       ['Several at once', 'Tap “Select”.'],
       ['Your own order', 'Tap the name of the order above the notebooks and choose “My order”. Then drag notebooks to where you want them.'],

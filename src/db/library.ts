@@ -349,14 +349,14 @@ export async function arrangeItem(db: NoteboardDB, shown: ID[], id: ID, target: 
 export async function setOrder(db: NoteboardDB, places: [ID, number][]): Promise<void> {
   await db.transaction('rw', db.items, db.meta, async () => {
     const now = Date.now();
-    let changed = false;
-    for (const [id, n] of places) {
-      const item = await db.items.get(id);
-      if (!item || item.order?.n === n) continue;
-      await db.items.put({ ...item, order: { n, at: Math.max(now, (item.order?.at ?? 0) + 1) } });
-      changed = true;
-    }
-    if (changed) await markLibraryChanged(db);
+    const items = await db.items.bulkGet(places.map(([id]) => id));
+    const moved = places.flatMap(([, n], i) => {
+      const item = items[i];
+      return !item || item.order?.n === n ? [] : [{ ...item, order: { n, at: Math.max(now, (item.order?.at ?? 0) + 1) } }];
+    });
+    if (!moved.length) return;
+    await db.items.bulkPut(moved);
+    await markLibraryChanged(db);
   });
 }
 

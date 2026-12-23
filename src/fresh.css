@@ -533,10 +533,41 @@ button.section-button {
 }
 :is(.tile.chip, .tile.grid, .continue-card)[data-over] { border-radius: 16px; }
 :is(.tree-item, .drop-zone, .crumb)[data-over] { outline-offset: -2px; }
-.tile[data-lifted] { scale: 1.03; }
+.tile[data-lifted] { scale: 1.04; }
 [data-dragged] { opacity: 0.45; }
-[data-dragging],
-[data-dragging] * { cursor: grabbing !important; }
+.tile[data-dragged] { opacity: 0.18; }
+/* For a mouse only: with a finger it would make the browser look at every element again. */
+@media (hover: hover) and (pointer: fine) {
+  [data-dragging] .library,
+  [data-dragging] .tile-main { cursor: grabbing; }
+}
+/* The item itself, under the finger. */
+.library.drag-ghost {
+  position: fixed;
+  z-index: 1999;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  background: none;
+  pointer-events: none;
+  will-change: transform;
+}
+.library .drag-ghost-holder.drag-ghost-holder {
+  display: block;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  scale: 1.04;
+  transition: scale 0.18s ease-out;
+}
+/* A plain shadow: a filter would be worked out again for every frame. */
+.drag-ghost-holder .tile-art { border-radius: 12px; box-shadow: 0 14px 30px rgb(0 0 0 / 0.24); }
+.drag-ghost-holder > .tile { width: 100%; height: 100%; }
+.library[data-into] .drag-ghost-holder.drag-ghost-holder { scale: 0.6; opacity: 0.85; }
+.library[data-landing] .drag-ghost-holder.drag-ghost-holder { scale: 1; }
 /* What is being dragged and what a drop would do, above the finger. */
 .drag-label {
   position: fixed;

@@ -117,12 +117,18 @@ test('smart folder, own order and undo in the library', async ({ page }) => {
   const from = (await tile('Algebra').boundingBox())!;
   const to = (await tile('Chemistry').boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 3);
-  // In one go: on a slow computer a pause here counts as a long press, which opens the menu.
-  await Promise.all([page.mouse.down(), page.mouse.move(from.x + from.width / 2 - 30, from.y + from.height / 3)]);
-  await expect(page.locator('.drag-label')).toBeVisible();
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2 - 30, from.y + from.height / 3, { steps: 4 });
+  await expect(page.locator('.drag-ghost')).toBeVisible();
   await page.mouse.move(to.x + 6, to.y + to.height / 3, { steps: 8 });
+  // The others move aside for it.
+  await expect.poll(async () => (await tile('Chemistry').boundingBox())!.x).toBeGreaterThan(to.x + to.width);
   await shot(page, 'order-drag');
   await page.mouse.up();
+  await expect.poll(names).toEqual(['Algebra', 'Chemistry', 'Biology']);
+  await expect(page.locator('.drag-ghost')).toHaveCount(0);
+  // It is saved, not only shown.
+  await page.reload();
   await expect.poll(names).toEqual(['Algebra', 'Chemistry', 'Biology']);
 
   await page.getByRole('button', { name: 'Create or import' }).click();
@@ -163,4 +169,49 @@ test('a favourite colour is in every list of colours', async ({ page }) => {
   await page.getByRole('button', { name: 'Create or import' }).click();
   await page.getByRole('menuitem', { name: 'New notebook' }).click();
   await expect(page.getByRole('dialog').getByRole('button', { name: /^Favourite .*#7a3b9c/i })).toBeVisible();
+});
+
+test('with a finger: hold and let go for the menu, hold and move to drag onto a folder', async ({ page }) => {
+  await openLibrary(page);
+  await newNotebook(page, 'Physics');
+  await back(page);
+  await page.getByRole('button', { name: 'Create or import' }).click();
+  await page.getByRole('menuitem', { name: 'New folder' }).click();
+  await page.getByRole('dialog').getByRole('textbox').first().fill('School');
+  await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
+  const notebook = page.locator('.tile[data-drop-notebook]');
+  const folder = page.locator('.tile[data-drop-folder]');
+  await expect(folder).toBeVisible();
+  const middle = async (of: typeof folder): Promise<[number, number]> => {
+    const b = (await of.boundingBox())!;
+    return [b.x + b.width / 2, b.y + b.height / 2];
+  };
+  const finger = (type: string, [x, y]: [number, number]) =>
+    page.evaluate(([type, x, y]) => {
+      const el = type === 'pointerdown' ? document.elementFromPoint(x, y)! : document.querySelector('.tile[data-drop-notebook] .tile-main')!;
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 9, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1 }));
+    }, [type, x, y] as [string, number, number]);
+
+  const at = await middle(notebook);
+  await finger('pointerdown', at);
+  await expect(page.locator('.tile[data-lifted]')).toBeVisible();
+  await page.waitForTimeout(800);
+  await expect(page.getByRole('menuitem', { name: 'Rename' }).or(page.getByRole('button', { name: 'Rename' }))).toHaveCount(0);
+  await finger('pointerup', at);
+  await expect(page.getByRole('menuitem', { name: 'Rename' }).or(page.getByRole('button', { name: 'Rename' }))).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+
+  await finger('pointerdown', at);
+  await expect(page.locator('.tile[data-lifted]')).toBeVisible();
+  const to = await middle(folder);
+  await finger('pointermove', [at[0] + 20, at[1] - 20]);
+  await expect(page.locator('.drag-ghost')).toBeVisible();
+  await finger('pointermove', to);
+  await expect(page.locator('.drag-hint')).toHaveText('Move to School');
+  await shot(page, 'folder-drag');
+  await finger('pointerup', to);
+  await expect(notebook).toHaveCount(0);
+  await expect(page.locator('.drag-ghost')).toHaveCount(0);
+  await expect(folder).toContainText('1 item');
 });

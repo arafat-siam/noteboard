@@ -1,5 +1,6 @@
 import { askConfirm, askPdfPassword } from './ask';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Route } from '../App';
 import { db } from '../db/db';
 import {
@@ -13,6 +14,7 @@ import {
   setColor,
   setFavorite,
   setNotebookSettings,
+  setOrder,
   setTags,
   sortItems,
   type SortKey,
@@ -27,7 +29,7 @@ import { importPdf } from '../pdf/pdf';
 import { setLocalOnly } from '../sync/localOnly';
 import { useSyncStatus } from '../sync/instance';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { nearSide, startDrag, type DragPlan } from './dnd';
+import { nearSide, startDrag, swallowClick, type DragPlan } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { MenuButton, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { searchText, type TextMatch } from '../search/textIndex';
@@ -156,7 +158,9 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
 
   const folderId = route.view === 'library' ? route.folderId : null;
 
-  const { title, items } = useMemo(() => {
+  // The order just made by dragging, shown at once, until it is saved and read again.
+  const [placed, setPlaced] = useState<ID[] | null>(null);
+  const { title, items: sorted } = useMemo(() => {
     if (!library) return { title: '', items: [] as LibraryItem[] };
     const q = query.trim().toLowerCase();
     if (q) {
@@ -196,6 +200,13 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
         return { title: '', items: [] };
     }
   }, [library, route, query, sort, smart]);
+  const items = useMemo(() => {
+    if (!placed || sort !== 'manual') return sorted;
+    const place = new Map(placed.map((id, i) => [id, i]));
+    const moved = sorted.filter((i) => place.has(i.id)).sort((a, b) => place.get(a.id)! - place.get(b.id)!);
+    return sorted.map((i) => (place.has(i.id) ? moved.shift()! : i));
+  }, [sorted, placed, sort]);
+  const tileActions = useRef<TileActions>(null!);
 
   if (!library) return <div className="loading">Loading…</div>;
 
@@ -217,10 +228,24 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
   /** Dragging an item: onto a folder moves it there, a notebook onto a notebook opens both. */
   const dragPlan = (item: LibraryItem): DragPlan => ({
     name: item.name,
+    lift: true,
+    arrange:
+      sort === 'manual' && item.kind === 'notebook'
+        ? {
+            tiles: [...document.querySelectorAll<HTMLElement>('.main .tile[data-drop-notebook]')],
+            drop: (index) => {
+              const next = items.filter((i) => i.kind === 'notebook' && i.id !== item.id).map((i) => i.id);
+              next.splice(index, 0, item.id);
+              flushSync(() => setPlaced(next));
+              void act(() => setOrder(db, next.map((id, n) => [id, n]))).then(() => window.setTimeout(() => setPlaced((p) => (p === next ? null : p)), 1500));
+            },
+          }
+        : undefined,
     over: (el, x, y) => {
       const target = el.closest<HTMLElement>('[data-drop-folder], [data-drop-notebook]');
       if (!target) return null;
-      // In "My order", the edges of its neighbours are places too.
+      // In "My order" notebooks move aside for a notebook; for a folder the edges of its neighbours are places.
+      if (sort === 'manual' && item.kind === 'notebook' && target.classList.contains('tile') && target.dataset.dropNotebook) return null;
       const neighbour = sort === 'manual' && target.classList.contains('tile') ? items.find((i) => i.id === (target.dataset.dropFolder ?? target.dataset.dropNotebook)) : undefined;
       const side = neighbour?.kind === item.kind && neighbour.id !== item.id ? nearSide(target.getBoundingClientRect(), x, y, target.classList.contains('list')) : null;
       if (neighbour && side) {
@@ -313,6 +338,11 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
     </section>
   );
 
+  tileActions.current = {
+    open: (item) => (inTrash ? setMenuFor(item.id) : open(item)),
+    menu: (item) => setMenuFor(item.id),
+    drag: dragPlan,
+  };
   const renderTiles = (list: LibraryItem[]) => (
     <div
       className={layout === 'list' ? 'list' : list[0]?.kind === 'folder' ? 'chips' : 'grid'}
@@ -328,10 +358,8 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           showPath={!!query || route.view !== 'library'}
           selecting={selecting}
           selected={selected.has(item.id)}
-          onOpen={() => (inTrash ? setMenuFor(item.id) : open(item))}
-          onMenu={() => setMenuFor(item.id)}
-          onCloseMenu={() => setMenuFor(null)}
-          drag={inTrash ? undefined : () => dragPlan(item)}
+          actions={tileActions}
+          draggable={!inTrash}
           pending={syncing && pendingNotebooks.has(item.id) && !library.localOnly.has(item.id)}
         />
       ))}
@@ -702,7 +730,15 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
   );
 }
 
-function Tile(props: {
+/** What the tiles do. In a ref, so that a tile is only drawn again when something it shows has changed. */
+interface TileActions {
+  open: (item: LibraryItem) => void;
+  menu: (item: LibraryItem) => void;
+  /** What dragging this item can do. */
+  drag: (item: LibraryItem) => DragPlan;
+}
+
+const Tile = memo(function Tile(props: {
   item: LibraryItem;
   library: LibraryState;
   layout: 'grid' | 'list' | 'chip';
@@ -711,25 +747,23 @@ function Tile(props: {
   showPath: boolean;
   selecting: boolean;
   selected: boolean;
-  onOpen: () => void;
-  onMenu: () => void;
-  onCloseMenu: () => void;
-  /** What dragging this item can do; missing = it stays where it is. */
-  drag?: () => DragPlan;
+  actions: React.MutableRefObject<TileActions>;
+  /** Not in the Trash. */
+  draggable: boolean;
   /** Has changes not yet uploaded to Google Drive. */
   pending?: boolean;
 }) {
   const { item } = props;
+  const onMenu = () => props.actions.current.menu(item);
   const date = editedLabel(item.updatedAt);
   const childCount =
     item.kind === 'folder' ? props.library.visible.filter((i) => i.parentId === item.id).length : 0;
 
-  // Press and hold a notebook or folder to open its menu (right-click on a computer), or move on
-  // to drag it. A finger or the Pencil holds first, so that a quick move still scrolls; a mouse
-  // drags at once.
+  // A finger or the Pencil holds a notebook or folder for a moment (a quick move still scrolls):
+  // it lifts. Moving on then drags it, letting go opens its menu. A mouse drags at once, and opens
+  // the menu with its right button.
   const tileRef = useRef<HTMLDivElement>(null);
   const press = useRef<{ x: number; y: number; timer: number; held: boolean } | null>(null);
-  const longPressed = useRef(false);
   const cancelPress = () => {
     if (press.current) clearTimeout(press.current.timer);
     press.current = null;
@@ -745,41 +779,38 @@ function Tile(props: {
   const pressProps = {
     onPointerDown: (e: React.PointerEvent) => {
       if (props.selecting || !e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
-      longPressed.current = false;
       cancelPress();
       const mouse = e.pointerType === 'mouse';
-      const openMenu = () => {
-        longPressed.current = true;
-        navigator.vibrate?.(10);
-        props.onMenu();
-        // With a finger the press goes on: moving now closes the menu and drags.
-        if (mouse) cancelPress();
-      };
       const lift = () => {
         if (!press.current) return;
         press.current.held = true;
+        navigator.vibrate?.(10);
         tileRef.current?.setAttribute('data-lifted', '');
-        press.current.timer = window.setTimeout(openMenu, 250);
       };
-      press.current = { x: e.clientX, y: e.clientY, held: mouse, timer: window.setTimeout(mouse ? openMenu : lift, mouse ? 450 : 250) };
+      press.current = { x: e.clientX, y: e.clientY, held: mouse, timer: mouse ? 0 : window.setTimeout(lift, 220) };
     },
     onPointerMove: (e: React.PointerEvent) => {
       const p = press.current;
-      if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) <= (longPressed.current ? 14 : 8)) return;
+      if (!p || Math.hypot(e.clientX - p.x, e.clientY - p.y) <= 8) return;
       const { held } = p;
       cancelPress();
-      if (!held || !props.drag) return;
-      if (longPressed.current) props.onCloseMenu();
-      longPressed.current = false;
-      startDrag(e.pointerId, { x: e.clientX, y: e.clientY }, tileRef.current!, props.drag());
+      if (!held || !props.draggable) return;
+      startDrag(e.pointerId, { x: p.x, y: p.y }, tileRef.current!, props.actions.current.drag(item));
     },
-    onPointerUp: cancelPress,
+    onPointerUp: () => {
+      const lifted = tileRef.current?.hasAttribute('data-lifted');
+      cancelPress();
+      if (!lifted) return;
+      // The tap that some browsers send now must not open the notebook, or a line of the menu.
+      swallowClick(350);
+      onMenu();
+    },
     onPointerCancel: cancelPress,
-    // Under the open menu a finger is still holding the tile.
-    onPointerLeave: () => !longPressed.current && cancelPress(),
+    onPointerLeave: cancelPress,
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault();
-      if (!props.selecting && !longPressed.current) props.onMenu();
+      // A finger that is held: the menu comes when it is let go.
+      if (!props.selecting && !press.current) onMenu();
     },
   };
   useEffect(() => cancelPress, []);
@@ -788,21 +819,14 @@ function Tile(props: {
     <div
       className={`tile ${props.layout} ${props.selected ? 'selected' : ''}`}
       ref={tileRef}
-      data-drop-folder={item.kind === 'folder' && props.drag ? item.id : undefined}
-      data-drop-notebook={item.kind === 'notebook' && props.drag ? item.id : undefined}
+      data-drop-folder={item.kind === 'folder' && props.draggable ? item.id : undefined}
+      data-drop-notebook={item.kind === 'notebook' && props.draggable ? item.id : undefined}
       onDragStart={(e) => e.preventDefault()}
       {...pressProps}
     >
       <button
         className="tile-main"
-        onClick={() => {
-          // The long press already opened the menu: don't also open the notebook.
-          if (longPressed.current) {
-            longPressed.current = false;
-            return;
-          }
-          props.onOpen();
-        }}
+        onClick={() => props.actions.current.open(item)}
         aria-label={`Open ${item.name}`}
       >
         <div className="tile-art">
@@ -862,13 +886,13 @@ function Tile(props: {
         </div>
       </button>
       {!props.selecting && (
-        <button className="tile-more" aria-label={`More actions for ${item.name}`} onClick={props.onMenu}>
+        <button className="tile-more" aria-label={`More actions for ${item.name}`} onClick={onMenu}>
           <Icon name="more" size={20} />
         </button>
       )}
     </div>
   );
-}
+});
 
 /** Whether the notebook's pages are shown in night mode when it is opened. */
 const isNight = (nb: Notebook, appDark: boolean) => (nb.pageTheme ?? (appDark ? 'dark' : 'light')) === 'dark';
