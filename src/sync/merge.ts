@@ -98,6 +98,9 @@ export function mergeLibrary(local: LibraryItem[], remote: LibraryItem[]): Libra
         };
       }
     }
+    // The place in "My order" has its own time.
+    const placed = [l.order, r.order].filter((o) => !!o).sort((a, b) => b.at - a.at || b.n - a.n)[0];
+    if (placed) winner = { ...winner, order: placed };
     // Hidden notes leave a nameless marker: it always wins, so their name does not come back.
     const hidden = [l, r].find((i) => i.deleted && i.name === '');
     if (hidden) winner = { ...hidden, updatedAt: Math.max(l.updatedAt, r.updatedAt) };

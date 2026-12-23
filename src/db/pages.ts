@@ -1,3 +1,4 @@
+import { paperOf } from '../ink/paper';
 import { scaleStrokeXY } from '../ink/geometry';
 import type { NoteboardDB, PageRecord, StoredStroke } from './db';
 import { markLibraryChanged, blankPage } from './library';
@@ -210,19 +211,20 @@ export async function keepStrokeChange(db: NoteboardDB, pageId: ID, added: Strok
   }
 }
 
-export async function addPage(db: NoteboardDB, notebookId: ID, afterPageId?: ID): Promise<Page | undefined> {
-  return db.transaction('rw', db.items, db.pages, db.meta, async () => {
+/** `plain`: without the own paper (ink/paper.ts) that the page before it may have. */
+export async function addPage(db: NoteboardDB, notebookId: ID, afterPageId?: ID, plain = false): Promise<Page | undefined> {
+  return db.transaction('rw', db.items, db.pages, db.strokes, db.meta, async () => {
     const notebook = await db.items.get(notebookId);
     if (!notebook || notebook.kind !== 'notebook') return undefined;
     const lastId = afterPageId ?? notebook.pageIds[notebook.pageIds.length - 1];
-    const previous = lastId ? await db.pages.get(lastId) : undefined;
+    const previous = lastId ? await loadPage(db, lastId) : undefined;
     // A new page continues the paper and size of the page before it.
     const size = previous ? { width: previous.width, height: previous.height } : notebook.pageSize;
-    const page = blankPage(notebookId, previous?.template ?? notebook.template, Date.now(), size, previous ? previous.paper : notebook.paper);
+    const page = { ...blankPage(notebookId, previous?.template ?? notebook.template, Date.now(), size, previous ? previous.paper : notebook.paper), ...(previous && !plain && paperOf(previous)) };
     const index = afterPageId ? notebook.pageIds.indexOf(afterPageId) + 1 : notebook.pageIds.length;
     notebook.pageIds = [...notebook.pageIds.slice(0, index), page.id, ...notebook.pageIds.slice(index)];
     notebook.updatedAt = Date.now();
-    await db.pages.add(toRecord(page));
+    await insertPages(db, [page]);
     await db.items.put(notebook);
     await markLibraryChanged(db);
     return page;
@@ -325,6 +327,22 @@ export async function movePages(db: NoteboardDB, notebookId: ID, pageIds: ID[], 
     notebook.pageIds = next;
     notebook.updatedAt = Date.now();
     await db.items.put(notebook);
+    await markLibraryChanged(db);
+  });
+}
+
+/** Puts the pages in an earlier order; pages that came since stay after the page they follow now. */
+export async function setPageOrder(db: NoteboardDB, notebookId: ID, order: ID[]): Promise<void> {
+  await db.transaction('rw', db.items, db.meta, async () => {
+    const notebook = await db.items.get(notebookId);
+    if (!notebook || notebook.kind !== 'notebook') return;
+    const now = notebook.pageIds;
+    const known = new Set(order);
+    const next = order.filter((id) => now.includes(id));
+    now.forEach((id, i) => {
+      if (!known.has(id)) next.splice(i ? next.indexOf(now[i - 1]!) + 1 : 0, 0, id);
+    });
+    await db.items.put({ ...notebook, pageIds: next, updatedAt: Date.now() });
     await markLibraryChanged(db);
   });
 }

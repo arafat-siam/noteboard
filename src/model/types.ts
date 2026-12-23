@@ -104,6 +104,8 @@ export interface Stroke {
    * app that do not know it leave the item alone as well.
    */
   flat?: boolean;
+  /** Printed by an own paper (always with `flat`): a new page after this one has it too (db/savedInk.ts). */
+  paper?: true;
   /** Items with the same group id select, move and resize together. */
   group?: string;
   /** Tapping the item's link badge opens this. */
@@ -125,7 +127,7 @@ export interface Stroke {
    * Pictures only (tool 'image'). Tape (tool 'tape') is a band `size` wide along `points` that
    * hides what is under it until tapped.
    */
-  image?: { fileId: ID };
+  image?: { fileId: ID; /** Shown part as fractions of the picture (ink/crop.ts); `points` are the corners of that part. Missing = all of it. */ crop?: { x: number; y: number; w: number; h: number } };
   /**
    * Stacking order: items are drawn oldest first, so a larger createdAt is in front.
    * "Bring to front / send to back" give the item a new createdAt (fractions allowed).
@@ -139,6 +141,8 @@ export interface PdfBackground {
   fileId: ID;
   /** 0-based page number in the PDF. */
   pageIndex: number;
+  /** Part of an own paper: the next page has it too (db/savedInk.ts). */
+  paper?: true;
 }
 
 /** An imported file (currently PDFs). Immutable; synced to Google Drive as-is. */
@@ -182,6 +186,8 @@ interface LibraryBase {
   /** Set when moved to Trash. Purged automatically after 30 days. */
   trashedAt: number | null;
   favorite: boolean;
+  /** Place in "My order" (small first), and when it was put there: merged on its own, so that arranging is not an edit. */
+  order?: { n: number; at: number };
   /** Permanently deleted. Kept as a tombstone so the deletion syncs to other devices. */
   deleted: boolean;
   /** Only in the hidden library: the folders it was in when it was hidden, nearest first. */

@@ -3,6 +3,7 @@ import type { LibraryItem, Page } from '../model/types';
 import { DriveAuthError, DriveClient, DriveError, propertyText, type DriveFile } from './drive';
 import { isShared, takeIn, type ReadPdf } from './inbox';
 import { mergeLibrary, mergePage, samePageContent } from './merge';
+import { collectionFiles, COLLECTIONS_KEY, mergeCollections, readCollections, type Collections } from '../db/collections';
 import { EMPTY_PRESETS, mergePresets, readPresets, writePresets, type PresetState } from '../ink/presets';
 import { compactPage } from './compact';
 import { loadPage, writePage, removePages } from '../db/pages';
@@ -44,6 +45,8 @@ interface LibraryFile {
   items: LibraryItem[];
   /** Toolbar presets (added later; older files have none). */
   presets?: PresetState;
+  /** Favourite colours, stickers, papers and smart folders (added later). */
+  collections?: Partial<Collections>;
   /** Files of notes that were hidden: to be removed from every device and from Drive. */
   goneFiles?: string[];
 }
@@ -65,6 +68,7 @@ const FILE_PREFIX = 'file_';
 function extensionFor(mime: string): string {
   if (mime === 'application/pdf') return '.pdf';
   if (mime === 'image/jpeg') return '.jpg';
+  if (mime === 'application/json') return '.json';
   if (mime.startsWith('audio/mp4')) return '.m4a';
   if (mime.startsWith('audio/webm')) return '.webm';
   if (mime.startsWith('audio/ogg')) return '.ogg';
@@ -88,6 +92,13 @@ class AccountChangedError extends Error {
   constructor(readonly email: string, readonly previous: string | null, readonly kept: boolean) {
     super('Signed in with another Google account.');
   }
+}
+
+/** Files that never leave this device; what a sticker or paper has is synced with it. */
+async function filesKept(db: NoteboardDB, localOnly: ReadonlySet<string>): Promise<Set<string>> {
+  const files = await filesOf(db, localOnly);
+  if (files.size) for (const id of await collectionFiles(db)) files.delete(id);
+  return files;
 }
 
 /** PDFs, pictures and recordings of these notebooks. */
@@ -129,7 +140,7 @@ export async function whereNotesAre(db: NoteboardDB): Promise<NotesWhere> {
     else if (p.dirty) out.waiting++;
     else out.safe++;
   });
-  const keep = await filesOf(db, localOnly);
+  const keep = await filesKept(db, localOnly);
   const files = (await db.files.where('uploaded').equals(0).primaryKeys()) as string[];
   out.waiting += files.filter((id) => !keep.has(id)).length;
   out.waiting += await db.vault.where('dirty').equals(1).filter((r) => !r.removed).count();
@@ -387,7 +398,7 @@ export class SyncEngine {
     if ((await db.pages.where('dirty').equals(1).filter(waits).count()) > 0) return true;
     const newFiles = (await db.files.where('uploaded').equals(0).primaryKeys()) as string[];
     if (newFiles.length) {
-      const keep = await filesOf(this.db, localOnly);
+      const keep = await filesKept(this.db, localOnly);
       if (newFiles.some((id) => !keep.has(id))) return true;
     }
     if (((await db.getMeta<string[]>('driveRemovalQueue')) ?? []).length > 0) return true;
@@ -603,7 +614,7 @@ export class SyncEngine {
     const localOnly = expandLocalOnly(await db.items.toArray(), await getLocalOnlyRoots(db));
     const shared = (i: LibraryItem) => !localOnly.has(i.id);
     // Pictures and PDFs placed on those pages stay on this iPad too.
-    const localOnlyFiles = await filesOf(this.db, localOnly);
+    const localOnlyFiles = await filesKept(this.db, localOnly);
 
     // Items just marked "this iPad only": take their pages and PDFs out of Google Drive.
     const removal = await takeRemovalQueue(db);
@@ -679,6 +690,11 @@ export class SyncEngine {
         const presetMerge = mergePresets(await readPresets(db), remote.presets ?? EMPTY_PRESETS);
         if (presetMerge.localChanged) await writePresets(presetMerge.merged, db, false);
         if (presetMerge.remoteChanged) libraryNeedsPush = true;
+        await db.transaction('rw', db.meta, async () => {
+          const merge = mergeCollections(await readCollections(db), remote.collections ?? {});
+          if (merge.localChanged) await db.setMeta(COLLECTIONS_KEY, merge.merged);
+          if (merge.remoteChanged) libraryNeedsPush = true;
+        });
         await db.sync.put({ key: LIBRARY_FILE, fileId: libraryRemote.id, remoteModified: libraryRemote.modifiedTime });
       }
     }
@@ -759,7 +775,7 @@ export class SyncEngine {
     const pushedRev = await db.getMeta<number>('libraryPushedRev');
     if (libraryNeedsPush || rev !== pushedRev) {
       await this.pauseWhileBusy();
-      const data: LibraryFile = { format: 1, items: (await db.items.toArray()).filter(shared), presets: await readPresets(db), goneFiles: (await db.getMeta<string[]>(GONE_FILES)) ?? [] };
+      const data: LibraryFile = { format: 1, items: (await db.items.toArray()).filter(shared), presets: await readPresets(db), collections: await readCollections(db), goneFiles: (await db.getMeta<string[]>(GONE_FILES)) ?? [] };
       const known = await db.sync.get(LIBRARY_FILE);
       const saved = await this.save(drive, known?.fileId, rootId, LIBRARY_FILE, data, { kind: 'library' });
       await db.sync.put({ key: LIBRARY_FILE, fileId: saved.id, remoteModified: saved.modifiedTime });

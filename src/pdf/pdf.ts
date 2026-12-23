@@ -87,16 +87,48 @@ export async function readPdfPages(data: Blob, fileId: ID): Promise<PageSpec[] |
   }
 }
 
-/** Reads a PDF, stores it (for sync) and returns its page specs. */
-async function storePdf(db: NoteboardDB, file: File): Promise<PageSpec[]> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+/** The PDF without its password, or null when the password is wrong. What it holds is not changed. */
+export async function unlockPdf(bytes: Uint8Array, password: string): Promise<Uint8Array | null> {
+  const lib = await import('@cantoo/pdf-lib');
+  let doc;
+  try {
+    doc = await lib.PDFDocument.load(bytes, { password, updateMetadata: false });
+  } catch (error) {
+    if (error instanceof Error && /password/i.test(error.message)) return null;
+    throw error;
+  }
+  return doc.save();
+}
+
+/** Asks for the password of a PDF; null = cancelled. */
+export type AskPassword = (fileName: string, wrong: boolean) => Promise<string | null>;
+
+/**
+ * Reads a PDF, stores it (for sync) and returns its page specs. A protected one is stored without
+ * its password, so that it opens on every device. Null when the user does not give the password.
+ */
+export async function readPdf(db: NoteboardDB, file: File, ask: AskPassword): Promise<PageSpec[] | null> {
+  let bytes = new Uint8Array(await file.arrayBuffer());
   const fileId = newId();
-  const specs = await pageSpecs(bytes.slice(), fileId);
+  let specs: PageSpec[];
+  try {
+    specs = await pageSpecs(bytes.slice(), fileId);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'PasswordException') throw error;
+    let open: Uint8Array | null = null;
+    for (let wrong = false; !open; wrong = true) {
+      const password = await ask(file.name, wrong);
+      if (password === null) return null;
+      open = await unlockPdf(bytes, password);
+    }
+    bytes = new Uint8Array(open);
+    specs = await pageSpecs(bytes.slice(), fileId);
+  }
   await db.files.put({
     id: fileId,
     name: file.name,
     mime: 'application/pdf',
-    size: file.size,
+    size: bytes.byteLength,
     data: new Blob([bytes], { type: 'application/pdf' }),
     createdAt: Date.now(),
     uploaded: 0,
@@ -105,15 +137,17 @@ async function storePdf(db: NoteboardDB, file: File): Promise<PageSpec[]> {
 }
 
 /** Imports a PDF as a new notebook: one page per PDF page, sized like the original. */
-export async function importPdf(db: NoteboardDB, file: File, parentId: ID | null): Promise<Notebook> {
-  const specs = await storePdf(db, file);
+export async function importPdf(db: NoteboardDB, file: File, parentId: ID | null, ask: AskPassword): Promise<Notebook | null> {
+  const specs = await readPdf(db, file, ask);
+  if (!specs) return null;
   const name = file.name.replace(/\.pdf$/i, '') || 'Imported PDF';
   return createNotebookFromPages(db, name, parentId, specs);
 }
 
 /** Adds every page of another PDF to the end of an existing notebook. Returns the page count. */
-export async function appendPdf(db: NoteboardDB, notebookId: ID, file: File): Promise<number> {
-  const specs = await storePdf(db, file);
+export async function appendPdf(db: NoteboardDB, notebookId: ID, file: File, ask: AskPassword): Promise<number> {
+  const specs = await readPdf(db, file, ask);
+  if (!specs) return 0;
   return (await appendPages(db, notebookId, specs)).length;
 }
 

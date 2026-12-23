@@ -1,3 +1,4 @@
+import { collectionFiles } from '../db/collections';
 import type { NoteboardDB, PageRecord, VaultRow } from '../db/db';
 import { ancestors, createNotebook, isVisible, isWithin, LibraryError, markLibraryChanged, purgeItems } from '../db/library';
 import { insertPages, loadPage, loadPages, removePages } from '../db/pages';
@@ -62,6 +63,7 @@ export async function filesInUse(db: NoteboardDB, fileIds: Iterable<ID>, without
     if (item.kind !== 'notebook' || item.deleted || without.has(item.id)) continue;
     for (const r of item.recordings ?? []) if (wanted.has(r.fileId)) used.add(r.fileId);
   }
+  for (const id of await collectionFiles(db)) if (wanted.has(id)) used.add(id);
   return used;
 }
 
@@ -341,7 +343,7 @@ export async function unhideInto(hidden: NoteboardDB, main: NoteboardDB, ids: ID
   const stroke = (s: Stroke): Stroke => ({
     ...s,
     id: newId(),
-    ...(s.image ? { image: { fileId: to(s.image.fileId) } } : {}),
+    ...(s.image ? { image: { ...s.image, fileId: to(s.image.fileId) } } : {}),
     ...(s.link?.kind === 'page' ? { link: { kind: 'page', pageId: to(s.link.pageId) } } : {}),
     ...(s.link?.kind === 'notebook' ? { link: { kind: 'notebook', notebookId: to(s.link.notebookId) } } : {}),
   });

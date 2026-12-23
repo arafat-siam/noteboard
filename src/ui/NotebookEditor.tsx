@@ -1,9 +1,14 @@
-import { askConfirm, tell } from './ask';
+import { askConfirm, askPdfPassword, askText, tell } from './ask';
+import { leaveDevice } from './leaveDevice';
+import { keepOn, placeAt, pull, rest, type Place } from './pager';
+import { StickersPanel } from './StickersPanel';
+import { addPaperPage, bringFiles, readSaved, savePaperOf } from '../db/savedInk';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { db } from '../db/db';
 import { renameItem } from '../db/library';
-import { addPage, copyPagesTo, existingStrokes, keepStrokeChange, setPageSize, deletePage, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
+import { deletePagesWithUndo } from './undo';
+import { addPage, copyPagesTo, existingStrokes, keepStrokeChange, setPageSize, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
 import { pageNow } from '../db/pageTrash';
 import { keepVersion, restoreChange } from '../db/versions';
 import { VersionsDialog } from './VersionsDialog';
@@ -218,7 +223,7 @@ export const NotebookEditor = memo(function NotebookEditor({
     const next = pageIds[Math.max(0, Math.min(pageIds.length - 1, current + delta))];
     if (next) openPage(next);
   };
-  const [studyPanel, setStudyPanel] = useState<null | 'contents' | 'cards'>(null);
+  const [studyPanel, setStudyPanel] = useState<null | 'contents' | 'cards' | 'stickers'>(null);
   const [zoomPage, setZoomPage] = useState<string | null>(null);
   const syncStatus = useSyncStatus();
   const [pagesOpen, setPagesOpen] = useState(false);
@@ -332,6 +337,25 @@ export const NotebookEditor = memo(function NotebookEditor({
   useEffect(() => updatePan.current(), [settings.fingerDraws, settings.systemScroll, settings.tool]);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  /** Pages in a row, turned one by one (pager.ts). */
+  const sideways = !!settings.sideways;
+  const sidewaysRef = useRef(sideways);
+  sidewaysRef.current = sideways;
+  /** The pages' places in the row; the last one is "Add page". */
+  const placesInRow = () => {
+    const el = scrollRef.current;
+    const wrap = pagesWrapRef.current;
+    if (!el || !wrap) return [];
+    const zero = el.getBoundingClientRect().left - el.scrollLeft;
+    const places = [...wrap.querySelectorAll(':scope > .page-slot')].map((c) => {
+      const r = c.getBoundingClientRect();
+      return { left: r.left - zero, width: r.width };
+    });
+    const last = places.at(-1);
+    return [...places, { left: last ? last.left + last.width : 0, width: el.clientWidth }];
+  };
+  /** To the start of a page. */
+  const showSlot = (slot: Element | undefined) => slot?.scrollIntoView(sidewaysRef.current ? { block: 'start', inline: 'start' } : { block: 'start' });
   /**
    * The spot that must stay put while zooming (between the fingers, or the middle of the screen
    * for the buttons): which page, where on it (0–1), and where on screen. After re-rendering at
@@ -344,7 +368,8 @@ export const NotebookEditor = memo(function NotebookEditor({
     let best = Infinity;
     pagesWrapRef.current?.querySelectorAll<HTMLElement>(PAGE).forEach((p, page) => {
       const r = p.getBoundingClientRect();
-      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const down = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const d = sidewaysRef.current ? Math.max(0, r.left - x, x - r.right) : down;
       if (d >= best) return;
       best = d;
       spot = { page, u: (x - r.left) / r.width, v: (y - r.top) / r.height, x, y, glide };
@@ -365,6 +390,10 @@ export const NotebookEditor = memo(function NotebookEditor({
     const d = off();
     el.scrollLeft += d.x;
     el.scrollTop += d.y;
+    if (sidewaysRef.current) {
+      const place = placesInRow()[target.page];
+      if (place) el.scrollLeft = keepOn(place, el.scrollLeft, el.clientWidth);
+    }
     // Pulled past an edge, or a page narrower than the screen: glide back instead of jumping.
     const rest = off();
     if (!target.glide || Math.hypot(rest.x, rest.y) < 2) return;
@@ -498,9 +527,25 @@ export const NotebookEditor = memo(function NotebookEditor({
     const asked = initialPageId ? pages[pageIds.indexOf(initialPageId)] : undefined;
     const place = initialPageId ? null : placeIn(notebookId, pageIds);
     const page = place && pages[place.index]?.firstElementChild?.getBoundingClientRect();
-    if (asked) asked.scrollIntoView({ block: 'start' });
-    else if (place && page) el.scrollTop += page.top + place.v * page.height - el.getBoundingClientRect().top - el.clientHeight / 2;
+    if (asked) showSlot(asked);
+    else if (place && page) {
+      if (sidewaysRef.current) showSlot(pages[place.index]);
+      const top = pages[place.index]!.firstElementChild!.getBoundingClientRect().top;
+      el.scrollTop += top + place.v * page.height - el.getBoundingClientRect().top - el.clientHeight / 2;
+    }
   }, [scrollEl, containerWidth, sizeKey, pageIds.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Between the row and the column: the page being read stays.
+  const laidOut = useRef(sideways);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (laidOut.current === sideways) return;
+    laidOut.current = sideways;
+    const place = placeIn(notebookId, pageIds);
+    updatePan.current();
+    if (!el || !place) return;
+    showSlot(el.querySelectorAll('.page-slot')[place.index]);
+    relayoutPages(el);
+  }, [sideways]); // eslint-disable-line react-hooks/exhaustive-deps
   const notePlace = () => {
     const el = scrollRef.current;
     if (!el?.isConnected || !placed.current || resizing.current) return;
@@ -545,7 +590,20 @@ export const NotebookEditor = memo(function NotebookEditor({
     let slop = 0;
     /** One of the touches landed beside fresh ink. */
     let nearInk = false;
-    let pan: { gate: SwipeGate; moving: boolean; x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[] } | null = null;
+    let pan: { gate: SwipeGate; moving: boolean; x: number; y: number; t: number; vx: number; vy: number; samples: { x: number; y: number; t: number }[]; row?: Row } | null = null;
+    /**
+     * Pages in a row: where they are, the page this swipe began on and where it would be without
+     * its limits. `along`: up and down only, or sideways and past the page's edge.
+     */
+    interface Row {
+      places: Place[];
+      from: number;
+      left: number;
+      along: 'x' | 'y' | 'both';
+    }
+    /** The page that is being turned to. */
+    let turningTo: { page: number; left: number; top: number | null } | null = null;
+    let idle = 0;
     let pinch: {
       moving: boolean;
       /** The fingers also moved apart or together (until then the page only follows them). */
@@ -604,7 +662,8 @@ export const NotebookEditor = memo(function NotebookEditor({
     updatePan.current = () => {
       if (panTimer != null) clearTimeout(panTimer);
       panTimer = null;
-      const on = settingsRef.current.systemScroll !== false && (!settingsRef.current.fingerDraws || settingsRef.current.tool === 'hand');
+      // Pages in a row are always moved here, so that one swipe turns exactly one page.
+      const on = !sidewaysRef.current && settingsRef.current.systemScroll !== false && (!settingsRef.current.fingerDraws || settingsRef.current.tool === 'hand');
       // Touches beside fresh ink are kept from the iPad one by one (touchOwner), so it can take
       // over again as soon as the Pencil is gone.
       const penNear = penActiveWithin(250) || hoveredWithin(250);
@@ -628,6 +687,59 @@ export const NotebookEditor = memo(function NotebookEditor({
       if (inertia != null) cancelAnimationFrame(inertia);
       inertia = null;
     };
+    /** Ends a turn at once (the Pencil is about to write), or rests on the page that is there. */
+    const settleNow = () => {
+      if (!sidewaysRef.current) return;
+      const to = turningTo;
+      turningTo = null;
+      const places = placesInRow();
+      if (!places.length) return;
+      if (to?.top != null) el.scrollTop = to.top;
+      const left = to?.left ?? keepOn(places[placeAt(places, el.scrollLeft, el.clientWidth)]!, el.scrollLeft, el.clientWidth);
+      if (Math.abs(left - el.scrollLeft) >= 1) el.scrollLeft = left;
+    };
+    /** The row glides to where the swipe leads; up and down it runs on as usual. */
+    const turn = (row: Row, vx: number, vy: number) => {
+      const view = el.clientWidth;
+      const to = rest(row.places, row.from, el.scrollLeft, view, -vx, -vx * 280);
+      const [left0, top0] = [el.scrollLeft, el.scrollTop];
+      // Another page is read from its top.
+      const top = to.page === row.from ? null : 0;
+      turningTo = { ...to, top };
+      const start = performance.now();
+      const time = 300;
+      let last = start;
+      const step = (now: number) => {
+        const k = Math.min(1, (now - start) / time);
+        const eased = 1 - (1 - k) ** 3;
+        el.scrollLeft = left0 + (to.left - left0) * eased;
+        if (top !== null) el.scrollTop = top0 + (top - top0) * eased;
+        else {
+          const dt = Math.min(34, now - last);
+          const at = el.scrollTop;
+          el.scrollTop -= vy * dt;
+          vy = el.scrollTop === at && Math.abs(vy) * dt >= 1 ? 0 : vy * Math.pow(0.9975, dt);
+        }
+        last = now;
+        if (k === 1) turningTo = null;
+        inertia = k < 1 || (top === null && Math.abs(vy) > 0.012) ? requestAnimationFrame(step) : null;
+      };
+      inertia = requestAnimationFrame(step);
+    };
+    /** Scrolled by a mouse wheel or trackpad: rests on one page when that stops. */
+    const onRowScroll = () => {
+      window.clearTimeout(idle);
+      if (!sidewaysRef.current) return;
+      idle = window.setTimeout(() => {
+        if (inertia != null || pan || pinch || fingers.size || grab !== null || resizing.current || pendingZoomScroll.current) return;
+        const places = placesInRow();
+        const at = places[placeAt(places, el.scrollLeft, el.clientWidth)];
+        if (!at) return;
+        const left = keepOn(at, el.scrollLeft, el.clientWidth);
+        if (Math.abs(left - el.scrollLeft) >= 1) el.scrollTo({ left, behavior: 'smooth' });
+      }, 160);
+    };
+    el.addEventListener('scroll', onRowScroll, { passive: true });
     const pair = () => [...fingers.values()].slice(0, 2) as [{ x: number; y: number }, { x: number; y: number }];
     const fingerDistance = () => {
       const [a, b] = pair();
@@ -739,9 +851,11 @@ export const NotebookEditor = memo(function NotebookEditor({
       tap = null;
       if (pinch) dropPinch();
       if (restore && before) {
+        turningTo = null;
         el.scrollLeft = before.left;
         el.scrollTop = before.top;
       }
+      settleNow();
       before = null;
     };
     // The Pencil on the other side of a split screen counts here too: the hand may rest on this one.
@@ -834,13 +948,28 @@ export const NotebookEditor = memo(function NotebookEditor({
         const now = performance.now();
         if (!pan.moving) {
           if (!pan.gate.opens(p.x, p.y, now)) return;
-          pan = { gate: pan.gate, moving: true, x: p.x, y: p.y, t: now, vx: 0, vy: 0, samples: [{ x: p.x, y: p.y, t: now }] };
+          let row: Row | undefined;
+          if (sidewaysRef.current) {
+            const places = placesInRow();
+            const from = turningTo?.page ?? placeAt(places, el.scrollLeft, el.clientWidth);
+            const wide = (places[from]?.width ?? 0) > el.clientWidth + 1;
+            const flat = Math.abs(p.x - pan.x) > Math.abs(p.y - pan.y);
+            if (places[from]) row = { places, from, left: el.scrollLeft, along: !flat ? 'y' : wide ? 'both' : 'x' };
+          }
+          pan = { gate: pan.gate, moving: true, x: p.x, y: p.y, t: now, vx: 0, vy: 0, samples: [{ x: p.x, y: p.y, t: now }], row };
           return;
         }
         const dx = p.x - pan.x;
         const dy = p.y - pan.y;
-        el.scrollLeft -= dx;
-        el.scrollTop -= dy;
+        if (pan.row) {
+          const { places, from, along } = pan.row;
+          const wide = places[from]!.width > el.clientWidth + 1;
+          pan.row.left -= dx;
+          // Up and down: a zoomed page still follows sideways, but is not turned.
+          if (along !== 'y') el.scrollLeft = pull(places, from, pan.row.left, el.clientWidth);
+          else if (wide) el.scrollLeft = keepOn(places[from]!, pan.row.left, el.clientWidth);
+        } else el.scrollLeft -= dx;
+        if (pan.row?.along !== 'x') el.scrollTop -= dy;
         pan.x = p.x;
         pan.y = p.y;
         pan.t = now;
@@ -859,8 +988,19 @@ export const NotebookEditor = memo(function NotebookEditor({
       if (!pan) return;
       // Momentum, like native scrolling.
       let { vx, vy } = pan;
+      const { row } = pan;
       if (performance.now() - pan.t > 60) vx = vy = 0; // finger stopped before lifting
       pan = null;
+      if (sidewaysRef.current) {
+        // The last finger of a pinch: the pages are about to be laid out at the new zoom, which
+        // keeps the spot by itself. Places measured now would lead to another page.
+        if (pendingZoomScroll.current) return;
+        // A tap that stopped a turn half way: it goes on.
+        const places = row?.places ?? placesInRow();
+        const from = row?.from ?? turningTo?.page ?? placeAt(places, el.scrollLeft, el.clientWidth);
+        if (places[from]) turn(row ?? { places, from, left: el.scrollLeft, along: 'x' }, row?.along === 'y' ? 0 : vx, row?.along === 'x' ? 0 : vy);
+        return;
+      }
       // Like iPad scrolling: glide out with a gentle, steady slow-down.
       const max = 6; // px per ms
       vx = Math.max(-max, Math.min(max, vx));
@@ -989,6 +1129,8 @@ export const NotebookEditor = memo(function NotebookEditor({
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
       if (panTimer != null) clearTimeout(panTimer);
+      el.removeEventListener('scroll', onRowScroll);
+      window.clearTimeout(idle);
       el.style.overflow = '';
     };
   }, [undo, redo, scrollEl]);
@@ -998,10 +1140,12 @@ export const NotebookEditor = memo(function NotebookEditor({
     const el = scrollRef.current;
     const slots = el ? [...el.querySelectorAll<HTMLElement>('.page-slot')] : [];
     if (!el || !slots.length) return pageIds[0];
-    const middle = el.getBoundingClientRect().top + el.clientHeight / 2;
+    const box = el.getBoundingClientRect();
+    const middle = sideways ? box.left + el.clientWidth / 2 : box.top + el.clientHeight / 2;
     let best = 0;
     slots.forEach((slot, i) => {
-      if (slot.getBoundingClientRect().top <= middle) best = i;
+      const r = slot.getBoundingClientRect();
+      if ((sideways ? r.left : r.top) <= middle) best = i;
     });
     return pageIds[Math.min(best, pageIds.length - 1)];
   };
@@ -1032,7 +1176,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   }, [side]);
 
   // ---- Links: follow them, with a Back button to where you were ----
-  const [backStack, setBackStack] = useState<number[]>([]);
+  const [backStack, setBackStack] = useState<{ top: number; left: number }[]>([]);
   const followRef = useRef<(r: FollowRequest, beside?: boolean) => void>(() => {});
   // ---- Templates: pages added to the notebook open as soon as they are in the list ----
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -1042,7 +1186,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   const adding = useRef(false);
   const goWhenReady = (pageId: string) => {
     const el = scrollRef.current;
-    if (el) setBackStack((s) => [...s.slice(-19), el.scrollTop]);
+    if (el) setBackStack((s) => [...s.slice(-19), { top: el.scrollTop, left: el.scrollLeft }]);
     setOpenWhenReady(pageId);
   };
   useEffect(() => {
@@ -1100,7 +1244,7 @@ export const NotebookEditor = memo(function NotebookEditor({
         return;
       }
       const el = scrollRef.current;
-      if (el) setBackStack((s) => [...s.slice(-19), el.scrollTop]);
+      if (el) setBackStack((s) => [...s.slice(-19), { top: el.scrollTop, left: el.scrollLeft }]);
       openPage(target);
     })();
   };
@@ -1187,9 +1331,9 @@ export const NotebookEditor = memo(function NotebookEditor({
       });
   };
   const goBack = () => {
-    const top = backStack[backStack.length - 1];
+    const spot = backStack[backStack.length - 1];
     setBackStack((s) => s.slice(0, -1));
-    if (top !== undefined && scrollRef.current) scrollRef.current.scrollTop = top;
+    if (spot) scrollRef.current?.scrollTo(spot);
   };
 
   const openPage = (pageId: string) => {
@@ -1197,7 +1341,7 @@ export const NotebookEditor = memo(function NotebookEditor({
     requestAnimationFrame(() => {
       const index = pageIds.indexOf(pageId);
       const slot = scrollRef.current?.querySelectorAll<HTMLElement>('.page-slot')[index];
-      slot?.scrollIntoView({ block: 'start' });
+      showSlot(slot);
     });
   };
 
@@ -1242,6 +1386,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   const showSpot = (pageId: string, y: number) => {
     const el = scrollRef.current;
     const slot = el?.querySelectorAll<HTMLElement>('.page-slot')[pageIds.indexOf(pageId)];
+    if (slot && sideways) showSlot(slot);
     if (slot && el) el.scrollTop += slot.getBoundingClientRect().top - el.getBoundingClientRect().top + y * scale - el.clientHeight / 3;
   };
 
@@ -1323,6 +1468,7 @@ export const NotebookEditor = memo(function NotebookEditor({
                   <MenuItem icon="plus" label="Blank page at the end" onClick={() => { close(); void addPage(db, notebook.id).then(() => sync.syncSoon()); }} />
                   <MenuItem icon="template" label="Page from template" onClick={() => { close(); setTemplatesOpen(true); }} />
                   <MenuItem icon="image" label="Picture" onClick={() => { close(); pictureInputRef.current?.click(); }} />
+                  <MenuItem icon="sticker" label="Sticker" onClick={() => { close(); setFindOpen(false); setStudyPanel('stickers'); }} />
                   <MenuItem icon="mic" label="Audio" onClick={() => { close(); setAudioPlacing({ notebookId: notebook.id, host: body?.parentElement ?? null }); }} />
                   <MenuItem icon="fileImport" label={addingPdf ? 'Adding PDF…' : 'PDF pages at the end'} disabled={addingPdf} onClick={() => { close(); pdfInputRef.current?.click(); }} />
                   <MenuItem
@@ -1330,7 +1476,7 @@ export const NotebookEditor = memo(function NotebookEditor({
                     label="Whiteboard page at the end"
                     onClick={() => {
                       close();
-                      void addPage(db, notebook.id)
+                      void addPage(db, notebook.id, undefined, true)
                         .then(async (added) => {
                           if (added) await db.pages.update(added.id, { width: 1600, height: 1600, template: 'dotted', grows: true, updatedAt: Date.now(), dirty: 1 });
                           sync.syncSoon();
@@ -1392,6 +1538,11 @@ export const NotebookEditor = memo(function NotebookEditor({
                   onPageTheme={(pageTheme) => setPageLook({ pageTheme })}
                   invertPdf={!!notebook.invertPdf}
                   onInvertPdf={() => setPageLook({ invertPdf: notebook.invertPdf ? undefined : true })}
+                  sideways={sideways}
+                  onSideways={() => {
+                    notePlaceRef.current();
+                    update({ sideways: !sideways || undefined });
+                  }}
                   systemScroll={settings.systemScroll !== false}
                   onSystemScroll={() => update({ systemScroll: settings.systemScroll === false })}
                   fastInk={fastInkSupported() ? !!settings.fastInk : undefined}
@@ -1421,14 +1572,16 @@ export const NotebookEditor = memo(function NotebookEditor({
             e.target.value = '';
             if (!file) return;
             setAddingPdf(true);
-            void appendPdf(db, notebook.id, file)
+            void appendPdf(db, notebook.id, file, askPdfPassword)
               .then((count) => {
+                if (!count) return;
                 sync.syncSoon();
                 setNotice(`Added ${count} page${count === 1 ? '' : 's'} from ${file.name}`);
                 // Show the first new page.
                 requestAnimationFrame(() => {
                   const el = scrollRef.current;
-                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                  if (el && !sideways) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                  if (el && sideways) showSlot([...el.querySelectorAll('.page-slot')].at(-count));
                 });
               })
               .catch(() => tell('This PDF could not be opened.'))
@@ -1468,7 +1621,7 @@ export const NotebookEditor = memo(function NotebookEditor({
           });
         }}
       >
-        <div className="pages" ref={pagesWrapRef} style={ready ? undefined : { visibility: 'hidden' }}>
+        <div className={`pages${sideways ? ' sideways' : ''}`} ref={pagesWrapRef} style={{ ...(ready ? {} : { visibility: 'hidden' }), ...(sideways && ({ '--view': `${containerWidth}px` } as CSSProperties)) }}>
           {pageIds.map((pageId, index) => (
             <PageSlot
               key={pageId}
@@ -1513,6 +1666,12 @@ export const NotebookEditor = memo(function NotebookEditor({
             sync.syncSoon();
             if (added) goWhenReady(added);
           }}
+          onPaper={async (paper) => {
+            const added = await addPaperPage(db, notebook.id, paper, visiblePageId());
+            sync.syncSoon();
+            if (added) goWhenReady(added);
+            else tell('This paper is not on this device yet. Please try again after the next sync.');
+          }}
           onClose={() => setTemplatesOpen(false)}
         />
       )}
@@ -1556,6 +1715,19 @@ export const NotebookEditor = memo(function NotebookEditor({
 
       {studyPanel === 'contents' && !findOpen && (
         <ContentsPanel notebook={notebook} currentPageId={visiblePageId} onOpenPage={openPage} onClose={() => setStudyPanel(null)} />
+      )}
+      {studyPanel === 'stickers' && !findOpen && (
+        <StickersPanel
+          onPlace={(sticker) =>
+            void act(async () => {
+              const content = await readSaved(sticker);
+              if (!content) return tell('This sticker is not on this device yet. Please try again after the next sync.');
+              await bringFiles(sticker, db);
+              pageAction({ action: 'insertInk', files: [], content });
+            })
+          }
+          onClose={() => setStudyPanel(null)}
+        />
       )}
       {studyPanel === 'cards' && !findOpen && (
         <FlashcardPanel
@@ -1669,11 +1841,22 @@ export const NotebookEditor = memo(function NotebookEditor({
           onCopyTo={() => setCopyingPage(pageMenu)}
           onAllPages={() => setPagesOpen(true)}
           onVersions={() => setVersionsOf(pageMenu.id)}
+          onSavePaper={
+            hiddenIsOpen()
+              ? undefined
+              : () => {
+                  const { id } = pageMenu;
+                  void (async () => {
+                    if (!(await leaveDevice(notebook.id))) return;
+                    const name = await askText('Name of the paper', 'My paper', 'Save');
+                    if (!name) return;
+                    await act(() => savePaperOf(db, id, name.slice(0, 60)));
+                    setNotice('Saved. Find it in “Page from template” and in “New notebook”.');
+                  })();
+                }
+          }
           onDelete={() =>
-            void deletePage(db, notebook.id, pageMenu.id).then(() => {
-              sync.syncSoon();
-              setNotice('Page moved to the Trash');
-            })
+            void deletePagesWithUndo(notebook.id, [pageMenu.id]).then(() => sync.syncSoon())
           }
           onClose={() => setPageMenu(null)}
         />

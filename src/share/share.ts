@@ -1,6 +1,8 @@
+import { cutPicture } from '../ink/images';
+import type { Crop } from '../ink/crop';
 import type { NoteboardDB } from '../db/db';
 import { notebookPages } from '../db/pages';
-import type { ID, LibraryItem, Notebook, Page } from '../model/types';
+import type { ID, LibraryItem, Notebook, Page, Stroke } from '../model/types';
 import { compactPage, gzipJson, readJson } from '../sync/compact';
 import { DriveClient, DriveError, propertyText } from '../sync/drive';
 import { fromBase64, seal, toBase64, unseal } from './seal';
@@ -245,7 +247,16 @@ async function buildManifest(
     if (old && !old.locked && !passcode) had = old.content;
     else if (old?.locked && passcode) had = await openLocked(old, passcode).catch(() => undefined); // another passcode since
     const hadPages = new Map(had?.pages.map((p) => [p.id, p]));
-    const here = new Map((await notebookPages(db, notebook.id)).map((p) => [p.id, { ...compactPage(p), dirty: 0 as const }]));
+    // Of a cropped picture only the part that shows leaves the app, as a picture of its own.
+    const cuts = new Map<ID, { fileId: ID; crop: Crop }>();
+    const cut = (s: Stroke): Stroke => {
+      if (!s.image?.crop) return s;
+      const { fileId, crop } = s.image;
+      const id = `${fileId}-${[crop.x, crop.y, crop.w, crop.h].map((v) => Math.round(v * 1e4)).join('_')}`;
+      cuts.set(id, { fileId, crop });
+      return { ...s, image: { fileId: id } };
+    };
+    const here = new Map((await notebookPages(db, notebook.id)).map((p) => [p.id, { ...compactPage(p), strokes: compactPage(p).strokes.map(cut), dirty: 0 as const }]));
     // A page that is not on this device yet stays as it is in the link.
     const pages = notebook.pageIds.flatMap((id) => here.get(id) ?? hadPages.get(id) ?? []);
     const assetIds = new Set<ID>();
@@ -260,11 +271,16 @@ async function buildManifest(
         assets[fileId] = there;
         continue;
       }
-      const file = await db.files.get(fileId);
+      const part = cuts.get(fileId);
+      const file = await db.files.get(part?.fileId ?? fileId);
       if (!file) continue; // not downloaded on this device: the viewer shows a placeholder
-      const raw = await bytesOf(file.data);
+      // If it cannot be cut, the viewer shows a placeholder too, never the whole picture.
+      const shown = part ? await cutPicture(file.data, part.crop).catch(() => null) : file.data;
+      if (!shown) continue;
+      const mime = part ? shown.type : file.mime;
+      const raw = await bytesOf(shown);
       const data = passcode ? await seal(raw, passcode) : raw;
-      assets[fileId] = { driveId: await upload(`asset_${fileId}`, data, passcode ? 'application/octet-stream' : file.mime), mime: file.mime };
+      assets[fileId] = { driveId: await upload(`asset_${fileId}`, data, passcode ? 'application/octet-stream' : mime), mime };
     }
     const content: NotebookContent = { pages, assets };
     if (passcode) {

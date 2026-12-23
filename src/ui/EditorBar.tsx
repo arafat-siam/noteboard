@@ -177,6 +177,8 @@ export function EditorMenu(props: {
   onPageTheme: (theme: 'light' | 'dark' | undefined) => void;
   invertPdf: boolean;
   onInvertPdf: () => void;
+  sideways: boolean;
+  onSideways: () => void;
   systemScroll: boolean;
   onSystemScroll: () => void;
   /** undefined where the device cannot do it. */
@@ -224,7 +226,8 @@ export function EditorMenu(props: {
       <>
         {back}
         <MenuSeparator />
-        <MenuItem icon="tablet" label="Use iPad scrolling" checked={props.systemScroll} onClick={props.onSystemScroll} />
+        <MenuItem icon="swap" label="Turn pages sideways" checked={props.sideways} onClick={then(props.onSideways)} />
+        <MenuItem icon="tablet" label="Use iPad scrolling" disabled={props.sideways} checked={props.systemScroll} onClick={props.onSystemScroll} />
         {props.fastInk !== undefined && <MenuItem icon="pen" label="High refresh ink (experimental)" checked={props.fastInk} onClick={props.onFastInk} />}
         <MenuItem icon="palette" label="Hover palette" checked={props.hoverPalette} onClick={props.onHoverPalette} />
         <MenuItem icon="info" label="Pencil diagnostics" checked={props.diagnostics} onClick={then(props.onDiagnostics)} />

@@ -4,10 +4,15 @@ import { DARK_PAPER, PAPER_COLORS, TEMPLATE_LABELS, templateStyle } from '../ink
 import { dimsFor, orientationOf, PAGE_SIZE_ORDER, PAGE_SIZES, sizeIdOf, type PageDims } from '../model/pageSizes';
 import { COVER_COLORS, type PaperTemplate } from '../model/types';
 import { Icon } from './Icon';
+import { useCollection, type SavedInk } from '../db/collections';
+import { FavoriteColors } from './FavoriteColors';
+import { SavedPicture } from './SavedPicture';
 
 export interface NewNotebookOptions {
   name: string;
   template: PaperTemplate;
+  /** One of the user's own papers, instead of `template`, `size` and `paper`. */
+  own?: SavedInk;
   coverColor: string;
   size: PageDims;
   cover: boolean;
@@ -32,7 +37,9 @@ export function NewNotebookDialog(props: { onCreate: (options: NewNotebookOption
   const [template, setTemplate] = useState<PaperTemplate>('ruled');
   const [paper, setPaper] = useState<string>(PAPER_COLORS[0]!.value);
   const [size, setSize] = useState<PageDims>(() => dimsFor('a4', 'portrait'));
-
+  const papers = useCollection('papers');
+  const [ownId, setOwnId] = useState<string | null>(null);
+  const own = papers.find((p) => p.id === ownId);
 
   const dialog = useDialog(props.onClose);
   const orientation = orientationOf(size);
@@ -41,14 +48,15 @@ export function NewNotebookDialog(props: { onCreate: (options: NewNotebookOption
   const title = name.trim() || 'Untitled notebook';
 
   const create = () => {
-    props.onCreate({ name: title, template, coverColor, size, cover, paper: night ? PAPER_COLORS[0]!.value : paper, night });
+    props.onCreate({ name: title, template, own, coverColor, size, cover, paper: night || own ? PAPER_COLORS[0]!.value : paper, night: night && !own });
     props.onClose();
   };
 
   // Preview: the page scaled to a fixed width (landscape pages are capped by height instead).
-  const k = Math.min(PREVIEW / Math.min(size.width, size.height), (PREVIEW * 1.45) / Math.max(size.width, size.height));
-  const w = size.width * k;
-  const h = size.height * k;
+  const shown = own ?? size;
+  const k = Math.min(PREVIEW / Math.min(shown.width, shown.height), (PREVIEW * 1.45) / Math.max(shown.width, shown.height));
+  const w = shown.width * k;
+  const h = shown.height * k;
   const pageLook = templateStyle(template, k, night, size, night ? undefined : paper);
 
   return (
@@ -63,7 +71,7 @@ export function NewNotebookDialog(props: { onCreate: (options: NewNotebookOption
         <div className="nb-create-body">
           <div className="nb-preview" aria-hidden="true">
             <div className="nb-preview-stack" style={{ width: w + (cover ? 16 : 0), height: h + (cover ? 12 : 0) }}>
-              <div className="nb-preview-page" style={{ width: w, height: h, left: cover ? 16 : 0, top: 0, ...pageLook }} />
+              <div className="nb-preview-page" style={{ width: w, height: h, left: cover ? 16 : 0, top: 0, ...(own ? {} : pageLook) }}>{own && <SavedPicture entry={own} width={w} height={h} paper />}</div>
               {cover && (
                 <div className="nb-preview-cover" style={{ width: w, height: h, background: coverColor }}>
                   <span>{title}</span>
@@ -109,67 +117,91 @@ export function NewNotebookDialog(props: { onCreate: (options: NewNotebookOption
                     onClick={() => setCoverColor(c)}
                   />
                 ))}
+                <FavoriteColors standard={COVER_COLORS} value={coverColor} onChange={setCoverColor} className="nb-swatch" on="on" label="Cover colour" disabled={!cover} />
               </div>
             </div>
             <label className="nb-row">
               <span className="nb-key">Paper</span>
-              <select className="select" value={template} onChange={(e) => setTemplate(e.target.value as PaperTemplate)}>
+              <select
+                className="select"
+                value={own ? `own:${own.id}` : template}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setOwnId(v.startsWith('own:') ? v.slice(4) : null);
+                  if (!v.startsWith('own:')) setTemplate(v as PaperTemplate);
+                }}
+              >
                 {(Object.keys(TEMPLATE_LABELS) as PaperTemplate[]).map((t) => (
                   <option key={t} value={t}>
                     {TEMPLATE_LABELS[t]}
                   </option>
                 ))}
+                {papers.length > 0 && (
+                  <optgroup label="My papers">
+                    {papers.map((p) => (
+                      <option key={p.id} value={`own:${p.id}`}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
-            <div className="nb-row">
-              <span className="nb-key">Page colour</span>
-              <div className="nb-swatches" role="radiogroup" aria-label="Page colour">
-                {[...PAPER_COLORS, { name: 'Night', value: NIGHT }].map((p) => (
-                  <button
-                    key={p.value}
-                    role="radio"
-                    aria-checked={p.value === paper}
-                    aria-label={p.name}
-                    title={p.name}
-                    className={`nb-swatch paper${p.value === paper ? ' on' : ''}`}
-                    style={{ background: p.value === NIGHT ? DARK_PAPER.paper : p.value }}
-                    onClick={() => setPaper(p.value)}
-                  />
-                ))}
-              </div>
-            </div>
-            <label className="nb-row">
-              <span className="nb-key">Size</span>
-              <select
-                className="select"
-                value={sizeId}
-                onChange={(e) => setSize(dimsFor(e.target.value as keyof typeof PAGE_SIZES, orientation))}
-              >
-                {sizeId === 'custom' && <option value="custom">Custom</option>}
-                {PAGE_SIZE_ORDER.map((id) => (
-                  <option key={id} value={id}>
-                    {PAGE_SIZES[id].label} · {PAGE_SIZES[id].detail}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="nb-row">
-              <span className="nb-key">Orientation</span>
-              <div className="segmented nb-seg">
-                <button
-                  className={orientation === 'portrait' ? 'on' : ''}
-                  onClick={() => orientation !== 'portrait' && setSize({ width: size.height, height: size.width })}
-                >
-                  <span className="nb-ori portrait" /> Portrait
-                </button>
-                <button
-                  className={orientation === 'landscape' ? 'on' : ''}
-                  onClick={() => orientation !== 'landscape' && setSize({ width: size.height, height: size.width })}
-                >
-                  <span className="nb-ori landscape" /> Landscape
-                </button>
-              </div>
-            </div>
+            {own ? (
+              <p className="settings-hint">Size and colour of the pages come from this paper.</p>
+            ) : (
+              <>
+                <div className="nb-row">
+                  <span className="nb-key">Page colour</span>
+                  <div className="nb-swatches" role="radiogroup" aria-label="Page colour">
+                    {[...PAPER_COLORS, { name: 'Night', value: NIGHT }].map((p) => (
+                      <button
+                        key={p.value}
+                        role="radio"
+                        aria-checked={p.value === paper}
+                        aria-label={p.name}
+                        title={p.name}
+                        className={`nb-swatch paper${p.value === paper ? ' on' : ''}`}
+                        style={{ background: p.value === NIGHT ? DARK_PAPER.paper : p.value }}
+                        onClick={() => setPaper(p.value)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <label className="nb-row">
+                  <span className="nb-key">Size</span>
+                  <select
+                    className="select"
+                    value={sizeId}
+                    onChange={(e) => setSize(dimsFor(e.target.value as keyof typeof PAGE_SIZES, orientation))}
+                  >
+                    {sizeId === 'custom' && <option value="custom">Custom</option>}
+                    {PAGE_SIZE_ORDER.map((id) => (
+                      <option key={id} value={id}>
+                        {PAGE_SIZES[id].label} · {PAGE_SIZES[id].detail}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="nb-row">
+                  <span className="nb-key">Orientation</span>
+                  <div className="segmented nb-seg">
+                    <button
+                      className={orientation === 'portrait' ? 'on' : ''}
+                      onClick={() => orientation !== 'portrait' && setSize({ width: size.height, height: size.width })}
+                    >
+                      <span className="nb-ori portrait" /> Portrait
+                    </button>
+                    <button
+                      className={orientation === 'landscape' ? 'on' : ''}
+                      onClick={() => orientation !== 'landscape' && setSize({ width: size.height, height: size.width })}
+                    >
+                      <span className="nb-ori landscape" /> Landscape
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
         <div className="nb-create-foot">

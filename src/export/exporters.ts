@@ -1,4 +1,4 @@
-import type { PDFPage, RGB } from 'pdf-lib';
+import type { PDFPage, RGB } from '@cantoo/pdf-lib';
 import { db as defaultDb, type NoteboardDB } from '../db/db';
 import { loadPage, withStrokes, writePage } from '../db/pages';
 import { getPdf, renderPdfRegion, type FileSource } from '../pdf/pdf';
@@ -13,9 +13,10 @@ import { DARK_PAPER, TEMPLATE_METRICS, templateLines } from '../ink/templates';
 import { darkVariant, setInkDark } from '../ink/inkTheme';
 import { forReading, pdfLinks } from '../ink/links';
 import { strokeBounds } from '../ink/geometry';
-import { imageCorners, preloadImages } from '../ink/images';
+import { cutPicture, imageCorners, preloadImages } from '../ink/images';
 import { mergeLibrary, mergePage } from '../sync/merge';
 import { markLibraryChanged } from '../db/library';
+import { COLLECTIONS_KEY, mergeCollections, readCollections, type Collections } from '../db/collections';
 import { restoreHidden } from '../hidden/sync';
 
 /** Page units (CSS px at 96 dpi) to PDF points (72 dpi). */
@@ -70,20 +71,27 @@ export async function exportNotebookPdf(
   const dark = !!options.dark;
   const ink = (c: string) => hexToRgb(dark ? darkVariant(c) : c);
   // pdf-lib is large; load it only when the user exports.
-  const lib = await import('pdf-lib');
+  const lib = await import('@cantoo/pdf-lib');
   rgb = lib.rgb;
   const pdf = await lib.PDFDocument.create();
   pdf.setTitle(notebook.name);
   pdf.setCreator('Noteboard');
   // Imported PDFs are embedded as real PDF pages (text stays selectable and vector-sharp).
-  const sources = new Map<string, Promise<import('pdf-lib').PDFDocument | null>>();
+  const sources = new Map<string, Promise<import('@cantoo/pdf-lib').PDFDocument | null>>();
   // Pictures placed on pages, embedded once each (JPEG as-is; anything else as PNG).
-  const pictures = new Map<string, Promise<import('pdf-lib').PDFImage | null>>();
-  const pictureOf = (fileId: string) => {
-    let img = pictures.get(fileId);
+  const pictures = new Map<string, Promise<import('@cantoo/pdf-lib').PDFImage | null>>();
+  const pictureOf = ({ fileId, crop }: NonNullable<Stroke['image']>) => {
+    const key = crop ? JSON.stringify([fileId, crop]) : fileId;
+    let img = pictures.get(key);
     if (!img) {
       img = Promise.resolve(db.files.get(fileId)).then(async (f) => {
         if (!f) return null;
+        if (crop) {
+          // What was cut off does not go into the PDF either.
+          const part = await cutPicture(f.data, crop);
+          if (!part) return null;
+          return part.type === 'image/jpeg' ? pdf.embedJpg(await part.arrayBuffer()) : pdf.embedPng(await part.arrayBuffer());
+        }
         if (f.mime === 'image/jpeg') return pdf.embedJpg(await f.data.arrayBuffer());
         if (f.mime === 'image/png') return pdf.embedPng(await f.data.arrayBuffer());
         const bitmap = await createImageBitmap(f.data);
@@ -94,14 +102,14 @@ export async function exportNotebookPdf(
         const png = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
         return png ? pdf.embedPng(await png.arrayBuffer()) : null;
       }).catch(() => null);
-      pictures.set(fileId, img);
+      pictures.set(key, img);
     }
     return img;
   };
   const sourceOf = (fileId: string) => {
     let src = sources.get(fileId);
     if (!src) {
-      src = Promise.resolve(db.files.get(fileId)).then(async (f) => (f ? lib.PDFDocument.load(await f.data.arrayBuffer(), { ignoreEncryption: true }) : null));
+      src = Promise.resolve(db.files.get(fileId)).then(async (f) => (f ? lib.PDFDocument.load(await f.data.arrayBuffer(), { password: '' /* opens PDFs that anyone may read but that forbid copying */ }) : null));
       sources.set(fileId, src);
     }
     return src;
@@ -127,7 +135,7 @@ export async function exportNotebookPdf(
         const embedded =
           stroke.tool === 'image'
             ? stroke.image
-              ? await pictureOf(stroke.image.fileId)
+              ? await pictureOf(stroke.image)
               : null
             : await textImage(stroke, dark).then(async (png) => (png ? pdf.embedPng(await png.arrayBuffer()) : null));
         if (!embedded) continue;
@@ -178,8 +186,8 @@ export async function exportNotebookPdf(
  * the export) and the links that were in the imported PDF pages.
  */
 async function addLinkAnnotations(
-  lib: typeof import('pdf-lib'),
-  pdf: import('pdf-lib').PDFDocument,
+  lib: typeof import('@cantoo/pdf-lib'),
+  pdf: import('@cantoo/pdf-lib').PDFDocument,
   placed: { page: Page; pdfPage: PDFPage }[],
   db: FileSource,
 ): Promise<void> {
@@ -302,6 +310,8 @@ interface Backup {
   files?: Omit<StoredFile, 'data' | 'uploaded'>[];
   /** Encrypted records (src/hidden), after the files. They stay encrypted. */
   data?: { id: string; size: number }[];
+  /** Favourite colours, stickers, papers and smart folders. */
+  collections?: Partial<Collections>;
 }
 
 /**
@@ -319,6 +329,7 @@ export async function exportBackup(db: NoteboardDB): Promise<Blob> {
     pages: await withStrokes(db, await db.pages.toArray()),
     files: files.map(({ id, name, mime, data, createdAt }) => ({ id, name, mime, size: data.size, createdAt })),
     data: records.map((r) => ({ id: r.id, size: r.data.byteLength })),
+    collections: await readCollections(db),
   };
   return new Blob([JSON.stringify(backup), '\n', ...files.map((f) => f.data), ...records.map((r) => r.data as BlobPart)], { type: 'application/json' });
 }
@@ -351,6 +362,7 @@ export async function importBackup(db: NoteboardDB, file: Blob): Promise<number>
   await db.transaction('rw', db.items, db.pages, db.strokes, db.meta, async () => {
     const { merged } = mergeLibrary(await db.items.toArray(), backup.items);
     await db.items.bulkPut(merged);
+    if (backup.collections) await db.setMeta(COLLECTIONS_KEY, mergeCollections(await readCollections(db), backup.collections).merged);
     for (const page of backup.pages) {
       const local = await loadPage(db, page.id);
       await writePage(db, { ...(local ? mergePage(local, page) : page), dirty: 1 });

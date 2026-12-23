@@ -8,9 +8,13 @@ export interface Task {
   total: number;
   state: 'busy' | 'done' | 'failed';
   hint?: string;
+  action?: string;
+  onAction?: () => void;
 }
 
 const SHOWN_MS = 6_000;
+/** Time enough to notice the mistake and reach the button. */
+const UNDO_MS = 10_000;
 let tasks: Task[] = [];
 let nextId = 1;
 const listeners = new Set<() => void>();
@@ -37,6 +41,19 @@ export function notify({ text, failed }: { text: string; failed: boolean }): voi
   const id = nextId++;
   set([...tasks, { id, text, done: 0, total: 0, state: failed ? 'failed' : 'done' }]);
   if (!failed) setTimeout(() => closeTask(id), SHOWN_MS);
+}
+
+let undoCard = 0;
+/** "3 pages moved to the Trash", with a button that takes it back. Only the latest one is shown. */
+export function offerUndo(text: string, undo: () => void): void {
+  const id = nextId++;
+  const onAction = () => {
+    closeTask(id);
+    undo();
+  };
+  set([...tasks.filter((t) => t.id !== undoCard), { id, text, done: 0, total: 0, state: 'done', action: 'Undo', onAction }]);
+  undoCard = id;
+  setTimeout(() => closeTask(id), UNDO_MS);
 }
 
 /** Runs `work` in the background. It returns the text to show at the end; an error is shown until closed. */

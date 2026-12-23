@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { Route } from '../App';
 import type { ID } from '../model/types';
+import { matchesRule, useCollection } from '../db/collections';
 import { useLibrary } from './useLibrary';
 import { closeHidden } from '../hidden';
 import { Brand, ChangeHiddenPasscodeDialog } from './HiddenNotes';
@@ -11,6 +12,7 @@ import { SettingsDialog } from './SettingsDialog';
 
 export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; onNavigate: (r: Route) => void; onClose: () => void; /** Showing the hidden notes. */ hidden: boolean }) {
   const library = useLibrary();
+  const smart = [...useCollection('smart')].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const [expanded, setExpanded] = useState<Set<ID>>(new Set());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -95,6 +97,22 @@ export function Sidebar({ route, onNavigate, onClose, hidden }: { route: Route; 
         <>
           <div className="sidebar-section">Folders</div>
           <div className="tree">{tree(null, 0)}</div>
+        </>
+      )}
+
+      {/* Not over the hidden notes: these folders are for the normal ones, and are synced as they are. */}
+      {!hidden && smart.length > 0 && (
+        <>
+          <div className="sidebar-section">Smart folders</div>
+          <nav className="nav-group" aria-label="Smart folders">
+            {smart.map((s) => (
+              <button key={s.id} className={`nav-item ${isActive({ view: 'smart', id: s.id }) ? 'active' : ''}`} onClick={() => onNavigate({ view: 'smart', id: s.id })}>
+                <Icon name="sliders" size={18} />
+                <span className="nav-label">{s.name}</span>
+                <span className="count">{library?.visible.filter((i) => matchesRule(i, s.rule)).length || ''}</span>
+              </button>
+            ))}
+          </nav>
         </>
       )}
 

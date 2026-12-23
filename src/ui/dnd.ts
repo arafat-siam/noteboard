@@ -6,7 +6,7 @@ export interface DragPlan {
   /** Written on the small label under the pointer. */
   name: string;
   /** What a drop at this element would do ('Move to Physics'), or null where nothing can be dropped. */
-  over: (el: Element) => { target: HTMLElement; hint: string; drop: () => void } | null;
+  over: (el: Element, x: number, y: number) => { target: HTMLElement; hint: string; drop: () => void; /** Shows a line at that side of the target. */ side?: 'before' | 'after' } | null;
 }
 
 /** Near the edge of a list (px) it scrolls by itself. */
@@ -16,6 +16,12 @@ const EDGE = 56;
 export function edgeScroll(y: number, top: number, bottom: number): number {
   const into = y < top + EDGE ? y - (top + EDGE) : y > bottom - EDGE ? y - (bottom - EDGE) : 0;
   return Math.max(-14, Math.min(14, into / 4));
+}
+
+/** The side of a tile that the pointer is near (within a third of it), or null in its middle. */
+export function nearSide(box: { left: number; top: number; width: number; height: number }, x: number, y: number, upright: boolean): 'before' | 'after' | null {
+  const at = upright ? (y - box.top) / box.height : (x - box.left) / box.width;
+  return at < 1 / 3 ? 'before' : at > 2 / 3 ? 'after' : null;
 }
 
 /** Follows the pointer that is already down until it is lifted. */
@@ -35,10 +41,10 @@ export function startDrag(pointerId: number, at: { x: number; y: number }, sourc
   let over: ReturnType<DragPlan['over']> = null;
   const look = () => {
     const el = document.elementFromPoint(x, y);
-    const next = el && plan.over(el);
-    if (next?.target !== over?.target) {
+    const next = el && plan.over(el, x, y);
+    if (next?.target !== over?.target || next?.side !== over?.side) {
       over?.target.removeAttribute('data-over');
-      next?.target.setAttribute('data-over', '');
+      next?.target.setAttribute('data-over', next.side ?? '');
     }
     over = next;
     hint.textContent = next?.hint ?? '';

@@ -42,37 +42,42 @@ Rough priority order (★ = biggest gap).
 
 ### Writing and editing
 - [x] ★ Handwriting search and convert handwriting to text
-- [ ] Eyedropper and saved favourite colours
+- [x] Saved favourite colours (synced, in every colour list)
+- [ ] Eyedropper
 - [x] Ruler (and protractor) for straight lines at any angle
 - [ ] Eraser: auto-switch back to the pen
 - [x] Rectangle selection and select-by-type in the lasso
 - [x] Zoom window (write large, ink lands small) for neat handwriting
-- [ ] Picture tools: crop, opacity, replace; camera photo and document scanner
-- [ ] Stickers / saved elements library (reuse drawings and pictures)
+- [x] Picture crop (the whole picture is kept)
+- [ ] Picture tools: opacity, replace; camera photo and document scanner
+- [x] Stickers (reuse drawings and pictures, synced)
 - [x] Audio recording synced to what you wrote
 
 ### Pages, paper and PDFs
-- [ ] ★ More paper: Cornell, planner, music, isometric, custom templates; paper colour; page sizes (Letter, square) and landscape
+- [x] ★ More paper: Cornell, planner, music, isometric, own papers; paper colour; page sizes and landscape
+- [x] PDFs with a password (kept without it)
 - [ ] Change paper for all pages; rotate a page
 - [x] Bookmarks, outline / table of contents
 - [x] Links: tap a PDF link, link to another page or notebook, web links
 - [x] ★ PDF text: search, select and copy, text-aware highlighter
-- [ ] Horizontal page scrolling (one page at a time) as an option
+- [x] Horizontal page scrolling (one page at a time) as an option
 - [x] Infinite canvas / whiteboard pages
 
 ### Library
 - [ ] Notebook covers (choose / custom), folder icons
-- [ ] Manual sort order (drag notebooks into your own order)
-- [ ] Smart folders (saved searches), search inside notes (handwriting, typed text, PDF text)
-- [ ] Notebook templates (start a notebook with chosen pages)
+- [x] Manual sort order (drag notebooks into your own order)
+- [x] Smart folders (saved conditions), search inside notes (handwriting, typed text, PDF text)
+- [x] Notebook templates (linked notebooks and single pages)
+- [x] Undo after deleting or moving notebooks and pages
 - [x] Lock individual notebooks
 
 ### Sharing and sync
 - [ ] Print
-- [ ] Share a read-only link; real-time collaboration
+- [x] Share a read-only link
+- [ ] Real-time collaboration
 - [ ] Push notifications for near-instant sync (Drive changes are polled every minute)
-- [ ] Version history / restore an older version of a page; automatic backups
-- [ ] Presentation mode (mirror to an external display without the toolbars)
+- [x] Earlier versions of a page (this device), backup reminder
+- [x] Presentation mode
 
 ### Smart features
 - [ ] Spell check and math conversion for handwriting

@@ -28,6 +28,7 @@ export type Route =
   | { view: 'recents' }
   | { view: 'trash' }
   | { view: 'tag'; tag: string }
+  | { view: 'smart'; id: string }
   | { view: 'notebook'; id: string; from: Route; pageId?: string; beside?: string };
 
 /** What an earlier run could not finish, and the state of the device's storage. */

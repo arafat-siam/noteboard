@@ -6,6 +6,7 @@ import { displayColor } from '../ink/inkTheme';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import { slotIcon } from './ToolPalette';
 import { Icon, type IconName } from './Icon';
+import { useFavoriteColors } from './FavoriteColors';
 
 interface Props {
   x: number;
@@ -84,6 +85,7 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
   const penInHand = settings.tool === 'pen' || settings.tool === 'highlighter';
   const activeSlot = settings.slots.find((s) => s.id === settings.activeSlot) ?? settings.slots[0];
   const isHighlighter = activeSlot?.kind === 'highlighter';
+  const favorites = useFavoriteColors(isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS);
 
   // Same order as the toolbar (drag pens there to reorder; saved in the toolbar preset).
   const pens: Entry[] = settings.slots.map((slot) => ({
@@ -112,7 +114,10 @@ export function QuickPalette({ x, y, settings, selectSlot, selectTool, updateSlo
     if (!penInHand) selectSlot(activeSlot.id);
     updateSlot(patch);
   };
-  const colours = (isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS).slice(0, 6);
+  // Six fit: up to three favourites, the latest ones, take the last places.
+  const standard = (isHighlighter ? HIGHLIGHTER_COLORS : PEN_COLORS).slice(0, 6);
+  const own = favorites.slice(-3);
+  const colours = [...standard.slice(0, 6 - own.length), ...own];
   /** As it looks on the page: black ink is white on night pages. */
   const shown = (c: string) => (isHighlighter ? c : displayColor(c));
   const sizes = isHighlighter ? HIGHLIGHTER_SIZES : PEN_SIZES;

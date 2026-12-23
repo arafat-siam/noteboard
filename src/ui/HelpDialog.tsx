@@ -12,6 +12,7 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
       ['Straight lines and shapes', 'Draw a shape and keep the Pencil still at the end. It becomes clean, and you can still adjust it.'],
       ['Erase without the eraser', 'Scribble back and forth over handwriting with a pen.'],
       ['Reorder the pens', 'Press a pen in the toolbar and drag it.'],
+      ['Favourite colours', 'Choose a colour with the colour wheel, then tap the star beside it. It is then in every list of colours.'],
       ['Quick palette', 'With a Pencil that hovers, keep it still just above the page.'],
     ],
   },
@@ -20,6 +21,7 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
     title: 'Fingers',
     rows: [
       ['Scroll and zoom', 'One finger scrolls, two fingers zoom.'],
+      ['Turn pages sideways', '“…” at the top right, “Pencil and scrolling”. One swipe then turns one page.'],
       ['Undo and redo', 'Tap with two fingers to undo, with three to redo.'],
       ['Select', 'Tap writing or a picture with a finger. The lasso selects several things.'],
       ['More on a spot', 'Hold a finger on the page: paste, select all and more.'],
@@ -32,6 +34,8 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
     rows: [
       ['Move, turn, resize', 'Drag the selection, or its handles.'],
       ['Copy', 'Copy, then hold a finger on any page and choose Paste. It works between notebooks.'],
+      ['Crop a picture', 'Select one picture and tap “Crop”. The whole picture is kept, so it can be changed later.'],
+      ['Stickers', 'Arrange, “Save as sticker” keeps the selection. Place it again with “+”, Sticker.'],
       ['Links', 'Link a selection to a page, another notebook or a website. Tap it with a finger to follow it.'],
       ['Read handwriting', '“Copy as text” reads it with Google Drive.'],
     ],
@@ -42,6 +46,7 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
     rows: [
       ['All pages', 'Tap the title at the top left. Drag pages to reorder them.'],
       ['Paper and size', 'Tap “Page options” at a page: paper, size, copy and delete.'],
+      ['Your own paper', '“Save as my paper” in “Page options” keeps the page as a paper. “+”, “Page from template” has it, and pictures and PDF pages can be added there.'],
       ['Earlier versions', 'In “Page options”. Noteboard keeps earlier versions of a page for 30 days on this device.'],
       ['Deleted pages', 'They wait in the Trash of the library for 30 days.'],
       ['Two notebooks', '“Open side by side” in the “…” menu puts a second notebook beside this one.'],
@@ -65,6 +70,9 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
       ['Menu', 'Hold it longer, or tap “…”: rename, tags, export, share, lock.'],
       ['Search', 'Finds names, tags, typed text, PDF text and, with Google Drive, your handwriting.'],
       ['Several at once', 'Tap “Select”.'],
+      ['Your own order', 'Tap the name of the order above the notebooks and choose “My order”. Then drag notebooks to where you want them.'],
+      ['Smart folders', 'New, “New smart folder”: it shows all notebooks that fit a tag, a name, favourites or a time.'],
+      ['PDF with a password', 'Import it as usual and enter its password once. The copy in Noteboard then opens without it.'],
     ],
   },
   {

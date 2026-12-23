@@ -76,7 +76,7 @@ export async function addFormPage(db: NoteboardDB, notebookId: ID, formId: FormI
 
 /** A new A4 page with this layout. It takes over the paper colour of the page before it. */
 async function addPrinted(db: NoteboardDB, notebookId: ID, afterPageId: ID | undefined, strokes: Stroke[]): Promise<ID | undefined> {
-  const page = await addPage(db, notebookId, afterPageId);
+  const page = await addPage(db, notebookId, afterPageId, true);
   if (!page) return undefined;
   await db.pages.update(page.id, { ...A4, template: 'blank' });
   await applyStrokeChange(db, page.id, strokes, []);
@@ -134,7 +134,7 @@ export async function addToForm(db: NoteboardDB, pageId: ID, link: AddLink, name
     if (!page || notebook?.kind !== 'notebook' || !notebook.pageIds.includes(pageId)) return null;
 
     if (link.what === 'page') {
-      const copy = await addPage(db, notebook.id, pageId);
+      const copy = await addPage(db, notebook.id, pageId, true);
       if (!copy) return null;
       await applyStrokeChange(db, copy.id, page.strokes.filter(isPrinted).map((s) => ({ ...s, id: newId() })), []);
       return { pageId: copy.id };

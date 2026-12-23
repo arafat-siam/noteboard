@@ -81,12 +81,12 @@ export async function createNotebook(
   template: PaperTemplate = 'ruled',
   coverColor: string = COVER_COLORS[0]!,
   size?: { width: number; height: number },
-  extra: { paper?: string; cover?: boolean; pageTheme?: 'light' | 'dark' } = {},
+  extra: { paper?: string; cover?: boolean; pageTheme?: 'light' | 'dark'; /** Makes the first page (an own paper). */ first?: (notebookId: ID) => Page } = {},
 ): Promise<Notebook> {
   const now = Date.now();
   const id = newId();
   const paper = extra.paper && extra.paper.toLowerCase() !== '#ffffff' ? extra.paper : undefined;
-  const page = blankPage(id, template, now, size, paper);
+  const page = extra.first?.(id) ?? blankPage(id, template, now, size, paper);
   const notebook: Notebook = {
     kind: 'notebook',
     id,
@@ -211,6 +211,31 @@ export async function moveItems(db: NoteboardDB, ids: ID[], targetFolderId: ID |
   });
 }
 
+/** Where these items are now, to put them back there later. */
+export async function placesOf(db: NoteboardDB, ids: ID[]): Promise<{ id: ID; parentId: ID | null }[]> {
+  return (await db.items.bulkGet(ids)).flatMap((i) => (i ? [{ id: i.id, parentId: i.parentId }] : []));
+}
+
+/** Takes a move back: items that are still in `from` return to their folder, if that is still there. */
+export async function putBack(db: NoteboardDB, places: { id: ID; parentId: ID | null }[], from: ID | null): Promise<void> {
+  await db.transaction('rw', db.items, db.meta, async () => {
+    const all = new Map((await db.items.toArray()).map((i) => [i.id, i]));
+    for (const { id, parentId } of places) {
+      const item = all.get(id);
+      if (!item || item.parentId !== from) continue;
+      if (parentId && (!isVisible(all, parentId) || isWithin(all, parentId, id))) continue;
+      const next = { ...item, parentId, updatedAt: Date.now() };
+      all.set(id, next);
+      await db.items.put(next);
+    }
+    await markLibraryChanged(db);
+  });
+}
+
+export async function restoreItems(db: NoteboardDB, ids: ID[]): Promise<void> {
+  for (const id of ids) await restoreItem(db, id);
+}
+
 export async function trashItems(db: NoteboardDB, ids: ID[]): Promise<void> {
   await db.transaction('rw', db.items, db.meta, async () => {
     const now = Date.now();
@@ -293,12 +318,15 @@ export function ancestors(items: Map<ID, LibraryItem>, folderId: ID | null): Fol
   return chain;
 }
 
-export type SortKey = 'name' | 'updated' | 'created';
+export type SortKey = 'name' | 'updated' | 'created' | 'manual';
 
-export function sortItems(list: LibraryItem[], key: SortKey): LibraryItem[] {
+export function sortItems<T extends LibraryItem>(list: T[], key: SortKey): T[] {
   return [...list].sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
     switch (key) {
+      case 'manual':
+        // What was never arranged comes first, the newest on top.
+        return (a.order?.n ?? -1) - (b.order?.n ?? -1) || b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1);
       case 'name':
         return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
       case 'updated':
@@ -306,6 +334,29 @@ export function sortItems(list: LibraryItem[], key: SortKey): LibraryItem[] {
       case 'created':
         return b.createdAt - a.createdAt;
     }
+  });
+}
+
+/** Puts `id` before (or after) `target` in "My order". `shown`: their neighbours of the same kind, as they are listed now. */
+export async function arrangeItem(db: NoteboardDB, shown: ID[], id: ID, target: ID, after: boolean): Promise<void> {
+  if (id === target) return;
+  const next = shown.filter((i) => i !== id);
+  next.splice(next.indexOf(target) + (after ? 1 : 0), 0, id);
+  await setOrder(db, next.map((i, n) => [i, n]));
+}
+
+/** Places in "My order"; undefined = never arranged. */
+export async function setOrder(db: NoteboardDB, places: [ID, number][]): Promise<void> {
+  await db.transaction('rw', db.items, db.meta, async () => {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, n] of places) {
+      const item = await db.items.get(id);
+      if (!item || item.order?.n === n) continue;
+      await db.items.put({ ...item, order: { n, at: Math.max(now, (item.order?.at ?? 0) + 1) } });
+      changed = true;
+    }
+    if (changed) await markLibraryChanged(db);
   });
 }
 

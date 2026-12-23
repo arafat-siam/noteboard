@@ -1,12 +1,12 @@
-import { askConfirm } from './ask';
+import { askConfirm, askPdfPassword } from './ask';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Route } from '../App';
 import { db } from '../db/db';
 import {
   ancestors,
+  arrangeItem,
   createFolder,
   createNotebook,
-  moveItems,
   purgeItems,
   renameItem,
   restoreItem,
@@ -15,7 +15,6 @@ import {
   setNotebookSettings,
   setTags,
   sortItems,
-  trashItems,
   type SortKey,
 } from '../db/library';
 import { notebookPages } from '../db/pages';
@@ -28,7 +27,7 @@ import { importPdf } from '../pdf/pdf';
 import { setLocalOnly } from '../sync/localOnly';
 import { useSyncStatus } from '../sync/instance';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { startDrag, type DragPlan } from './dnd';
+import { nearSide, startDrag, type DragPlan } from './dnd';
 import { Icon, type IconName } from './Icon';
 import { MenuButton, MenuItem, MenuLabel, MenuSeparator } from './Menu';
 import { searchText, type TextMatch } from '../search/textIndex';
@@ -44,6 +43,10 @@ import { PageThumbnail } from './PageManager';
 import { readPair } from './sideBySide';
 import { purgePages } from '../db/pageTrash';
 import { BackupNotice } from './BackupNotice';
+import { moveWithUndo, trashWithUndo } from './undo';
+import { SmartFolderDialog } from './SmartFolderDialog';
+import { matchesRule, putEntry, removeEntry, useCollection, type SmartFolder } from '../db/collections';
+import { firstPageOf } from '../db/savedInk';
 import { TrashedPages } from './TrashedPages';
 import { useAppIsDark } from './theme';
 import { isNotebookUnlocked } from '../security/notebookLock';
@@ -68,6 +71,7 @@ type Dialog =
   | { kind: 'hide'; items: LibraryItem[] }
   | { kind: 'lock'; item: Notebook }
   | { kind: 'share'; item: LibraryItem }
+  | { kind: 'smart'; folder?: SmartFolder }
   | { kind: 'unlock-export'; item: Notebook }
   | null;
 
@@ -113,7 +117,17 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
       stop();
     };
   }, [query]);
-  const [sort, setSort] = usePersisted<SortKey>('noteboard.sort', 'updated');
+  const [chosenSort, setChosenSort] = usePersisted<SortKey>('noteboard.sort', 'updated');
+  const smartFolders = useCollection('smart');
+  const smart = route.view === 'smart' ? smartFolders.find((s) => s.id === route.id) : undefined;
+  // "My order" is the order within a folder. A smart folder can have an order of its own.
+  const canArrange = route.view === 'library' && !query.trim();
+  const wanted = (!query.trim() && smart?.sort) || chosenSort;
+  const sort: SortKey = wanted === 'manual' && !canArrange ? 'updated' : wanted;
+  const setSort = (key: SortKey) => {
+    if (smart && !query.trim()) void act(() => putEntry('smart', { ...smart, sort: key }));
+    else setChosenSort(key);
+  };
   const [layout, setLayout] = usePersisted<'grid' | 'list'>('noteboard.layout', 'grid');
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<ID>>(new Set());
@@ -174,12 +188,14 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           title: `# ${route.tag}`,
           items: sortItems(library.visible.filter((i) => i.kind === 'notebook' && i.tags.includes(route.tag)), sort),
         };
+      case 'smart':
+        return { title: smart?.name ?? 'Smart folder', items: smart ? sortItems(library.visible.filter((i) => matchesRule(i, smart.rule)), sort) : [] };
       case 'trash':
         return { title: 'Trash', items: library.trashed };
       default:
         return { title: '', items: [] };
     }
-  }, [library, route, query, sort]);
+  }, [library, route, query, sort, smart]);
 
   if (!library) return <div className="loading">Loading…</div>;
 
@@ -201,9 +217,16 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
   /** Dragging an item: onto a folder moves it there, a notebook onto a notebook opens both. */
   const dragPlan = (item: LibraryItem): DragPlan => ({
     name: item.name,
-    over: (el) => {
+    over: (el, x, y) => {
       const target = el.closest<HTMLElement>('[data-drop-folder], [data-drop-notebook]');
       if (!target) return null;
+      // In "My order", the edges of its neighbours are places too.
+      const neighbour = sort === 'manual' && target.classList.contains('tile') ? items.find((i) => i.id === (target.dataset.dropFolder ?? target.dataset.dropNotebook)) : undefined;
+      const side = neighbour?.kind === item.kind && neighbour.id !== item.id ? nearSide(target.getBoundingClientRect(), x, y, target.classList.contains('list')) : null;
+      if (neighbour && side) {
+        const shown = items.filter((i) => i.kind === item.kind).map((i) => i.id);
+        return { target, side, hint: `Place ${side} ${neighbour.name}`, drop: () => void act(() => arrangeItem(db, shown, item.id, neighbour.id, side === 'after')) };
+      }
       const beside = target.dataset.dropNotebook;
       if (beside) {
         if (!onOpenPair || item.kind !== 'notebook' || beside === item.id) return null;
@@ -216,7 +239,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
       return {
         target,
         hint: `Move to ${folder ? (library.byId.get(folder)?.name ?? 'this folder') : 'All notes'}`,
-        drop: () => void act(() => moveItems(db, [item.id], folder)),
+        drop: () => void moveWithUndo([item.id], folder),
       };
     },
   });
@@ -256,6 +279,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
             <MenuItem icon="clock" label="Last edited" checked={sort === 'updated'} onClick={() => { setSort('updated'); close(); }} />
             <MenuItem icon="text" label="Name" checked={sort === 'name'} onClick={() => { setSort('name'); close(); }} />
             <MenuItem icon="plus" label="Date created" checked={sort === 'created'} onClick={() => { setSort('created'); close(); }} />
+            {canArrange && <MenuItem icon="move" label="My order (drag to arrange)" checked={sort === 'manual'} onClick={() => { setSort('manual'); close(); }} />}
             <MenuSeparator />
             <MenuLabel>View</MenuLabel>
             <MenuItem icon="grid" label="Grid" checked={layout === 'grid'} onClick={() => { setLayout('grid'); close(); }} />
@@ -263,7 +287,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           </>
         )}
       >
-        {route.view === 'recents' && !query ? 'View' : { updated: 'Last edited', name: 'Name', created: 'Date created' }[sort]}
+        {route.view === 'recents' && !query ? 'View' : { updated: 'Last edited', name: 'Name', created: 'Date created', manual: 'My order' }[sort]}
         <Icon name="chevronDown" size={16} />
       </MenuButton>
       <button
@@ -368,8 +392,8 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
                 void act(async () => {
                   let first: string | null = null;
                   for (const file of files) {
-                    const notebook = await importPdf(db, file, folderId);
-                    first ??= notebook.id;
+                    const notebook = await importPdf(db, file, folderId, askPdfPassword);
+                    first ??= notebook?.id ?? null;
                   }
                   // A single PDF opens straight away, ready to annotate.
                   if (files.length === 1 && first) onOpenNotebook(first);
@@ -383,6 +407,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
                 <>
                   <MenuItem icon="notebook" label="New notebook" onClick={() => { close(); setDialog({ kind: 'new-notebook' }); }} />
                   <MenuItem icon="folderPlus" label="New folder" onClick={() => { close(); setDialog({ kind: 'new-folder' }); }} />
+                  {!hiddenIsOpen() && <MenuItem icon="sliders" label="New smart folder" onClick={() => { close(); setDialog({ kind: 'smart' }); }} />}
                   <MenuItem icon="template" label="New from template" onClick={() => { close(); setTemplatesOpen(true); }} />
                   <MenuItem icon="calendar" label="New monthly planner" onClick={() => { close(); setPlannerOpen(true); }} />
                   <MenuSeparator />
@@ -394,6 +419,11 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
               <span>{importing ? 'Importing' : 'New'}</span>
             </MenuButton>
           </>
+        )}
+        {smart && !query && (
+          <button className="section-button" onClick={() => setDialog({ kind: 'smart', folder: smart })}>
+            <Icon name="edit" size={18} /> Edit
+          </button>
         )}
         {inTrash && library.trashed.length + library.trashedPages.length > 0 && (
           <button
@@ -438,7 +468,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           <button
             className="danger"
             disabled={!selected.size}
-            onClick={() => void act(() => trashItems(db, selectedIds)).then(() => setSelected(new Set()))}
+            onClick={() => void trashWithUndo(selectedIds).then(() => setSelected(new Set()))}
           >
             <Icon name="trash" size={18} /> Move to Trash
           </button>
@@ -539,6 +569,12 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           hint="Choose a template to make a new notebook. The single pages can also be added to a notebook that is open, with “+” at the top."
           onPage={(id) => act(async () => onOpenNotebook((await createFormNotebook(db, id, folderId)).id))}
           onLinked={(id, options) => act(async () => onOpenNotebook((await createLinkedNotebook(db, id, { ...options, parentId: folderId })).id))}
+          onPaper={(paper) =>
+            act(async () => {
+              const first = await firstPageOf(db, paper);
+              onOpenNotebook((await createNotebook(db, paper.name, folderId, 'blank', undefined, undefined, { first })).id);
+            })
+          }
           onClose={() => setTemplatesOpen(false)}
         />
       )}
@@ -568,7 +604,9 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
         <NewNotebookDialog
           onCreate={(o) =>
             void act(async () => {
+              const first = o.own && (await firstPageOf(db, o.own));
               const nb = await createNotebook(db, o.name, folderId, o.template, o.coverColor, o.size, {
+                first,
                 paper: o.paper,
                 cover: o.cover,
                 // The page colour is an explicit choice: light colours show as chosen even in dark mode.
@@ -610,6 +648,27 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           />
         </Modal>
       )}
+      {dialog?.kind === 'smart' && (
+        <SmartFolderDialog
+          folder={dialog.folder}
+          tags={library.tags}
+          items={library.visible}
+          onDone={(id) => onNavigate({ view: 'smart', id })}
+          onDelete={
+            dialog.folder &&
+            (() => {
+              const { folder } = dialog;
+              setDialog(null);
+              void askConfirm(`Delete the smart folder “${folder!.name}”?`, { text: 'The notebooks in it stay where they are.', action: 'Delete', danger: true }).then((yes) => {
+                if (!yes) return;
+                onNavigate({ view: 'library', folderId: null });
+                void act(() => removeEntry('smart', folder!.id));
+              });
+            })
+          }
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.kind === 'lock' && <NotebookLockDialog notebook={dialog.item} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'share' && <ShareDialog item={dialog.item} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'unlock-export' && (
@@ -635,7 +694,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
         <MoveDialog
           library={library}
           movingIds={dialog.ids}
-          onMove={(target) => void act(() => moveItems(db, dialog.ids, target)).then(() => setSelected(new Set()))}
+          onMove={(target) => void moveWithUndo(dialog.ids, target).then(() => setSelected(new Set()))}
           onClose={() => setDialog(null)}
         />
       )}
@@ -981,7 +1040,7 @@ function ItemMenu(props: {
               />
             )}
             <MenuSeparator />
-            <MenuItem icon="trash" label="Move to Trash" danger onClick={run(() => void act(() => trashItems(db, [item.id])))} />
+            <MenuItem icon="trash" label="Move to Trash" danger onClick={run(() => void trashWithUndo([item.id]))} />
           </>
         )}
       </div>
@@ -1055,6 +1114,8 @@ function EmptyState(props: { route: Route; searching: boolean; onNewNotebook: ()
   const { route, searching } = props;
   const [icon, title, text]: [IconName, string, string] = searching
     ? ['search', 'No results', 'Nothing matches your search. Try a different word or tag.']
+    : route.view === 'smart'
+      ? ['sliders', 'Nothing here yet', 'Notebooks that fit the conditions of this smart folder appear here by themselves.']
     : route.view === 'trash'
       ? ['trash', 'Trash is empty', 'Deleted notebooks, folders and pages stay here for 30 days.']
       : route.view === 'favorites'

@@ -1,4 +1,13 @@
-import { askConfirm, showToCopy, tell } from '../ui/ask';
+import { FavoriteColors } from "../ui/FavoriteColors";
+import { CropOverlay } from "../ui/CropOverlay";
+import { cropped } from "./crop";
+import { askConfirm, askText, showToCopy, tell } from '../ui/ask';
+import { leaveDevice } from '../ui/leaveDevice';
+import { saveSticker, stickerInk } from '../db/savedInk';
+import type { SavedContent } from '../db/collections';
+import { act } from '../ui/useLibrary';
+import { notify } from '../ui/tasks';
+import { hiddenIsOpen } from '../hidden';
 import {
   useCallback,
   useContext,
@@ -220,6 +229,8 @@ export interface ToolSettings {
   hoverPalette: boolean;
   /** Fingers scroll with the iPad's own scrolling (on unless turned off). */
   systemScroll?: boolean;
+  /** Pages lie side by side and are turned one by one (see ui/pager.ts); missing = below each other. */
+  sideways?: boolean;
   /** Draw the line being written at up to 120 Hz (off unless turned on; see fastCanvas.ts). */
   fastInk?: boolean;
   /** Show the hover cursor for pens (on unless turned off; the eraser ring always shows). */
@@ -434,7 +445,7 @@ function RowMenu({ row, beside, onOpen, onAction }: { row: FormRow; beside: stri
 
 export function isControl(target: EventTarget | null): boolean {
   return !!(target as Element | null)?.closest?.(
-    'button, input, select, textarea, label, [role="slider"], .selection-menu, .canvas-menu, .text-editor',
+    'button, input, select, textarea, label, [role="slider"], .crop-overlay, .selection-menu, .canvas-menu, .text-editor',
   );
 }
 
@@ -472,8 +483,10 @@ export type PageAction = {
   pageId: string;
   /** The side of the screen it is for: the same notebook may be open twice. */
   scroller: HTMLElement | null;
-  action: "insertPictures" | "paste" | "selectAll";
+  action: "insertPictures" | "insertInk" | "paste" | "selectAll";
   files: Blob[];
+  /** For insertInk: a sticker. */
+  content?: SavedContent;
 };
 
 function getLiveContext(
@@ -893,8 +906,11 @@ export function InkPage({
       if (right <= left || bottom <= top) {
         // Coming up soon: have its ink ready before it has to be drawn.
         const away = Math.max(pr.top - sr.bottom, sr.top - pr.bottom);
+        // With pages in a row only the ones beside this one.
+        const aside = Math.max(pr.left - sr.right, sr.left - pr.right);
         if (
           away < sr.height * WARM_SCREENS &&
+          aside < sr.width * 1.5 &&
           warmedRef.current !== strokesRef.current
         ) {
           warmedRef.current = strokesRef.current;
@@ -1154,7 +1170,11 @@ export function InkPage({
       const r = containerRef.current?.getBoundingClientRect();
       const s = scroller.getBoundingClientRect();
       const mid = (s.top + s.bottom) / 2;
-      const distance = r ? Math.max(0, r.top - mid, mid - r.bottom) : 0;
+      const middle = (s.left + s.right) / 2;
+      const distance = r
+        ? Math.max(0, r.top - mid, mid - r.bottom) +
+          Math.max(0, r.left - middle, middle - r.right)
+        : 0;
       paintSoon(paintKey, distance, () => layoutRef.current(true));
     };
     const onPinch = (e: Event) => {
@@ -3050,6 +3070,9 @@ export function InkPage({
   const [menuPanel, setMenuPanel] = useState<
     "color" | "fill" | "arrange" | "style" | null
   >(null);
+  /** The picture whose edges are being moved. */
+  const [cropping, setCropping] = useState<string | null>(null);
+  const croppedPicture = cropping ? page.strokes.find((s) => s.id === cropping && s.image) : undefined;
   const onlyPictures =
     !!selection &&
     page.strokes.every((s) => !selection.ids.has(s.id) || s.tool === "image");
@@ -3296,6 +3319,12 @@ export function InkPage({
       if (detail.action === "selectAll") selectAllOnPage();
       else if (detail.action === "insertPictures")
         void insertPictures(detail.files, null);
+      else if (detail.action === "insertInk" && detail.content) {
+        const ink = stickerInk(detail.content, visibleCenter());
+        paintNow(ink);
+        onChange(page.id, ink, []);
+        selectAll(ink);
+      }
       else if (detail.action === "paste") {
         if (detail.files.length) void insertPictures(detail.files, null);
         else if (!pasteInk(visibleCenter()))
@@ -3708,6 +3737,18 @@ export function InkPage({
     setMenuPanel(null);
   };
 
+  const saveAsSticker = async () => {
+    const strokes = selectedStrokes();
+    setMenuPanel(null);
+    if (!(await leaveDevice(page.notebookId))) return;
+    const name = await askText("Name of the sticker", "Sticker", "Save");
+    if (!name) return;
+    await act(async () => {
+      if (await saveSticker(strokes, name.slice(0, 60)))
+        notify({ text: "Saved. Place it with “+”, Sticker.", failed: false });
+      else tell("There is nothing in the selection that can be a sticker.");
+    });
+  };
   const copySelectionAsImage = async () => {
     const strokes = selectedStrokes();
     const b = unionRects(strokes.map(strokeBounds));
@@ -4003,6 +4044,25 @@ export function InkPage({
         width={0}
         height={0}
       />
+      {croppedPicture && (
+        <CropOverlay
+          key={croppedPicture.id}
+          stroke={croppedPicture}
+          page={page}
+          scale={scale}
+          scroller={scroller}
+          onCancel={() => {
+            setCropping(null);
+            selectAll([croppedPicture]);
+          }}
+          onDone={(crop) => {
+            const next = cropped(croppedPicture, crop);
+            setCropping(null);
+            onChange(page.id, [next], [croppedPicture.id]);
+            selectAll([next]);
+          }}
+        />
+      )}
       {selection && (
         <div
           ref={selectionBoxRef}
@@ -4064,6 +4124,19 @@ export function InkPage({
               <Icon name="mic" size={21} />
               <span className="sel-label">Audio</span>
             </button>
+            {onlyPictures && selection.ids.size === 1 && (
+              <button
+                className="sel-btn"
+                aria-label="Crop"
+                onClick={() => {
+                  setCropping([...selection.ids][0]!);
+                  setSelection(null);
+                }}
+              >
+                <Icon name="crop" size={21} />
+                <span className="sel-label">Crop</span>
+              </button>
+            )}
             {singleText && (
               <button
                 className="sel-btn"
@@ -4290,6 +4363,11 @@ export function InkPage({
                   <span>Keep proportions when resizing</span>
                   <span className={`switch ${keepAspect ? "on" : ""}`} />
                 </button>
+                {!hiddenIsOpen() && (
+                  <button onClick={() => void saveAsSticker()}>
+                    Save as sticker
+                  </button>
+                )}
                 <button onClick={() => void copySelectionAsImage()}>
                   Copy as image
                 </button>
@@ -4396,6 +4474,7 @@ export function InkPage({
                       onChange={(e) => recolorSelection(e.target.value)}
                     />
                   </label>
+                  <FavoriteColors standard={PEN_COLORS} value={selectedColor} onChange={recolorSelection} className="sel-color" on="current" />
                 </div>
               </div>
             )}
@@ -4416,6 +4495,7 @@ export function InkPage({
                       onClick={() => fillSelection(c, fillOpacity)}
                     />
                   ))}
+                  <FavoriteColors standard={PEN_COLORS} value={selectedFill?.fill} onChange={(c) => fillSelection(c, fillOpacity)} className="sel-color" on="current" label="Fill" />
                 </div>
                 <label className="sel-opacity">
                   <span>Opacity</span>
@@ -4702,6 +4782,7 @@ export function InkPage({
                 onChange={(e) => patchDraft({ color: e.target.value })}
               />
             </label>
+            <FavoriteColors standard={PEN_COLORS.slice(0, 6)} value={textEdit.color} onChange={(c) => patchDraft({ color: c })} className="fmt-color" on="on" label="Text colour" />
             <button
               className={`fmt${textEdit.style.background ? " on" : ""}`}
               aria-label="Highlight behind text"

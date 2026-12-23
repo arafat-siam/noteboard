@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Modal, PromptDialog } from './Dialogs';
 
@@ -7,6 +7,7 @@ type Question =
   | { kind: 'confirm'; title: string; text?: string; action: string; danger?: boolean; done: (yes: boolean) => void }
   | { kind: 'tell'; title: string; text: string; done: () => void }
   | { kind: 'prompt'; title: string; initial: string; action: string; done: (text: string | null) => void }
+  | { kind: 'password'; title: string; wrong: boolean; done: (password: string | null) => void }
   | { kind: 'copy'; text: string; done: () => void };
 
 let waiting: Question[] = [];
@@ -28,6 +29,8 @@ const add = <T,>(make: (done: (value: T) => void) => Question): Promise<T> =>
 export const askConfirm = (title: string, options: { text?: string; action: string; danger?: boolean }): Promise<boolean> => add<boolean>((done) => ({ kind: 'confirm', title, ...options, done }));
 /** The text, without spaces around it; null when cancelled or empty. */
 export const askText = (title: string, initial: string, action: string): Promise<string | null> => add<string | null>((done) => ({ kind: 'prompt', title, initial, action, done: (t) => done(t?.trim() || null) }));
+/** For a protected PDF (pdf.ts). The password is not kept. */
+export const askPdfPassword = (fileName: string, wrong: boolean): Promise<string | null> => add<string | null>((done) => ({ kind: 'password', title: fileName, wrong, done }));
 export const tell = (text: string, title = 'Noteboard'): void => void add<void>((done) => ({ kind: 'tell', title, text, done }));
 /** When the browser does not let us copy: the text to copy by hand. */
 export const showToCopy = (text: string): void => void add<void>((done) => ({ kind: 'copy', text, done }));
@@ -46,6 +49,8 @@ export function Questions() {
     <div className="questions" key={q.kind + (q.kind === 'copy' ? '' : q.title)}>
       {q.kind === 'prompt' ? (
         <Asked question={q} />
+      ) : q.kind === 'password' ? (
+        <PdfPassword key={String(q.wrong)} question={q} />
       ) : q.kind === 'copy' ? (
         <Modal title="Copy this text" onClose={q.done}>
           <textarea className="report-what" readOnly rows={6} value={q.text} onFocus={(e) => e.currentTarget.select()} aria-label="Text to copy" />
@@ -80,6 +85,46 @@ export function Questions() {
       )}
     </div>,
     document.body,
+  );
+}
+
+function PdfPassword({ question }: { question: Extract<Question, { kind: 'password' }> }) {
+  const [password, setPassword] = useState('');
+  return (
+    <Modal title="This PDF has a password" onClose={() => question.done(null)}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (password) question.done(password);
+        }}
+      >
+        <p className="dialog-text">Enter the password of “{question.title}”.</p>
+        <input
+          className="text-input"
+          type="password"
+          autoFocus
+          autoComplete="off"
+          autoCapitalize="none"
+          aria-label="Password of the PDF"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        {question.wrong && (
+          <p className="dialog-text pdf-wrong" role="alert">
+            This password is not correct. Please try again.
+          </p>
+        )}
+        <p className="settings-hint">Noteboard keeps a copy without the password, on this device and in your Google Drive when you are signed in, so that the notebook opens everywhere. The original file is not changed, and the password is not stored.</p>
+        <div className="modal-actions">
+          <button type="button" onClick={() => question.done(null)}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={!password}>
+            Open
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

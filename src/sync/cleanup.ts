@@ -1,3 +1,4 @@
+import { collectionFiles } from '../db/collections';
 import type { NoteboardDB } from '../db/db';
 import { removePages } from '../db/pages';
 import { inPageTrash } from '../db/pageTrash';
@@ -71,7 +72,7 @@ async function survey(db: NoteboardDB, pause: () => Promise<void>, time: number)
   const items = await db.items.toArray();
   const deleted = new Set(items.filter((i) => i.deleted).map((i) => i.id));
   const deadPages = new Set<ID>();
-  const used = new Set<ID>();
+  const used = new Set<ID>(await collectionFiles(db));
   const listed = new Set<ID>();
   const inTrash = new Set<ID>();
   const waiting = new Set<string>();
@@ -211,7 +212,7 @@ export async function cleanUp(db: NoteboardDB, options: CleanupOptions = {}): Pr
   if (dueFiles.length) {
     await pause();
     // Looked up once more, together with the removal here: something may have been undone or pasted meanwhile.
-    const going = await db.transaction('rw', [db.files, db.pages, db.strokes, db.items], async () => {
+    const going = await db.transaction('rw', [db.files, db.pages, db.strokes, db.items, db.meta], async () => {
       const again = await filesInUse(db, dueFiles);
       const ids = dueFiles.filter((id) => !again.has(id));
       for (const id of ids) await count(FILE + id);

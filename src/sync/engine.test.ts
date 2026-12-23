@@ -1804,3 +1804,126 @@ describe('updating a share link', () => {
     expect((await t.db.items.get(t.key.id))!.deleted).toBe(true);
   });
 });
+describe('colours, stickers, papers, smart folders and the own order on two devices', () => {
+  const picture = (id: string, fileId: string, crop?: { x: number; y: number; w: number; h: number }): Stroke => ({
+    id, tool: 'image', color: '#000000', size: 0, hasPressure: false, createdAt: 2,
+    points: [10, 10, 0, 110, 10, 0, 110, 60, 0, 10, 60, 0], image: { fileId, ...(crop && { crop }) },
+  });
+  const file = (id: string) => ({ id, name: id, mime: 'image/jpeg', size: 9, data: new Blob([`BYTES-${id}`], { type: 'image/jpeg' }), createdAt: 1, uploaded: 0 as const });
+  const two = () => [new NoteboardDB(`a-${crypto.randomUUID()}`), new NoteboardDB(`b-${crypto.randomUUID()}`)] as const;
+  const inDrive = (name: string) => [...files.values()].filter((f) => !f.trashed && f.name.startsWith(name)).length;
+  const syncIn = async (db: NoteboardDB, days: number) => {
+    const real = Date.now();
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => real + days * 86_400_000);
+    try {
+      await syncDevice(db);
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  it('what both devices add is kept, and a removal reaches the other one', async () => {
+    const { putEntry, removeEntry, readCollections } = await import('../db/collections');
+    const [a, b] = two();
+    await syncDevice(a);
+    await syncDevice(b);
+    await putEntry('colors', { id: '#112233' }, a);
+    await putEntry('smart', { id: 'sf', name: 'Exams', rule: { tags: ['exam'], days: 7 } }, a);
+    await putEntry('colors', { id: '#445566' }, b);
+    for (const db of [a, b, a]) await syncDevice(db);
+    for (const db of [a, b]) {
+      const c = await readCollections(db);
+      expect(c.colors.items.map((x) => x.id).sort()).toEqual(['#112233', '#445566']);
+      expect(c.smart.items[0]).toMatchObject({ name: 'Exams', rule: { tags: ['exam'], days: 7 } });
+    }
+    await removeEntry('colors', '#112233', b);
+    for (const db of [b, a, b]) await syncDevice(db);
+    for (const db of [a, b]) expect((await readCollections(db)).colors.items.map((x) => x.id)).toEqual(['#445566']);
+  });
+
+  it('a sticker arrives with its picture, also from a notebook kept on this iPad only, and outlives the notebook', async () => {
+    const { saveSticker, readSaved, stickerInk } = await import('../db/savedInk');
+    const { readCollections, removeEntry } = await import('../db/collections');
+    const [a, b] = two();
+    const nb = await createNotebook(a, 'Diary', null);
+    await a.files.bulkPut([file('photo'), file('private')]);
+    await applyStrokeChange(a, nb.pageIds[0]!, [picture('p', 'photo', { x: 0, y: 0, w: 0.5, h: 1 }), picture('q', 'private')], []);
+    await setLocalOnly(a, nb.id, true);
+    await saveSticker([picture('p', 'photo', { x: 0, y: 0, w: 0.5, h: 1 })], 'Flower', a);
+    await syncDevice(a);
+    expect(inDrive('file_photo')).toBe(1);
+    expect(inDrive('file_private')).toBe(0);
+    expect((await whereNotesAre(a)).waiting).toBe(0);
+    await syncDevice(b);
+    const entry = (await readCollections(b)).stickers.items[0]!;
+    expect(await (await b.files.get('photo'))?.data.text()).toBe('BYTES-photo');
+    const ink = stickerInk((await readSaved(entry, b))!, { x: 200, y: 200 });
+    expect(ink[0]!.image).toEqual({ fileId: 'photo', crop: { x: 0, y: 0, w: 0.5, h: 1 } });
+    expect(ink[0]!.points.slice(0, 2)).toEqual([150, 175]); // in the middle of the spot
+
+    // The notebook goes for good; the sticker still needs its picture. Then the sticker goes too.
+    const { purgeItems } = await import('../db/library');
+    await trashItems(a, [nb.id]);
+    await purgeItems(a, [nb.id]);
+    await syncIn(a, 40);
+    await syncIn(a, 80);
+    expect(inDrive('file_photo')).toBe(1);
+    expect(await a.files.get(entry.fileId)).toBeTruthy();
+    await removeEntry('stickers', entry.id, a);
+    await syncIn(a, 81);
+    await syncIn(a, 120);
+    expect(inDrive('file_photo')).toBe(0);
+    expect(inDrive(`file_${entry.fileId}`)).toBe(0);
+  });
+
+  it('a new page takes over the own paper of the page before it, on every device', async () => {
+    const { savePaperOf, addPaperPage } = await import('../db/savedInk');
+    const { readCollections } = await import('../db/collections');
+    const { addPage } = await import('../db/pages');
+    const [a, b] = two();
+    const design = await createNotebook(a, 'Design', null);
+    await applyStrokeChange(a, design.pageIds[0]!, [stroke('frame')], []);
+    await savePaperOf(a, design.pageIds[0]!, 'Frame');
+    await syncDevice(a);
+    await syncDevice(b);
+    const nb = await createNotebook(b, 'Notes', null);
+    const first = (await addPaperPage(b, nb.id, (await readCollections(b)).papers.items[0]!, undefined, b))!;
+    await applyStrokeChange(b, first, [stroke('mine')], []);
+    const next = (await addPage(b, nb.id))!.id;
+    await syncDevice(b);
+    await syncDevice(a);
+    const page = (await loadPage(a, next))!;
+    expect(page.strokes).toHaveLength(1); // the frame, not what was written
+    expect(page.strokes[0]).toMatchObject({ paper: true, flat: true, locked: true });
+    expect(page.strokes[0]!.id).not.toBe((await loadPage(a, first))!.strokes.find((s) => s.paper)!.id);
+  });
+
+  it('arranging on one device and renaming on the other keeps both', async () => {
+    const { arrangeItem, renameItem, sortItems } = await import('../db/library');
+    const [a, b] = two();
+    const made = [];
+    for (const name of ['One', 'Two', 'Three']) made.push(await createNotebook(a, name, null));
+    await syncDevice(a);
+    await syncDevice(b);
+    const [one, , three] = made;
+    await arrangeItem(a, made.map((m) => m.id), three!.id, one!.id, false);
+    await renameItem(b, three!.id, 'Third');
+    for (const db of [a, b, a]) await syncDevice(db);
+    const orders = await Promise.all([a, b].map(async (db) => sortItems(await db.items.toArray(), 'manual').map((i) => i.name)));
+    expect(orders[0]).toEqual(orders[1]);
+    expect(orders[0]!.indexOf('Third')).toBe(orders[0]!.indexOf('One') - 1);
+  });
+
+  it('a share link never holds what was cropped away', async () => {
+    const { createShare, readManifest } = await import('../share/share');
+    const [a] = two();
+    const nb = await createNotebook(a, 'Trip', null);
+    await a.files.put(file('photo'));
+    await applyStrokeChange(a, nb.pageIds[0]!, [picture('p', 'photo', { x: 0, y: 0, w: 0.5, h: 1 })], []);
+    const record = await createShare(a, new DriveClient('test-token'), nb.id);
+    // Pictures cannot be cut in this test environment, so it must be left out, not sent whole.
+    expect([...files.values()].some((f) => new TextDecoder().decode(f.data).includes('BYTES-photo'))).toBe(false);
+    const manifest = await readManifest(files.get(record.manifestId)!.data);
+    expect(JSON.stringify(manifest)).not.toContain('"crop"');
+  });
+});

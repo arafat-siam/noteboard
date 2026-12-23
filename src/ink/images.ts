@@ -1,6 +1,7 @@
 import { db as defaultDb, type NoteboardDB } from '../db/db';
 import { newId, type ID, type Stroke } from '../model/types';
 import type { Point } from './geometry';
+import { cropPixels, WHOLE, type Crop } from './crop';
 
 /**
  * Pictures on pages. The picture itself is an immutable blob in the `files` table (synced to
@@ -223,13 +224,24 @@ export function drawImageStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): 
     ctx.restore();
     return;
   }
-  // Map the bitmap's rectangle onto the (possibly rotated / scaled) corners.
-  const w = bitmap.width;
-  const h = bitmap.height;
+  // Map the shown part of the bitmap onto the (possibly rotated / scaled) corners.
+  const { x, y, w, h } = cropPixels(stroke.image?.crop ?? WHOLE, bitmap.width, bitmap.height);
   ctx.transform((tr.x - tl.x) / w, (tr.y - tl.y) / w, (bl.x - tl.x) / h, (bl.y - tl.y) / h, tl.x, tl.y);
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, 0, 0);
+  ctx.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
   ctx.restore();
+}
+
+/** Only the shown part of a cropped picture, for copies that leave the app (PDF, share links). */
+export async function cutPicture(data: Blob, crop: Crop): Promise<Blob | null> {
+  const bitmap = await createImageBitmap(data);
+  const { x, y, w, h } = cropPixels(crop, bitmap.width, bitmap.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext('2d')!.drawImage(bitmap, x, y, w, h, 0, 0, w, h);
+  bitmap.close();
+  return new Promise((r) => canvas.toBlob(r, data.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.92));
 }
 
 /** Picture files used by these strokes. */

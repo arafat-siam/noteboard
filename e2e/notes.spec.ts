@@ -55,7 +55,7 @@ test('a deleted page comes back from the Trash', async ({ page }) => {
 });
 
 test('a PDF opens, can be written on and exported', async ({ page }) => {
-  const { PDFDocument, StandardFonts } = await import('pdf-lib');
+  const { PDFDocument, StandardFonts } = await import('@cantoo/pdf-lib');
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const text of ['First', 'Second']) pdf.addPage([595, 842]).drawText(text, { x: 60, y: 700, size: 40, font });
@@ -77,4 +77,26 @@ test('settings show the version, and the report holds no names', async ({ page }
   await page.getByRole('button', { name: 'Report a problem' }).click();
   await expect(page.locator('.report-facts')).toContainText('Notebooks: 1');
   await expect(page.locator('.report-facts')).not.toContainText('secret');
+});
+
+test('a PDF with a password opens after asking for it, and is kept without it', async ({ page }) => {
+  const { PDFDocument, StandardFonts } = await import('@cantoo/pdf-lib');
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  pdf.addPage([595, 842]).drawText('Secret', { x: 60, y: 700, size: 40, font });
+  pdf.encrypt({ userPassword: 'river', ownerPassword: 'owner', permissions: {} });
+  await openLibrary(page);
+  await page.locator('input[type=file][accept*=pdf]').first().setInputFiles({ name: 'Bill.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+  const password = page.getByLabel('Password of the PDF');
+  await password.fill('wrong');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByText('This password is not correct.')).toBeVisible();
+  await password.fill('river');
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Bill, page 1 of 1/ })).toBeVisible();
+  // It opens again without asking.
+  await page.reload();
+  await page.getByRole('button', { name: 'Open Bill' }).click();
+  await expect(page.locator('.page-slot canvas').first()).toBeAttached({ timeout: 20_000 });
+  await expect(password).toHaveCount(0);
 });

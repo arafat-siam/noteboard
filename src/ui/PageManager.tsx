@@ -2,7 +2,8 @@ import { tell } from './ask';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { db } from '../db/db';
-import { addPage, deletePages, loadPage, loadPages, movePages, pastePages } from '../db/pages';
+import { addPage, deletePages, loadPage, loadPages, pastePages } from '../db/pages';
+import { deletePagesWithUndo, movePagesWithUndo } from './undo';
 import { getClip, onClipChange, setClip } from '../ink/clipboard';
 import { preloadImages } from '../ink/images';
 import { drawPage } from '../ink/render';
@@ -98,9 +99,9 @@ export function PageManager(props: {
     done(`Duplicated ${plural(ids.length)}`);
   };
   const remove = async () => {
-    const n = await deletePages(db, notebookId, selected);
+    await deletePagesWithUndo(notebookId, selected);
     setSelected([]);
-    done(`Moved ${plural(n)} to the Trash`);
+    sync.syncSoon();
   };
   const add = async () => {
     const after = selected.length ? pageIds[lastSelectedIndex()] : undefined;
@@ -177,7 +178,7 @@ export function PageManager(props: {
       // Index among the pages that aren't moving.
       const moving = new Set(d.ids);
       const toIndex = pageIds.slice(0, d.over).filter((x) => !moving.has(x)).length;
-      void movePages(db, notebookId, d.ids, toIndex).then(() => done(`Moved ${plural(d.ids.length)}`));
+      void movePagesWithUndo(notebookId, d.ids, toIndex).then(() => sync.syncSoon());
       return;
     }
     if (!cancelled) toggle(id);

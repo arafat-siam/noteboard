@@ -55,7 +55,7 @@ export async function takeIn(db: NoteboardDB, drive: DriveClient, file: DriveFil
     const pages = known ? [] : await readPdf(data, fileId);
     if (!pages) {
       await drive.trash(file.id);
-      return { file: null, notice: { text: `“${name}” could not be added. It is damaged, or protected with a password.`, failed: true } };
+      return { file: null, notice: { text: `“${name}” could not be added. It is damaged, or protected with a password. A PDF with a password can be added in Noteboard with New, “Import PDF”.`, failed: true } };
     }
     const time = Date.parse(file.modifiedTime) || Date.now();
     await db.files.put({ id: fileId, name: `${name}.pdf`, mime: 'application/pdf', size: data.size, data, createdAt: time, uploaded: 1 });

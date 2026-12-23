@@ -6,7 +6,9 @@ import { drawPage } from '../ink/render';
 import { templateStyle } from '../ink/templates';
 import { PAGE_HEIGHT, PAGE_WIDTH, type Stroke } from '../model/types';
 import { Modal } from './Dialogs';
+import type { SavedInk } from '../db/collections';
 import { Icon } from './Icon';
+import { MyPapers } from './MyPapers';
 
 const PICTURE = 148;
 const drawn = new Map<FormId, Stroke[]>();
@@ -57,6 +59,8 @@ export function TemplateDialog(props: {
   hint: string;
   onPage: (id: FormId) => Promise<unknown>;
   onLinked?: (id: LinkedFormId, options: LinkedOptions) => Promise<unknown>;
+  /** One of the user's own papers. */
+  onPaper: (paper: SavedInk) => Promise<unknown>;
   onClose: () => void;
 }) {
   const [chosen, setChosen] = useState<LinkedFormId | null>(null);
@@ -72,6 +76,7 @@ export function TemplateDialog(props: {
     <Modal title={props.title} onClose={close}>
       <div className="form-picker" aria-busy={busy}>
         <p className="settings-hint">{props.hint}</p>
+        <MyPapers busy={busy} onChoose={(p) => run(props.onPaper(p))} />
         {FORM_GROUPS.filter((g) => props.onLinked || !g.forms[0]!.linked).map((group) => (
           <section key={group.name}>
             <h3>{group.name}</h3>

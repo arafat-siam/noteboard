@@ -24,6 +24,7 @@ import { TEXT_FONT_ORDER, TEXT_FONTS } from '../ink/text';
 import { ITEM_KINDS } from '../ink/selection';
 import type { PenStyle, Stroke } from '../model/types';
 import { DashSample, Icon, ShapeGlyph, type IconName } from './Icon';
+import { FavoriteColors } from './FavoriteColors';
 import { PenIcon, type PenIconKind } from './PenIcon';
 import type { ToolPreset } from '../ink/presets';
 import { endOf, shownItems, TOOLBAR_ITEMS, type ToolbarItem } from '../ink/toolbar';
@@ -197,6 +198,7 @@ function ColorPicker({ colors, value, onChange, label = 'Colour', hex = true, in
         <label className="color-dot custom" aria-label={`Custom ${label.toLowerCase()}`}>
           <input type="color" value={value.length === 7 ? value : '#000000'} onChange={(e) => onChange(e.target.value)} />
         </label>
+        <FavoriteColors standard={colors} value={value} onChange={onChange} className="color-dot" shown={ink ? displayColor : undefined} label={label} />
       </div>
       {hex && <HexField value={value} onChange={onChange} />}
     </div>
@@ -901,6 +903,7 @@ export function ToolPalette(props: Props) {
           <label className="color-dot custom" aria-label="Custom fill">
             <input type="color" value={s.fill ?? '#2f6fde'} onChange={(e) => setShape({ fill: e.target.value })} />
           </label>
+          <FavoriteColors standard={PEN_COLORS.slice(0, 8)} value={s.fill ?? undefined} onChange={(c) => setShape({ fill: c })} className="color-dot" shown={displayColor} label="Fill" />
         </div>
         {s.fill && (
           <SliderRow label="Fill opacity" value={s.fillOpacity} min={0.05} max={1} step={0.05} format={(v) => `${Math.round(v * 100)}%`} onChange={(v) => setShape({ fillOpacity: v })} />

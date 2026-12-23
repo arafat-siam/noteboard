@@ -4,6 +4,7 @@ import type { ID } from '../model/types';
 import type { LibraryState } from './useLibrary';
 import { isWithin } from '../db/library';
 import { Icon } from './Icon';
+import { FavoriteColors } from './FavoriteColors';
 
 export function Modal({ title, children, onClose, alert }: { title: string; children: ReactNode; onClose: () => void; /** A question or message that needs an answer first. */ alert?: boolean }) {
   const ref = useDialog(onClose);
@@ -66,6 +67,7 @@ export function ColorRow({ colors, value, onChange }: { colors: string[]; value:
           onClick={() => onChange(c)}
         />
       ))}
+      <FavoriteColors standard={colors} value={value} onChange={onChange} className="color-dot" />
     </div>
   );
 }

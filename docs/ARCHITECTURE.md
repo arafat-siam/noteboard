@@ -42,5 +42,5 @@ Not exposed to web pages by iPadOS. `src/pencil/bridge.ts` defines `window.noteb
 | react, react-dom | UI |
 | dexie, dexie-react-hooks | IndexedDB with transactions and live queries |
 | perfect-freehand | Pressure-sensitive stroke outlines (MIT) |
-| pdf-lib | PDF export, later PDF import/annotation |
+| @cantoo/pdf-lib | PDF export; opens PDFs with a password (maintained version of pdf-lib) |
 | vite-plugin-pwa | Service worker + manifest |

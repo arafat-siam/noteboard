@@ -34,6 +34,8 @@ export function PageOptions(props: {
   onCopyTo: () => void;
   onAllPages: () => void;
   onVersions: () => void;
+  /** Keep the page as a paper for new pages (missing with the hidden notes, as papers are synced readable). */
+  onSavePaper?: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
@@ -75,6 +77,7 @@ export function PageOptions(props: {
         {props.copied > 0 && <MenuItem icon="download" label={props.copied > 1 ? `Paste ${props.copied} pages after` : 'Paste page after'} onClick={then(props.onPaste)} />}
         <MenuItem icon="move" label="Copy to another notebook" onClick={then(props.onCopyTo)} />
         <MenuItem icon="pages" label="All pages" onClick={then(props.onAllPages)} />
+        {props.onSavePaper && <MenuItem icon="template" label="Save as my paper" onClick={then(props.onSavePaper)} />}
         <MenuItem icon="clock" label="Earlier versions" onClick={then(props.onVersions)} />
         <MenuSeparator />
         <MenuItem icon="trash" label="Delete page" danger disabled={props.total <= 1} onClick={then(props.onDelete)} />
