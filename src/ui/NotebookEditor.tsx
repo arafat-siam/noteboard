@@ -73,6 +73,8 @@ const MAX_ZOOM = 4;
 
 /** A page's own box, loaded or not. */
 const PAGE = '.page-slot > :first-child';
+/** Pages in a row that the Pencil stopped half way go on this long after the last writing. */
+const ROW_PAUSE_MS = 700;
 /** Just under the top of page 1 when the notebook is at its beginning (px from the top). */
 const TOP_SPOT = 80;
 
@@ -687,16 +689,17 @@ export const NotebookEditor = memo(function NotebookEditor({
       if (inertia != null) cancelAnimationFrame(inertia);
       inertia = null;
     };
-    /** Ends a turn at once (the Pencil is about to write), or rests on the page that is there. */
-    const settleNow = () => {
-      if (!sidewaysRef.current) return;
-      const to = turningTo;
+    /** Where the Pencil last landed (in the area): the row then rests on the page written on. */
+    let penX: number | null = null;
+    /**
+     * The Pencil landed: the row stays exactly where it is, also half turned. Moved now, the page
+     * would leave from under the tip and the ink would land beside it.
+     */
+    const holdRow = (x: number) => {
       turningTo = null;
-      const places = placesInRow();
-      if (!places.length) return;
-      if (to?.top != null) el.scrollTop = to.top;
-      const left = to?.left ?? keepOn(places[placeAt(places, el.scrollLeft, el.clientWidth)]!, el.scrollLeft, el.clientWidth);
-      if (Math.abs(left - el.scrollLeft) >= 1) el.scrollLeft = left;
+      if (!sidewaysRef.current) return;
+      penX = x - el.getBoundingClientRect().left;
+      onRowScroll();
     };
     /** The row glides to where the swipe leads; up and down it runs on as usual. */
     const turn = (row: Row, vx: number, vy: number) => {
@@ -726,14 +729,17 @@ export const NotebookEditor = memo(function NotebookEditor({
       };
       inertia = requestAnimationFrame(step);
     };
-    /** Scrolled by a mouse wheel or trackpad: rests on one page when that stops. */
+    /** Scrolled by a mouse wheel or trackpad, or stopped by the Pencil: rests on one page after that. */
     const onRowScroll = () => {
       window.clearTimeout(idle);
       if (!sidewaysRef.current) return;
       idle = window.setTimeout(() => {
+        // Never while writing: only after a pause.
+        if (penActiveWithin(ROW_PAUSE_MS)) return onRowScroll();
         if (inertia != null || pan || pinch || fingers.size || grab !== null || resizing.current || pendingZoomScroll.current) return;
         const places = placesInRow();
-        const at = places[placeAt(places, el.scrollLeft, el.clientWidth)];
+        const at = places[penX === null ? placeAt(places, el.scrollLeft, el.clientWidth) : placeAt(places, el.scrollLeft + penX, 0)];
+        penX = null;
         if (!at) return;
         const left = keepOn(at, el.scrollLeft, el.clientWidth);
         if (Math.abs(left - el.scrollLeft) >= 1) el.scrollTo({ left, behavior: 'smooth' });
@@ -832,7 +838,7 @@ export const NotebookEditor = memo(function NotebookEditor({
     };
 
     /** The Pencil landed, here or on the other side: any finger gesture still going stops. */
-    const penLands = () => {
+    const penLands = (e?: PointerEvent) => {
       penNear();
       // If it was the palm landing just before the Pencil, its small nudge is undone; a finished
       // scroll stays where it is.
@@ -851,11 +857,10 @@ export const NotebookEditor = memo(function NotebookEditor({
       tap = null;
       if (pinch) dropPinch();
       if (restore && before) {
-        turningTo = null;
         el.scrollLeft = before.left;
         el.scrollTop = before.top;
       }
-      settleNow();
+      if (e) holdRow(e.clientX);
       before = null;
     };
     // The Pencil on the other side of a split screen counts here too: the hand may rest on this one.
@@ -871,7 +876,7 @@ export const NotebookEditor = memo(function NotebookEditor({
       const hand = settingsRef.current.tool === 'hand';
       if (hand && e.pointerType === 'mouse' && e.button === 0) startGrab(e);
       if (e.pointerType === 'pen') {
-        penLands();
+        penLands(e);
         if (hand) startGrab(e);
         return;
       }

@@ -18,11 +18,23 @@ async function swipe(page: Page, from: [number, number], to: [number, number], m
     },
     [from, to, ms] as [[number, number], [number, number], number],
   );
+  if (!wait) return;
   await page.waitForTimeout(wait);
+  // Slow computers take longer: until nothing moves any more.
+  let last = -1;
+  await expect
+    .poll(async () => {
+      const { left, top } = await view(page);
+      const still = left * 1e5 + top === last;
+      last = left * 1e5 + top;
+      return still;
+    }, { intervals: [150], timeout: 45_000 }) // a glide counts frames, and there may be few
+    .toBe(true);
 }
 const view = (page: Page) => page.locator('.pages-scroll').evaluate((e) => ({ left: Math.round(e.scrollLeft), top: Math.round(e.scrollTop), width: e.clientWidth }));
 
 test('pages turn sideways, one for each swipe', async ({ page }) => {
+  test.slow(); // Many steps: on a busy computer they take longer than the usual limit.
   await openLibrary(page);
   await newNotebook(page, 'Row');
   for (let i = 0; i < 3; i++) {
@@ -52,20 +64,42 @@ test('pages turn sideways, one for each swipe', async ({ page }) => {
   await swipe(page, [900, 400], [200, 400], 500);
   expect(await view(page)).toMatchObject({ left: 2 * width, top: 0 });
 
-  // The Pencil lands while a page is turning: the turn ends at once, and the line is on that page.
-  await swipe(page, [300, 400], [900, 400], 120, 60);
+  // The Pencil lands while a page is turning: nothing moves under it, the dot is where it touched,
+  // and after a pause the row rests on the page written on.
+  await swipe(page, [300, 400], [900, 400], 120, 0);
   const landed = await page.evaluate(() => {
+    const scroller = document.querySelector('.pages-scroll')!;
+    // Half turned, whatever the computer's speed was.
+    scroller.scrollLeft = scroller.clientWidth * 1.4;
     const target = document.elementFromPoint(600, 300)!;
+    const slot = [...document.querySelectorAll('.page-slot')].indexOf(target.closest('.page-slot')!);
+    const page = target.closest('.ink-page')!.getBoundingClientRect();
+    const before = scroller.scrollLeft;
     target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 5, pointerType: 'pen', isPrimary: true, clientX: 600, clientY: 300, pressure: 0.5, buttons: 1 }));
-    const left = document.querySelector('.pages-scroll')!.scrollLeft;
+    const moved = scroller.scrollLeft - before;
     target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 5, pointerType: 'pen', isPrimary: true, clientX: 600, clientY: 300 }));
-    return left;
+    return { moved, slot, part: (600 - page.left) / page.width };
   });
-  expect(Math.round(landed)).toBe(width);
+  expect(landed.moved).toBe(0);
   await expect.poll(() => storedInk(page)).toBe(1); // the dot
-  await page.waitForTimeout(1200);
-  await swipe(page, [900, 400], [200, 400], 500);
-  expect(await view(page)).toMatchObject({ left: 2 * width, top: 0 });
+  const x = await page.evaluate(
+    () =>
+      new Promise<number>((done) => {
+        const open = indexedDB.open('noteboard');
+        open.onsuccess = () => {
+          const all = open.result.transaction('strokes').objectStore('strokes').getAll();
+          all.onsuccess = () => {
+            open.result.close();
+            done(all.result[0].points[0]);
+          };
+        };
+      }),
+  );
+  expect(Math.abs(x / 794 - landed.part)).toBeLessThan(0.01);
+  await expect.poll(async () => (await view(page)).left).toBe(landed.slot * width);
+  await page.waitForTimeout(1500);
+  if (landed.slot === 1) await swipe(page, [900, 400], [200, 400], 500);
+  expect((await view(page)).left).toBe(2 * width);
 
   // What is written lands on the page that is shown, and it opens there again.
   await write(page, 300);

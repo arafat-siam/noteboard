@@ -117,8 +117,9 @@ test('smart folder, own order and undo in the library', async ({ page }) => {
   const from = (await tile('Algebra').boundingBox())!;
   const to = (await tile('Chemistry').boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 3);
-  await page.mouse.down();
-  await page.mouse.move(from.x + from.width / 2 - 30, from.y + from.height / 3, { steps: 4 });
+  // In one go: on a slow computer a pause here counts as a long press, which opens the menu.
+  await Promise.all([page.mouse.down(), page.mouse.move(from.x + from.width / 2 - 30, from.y + from.height / 3)]);
+  await expect(page.locator('.drag-label')).toBeVisible();
   await page.mouse.move(to.x + 6, to.y + to.height / 3, { steps: 8 });
   await shot(page, 'order-drag');
   await page.mouse.up();
