@@ -1,11 +1,11 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
-import { matchesRule, mergeCollections, putEntry, readCollections, removeEntry, type Collections } from './collections';
+import { mergeCollections, putEntry, readCollections, removeEntry, type Collections } from './collections';
 import { NoteboardDB } from './db';
 import { arrangeItem, createFolder, createNotebook, moveItems, placesOf, putBack, restoreItems, sortItems, trashItems } from './library';
 import { deletePages, movePages, setPageOrder } from './pages';
 import { mergeLibrary } from '../sync/merge';
-import type { LibraryItem, Notebook } from '../model/types';
+import type { Notebook } from '../model/types';
 
 const open = () => new NoteboardDB(`c-${crypto.randomUUID()}`);
 const items = async (db: NoteboardDB) => db.items.toArray();
@@ -41,23 +41,21 @@ describe('collections', () => {
 
   it('an older app version without collections changes nothing here and gets them back', async () => {
     const a = open();
-    await putEntry('smart', { id: 's', name: 'Exam', rule: { tags: ['exam'] } }, a);
+    await putEntry('colors', { id: '#112233' }, a);
     const r = mergeCollections(await readCollections(a), {});
     expect([r.localChanged, r.remoteChanged]).toEqual([false, true]);
-    expect(r.merged.smart.items[0]!.name).toBe('Exam');
+    expect(r.merged.colors.items[0]!.id).toBe('#112233');
   });
 
-  it('smart folders: every condition must fit', async () => {
-    const db = open();
-    const made = await createNotebook(db, 'Physics 2', null);
-    const now = made.updatedAt;
-    const item: LibraryItem = { ...made, tags: ['exam'], favorite: true };
-    expect(matchesRule(item, { name: 'physics', tags: ['exam', 'other'], favorite: true, days: 7 }, now)).toBe(true);
-    expect(matchesRule({ ...item, favorite: false }, { name: 'physics', favorite: true }, now)).toBe(false);
-    expect(matchesRule(item, { tags: ['other'] }, now)).toBe(false);
-    expect(matchesRule(item, { days: 7 }, now + 9 * 86_400_000)).toBe(false);
-    expect(matchesRule(await createFolder(db, 'Physics', null), { name: 'physics' })).toBe(false);
+  it('keeps kinds that this version does not know (smart folders of an earlier one)', async () => {
+    const a = open();
+    const smart = { items: [{ id: 's', name: 'Exam', createdAt: 1, updatedAt: 1 }], gone: {} };
+    await a.setMeta('collections', { smart });
+    await putEntry('colors', { id: '#112233' }, a);
+    expect(await readCollections(a)).toMatchObject({ smart });
+    expect(mergeCollections({}, await readCollections(a)).merged).toMatchObject({ smart });
   });
+
 });
 
 describe('my order', () => {

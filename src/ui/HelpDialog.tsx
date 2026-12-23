@@ -71,7 +71,7 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
       ['Search', 'Finds names, tags, typed text, PDF text and, with Google Drive, your handwriting.'],
       ['Several at once', 'Tap “Select”.'],
       ['Your own order', 'Tap the name of the order above the notebooks and choose “My order”. Then drag notebooks to where you want them.'],
-      ['Smart folders', 'New, “New smart folder”: it shows all notebooks that fit a tag, a name, favourites or a time.'],
+      ['Find notebooks quickly', 'Tap a button at the top of “All notes”: favourites, PDFs, this week or one of your tags. It shows the notebooks of all folders. “All” shows everything again.'],
       ['PDF with a password', 'Import it as usual and enter its password once. The copy in Noteboard then opens without it.'],
     ],
   },

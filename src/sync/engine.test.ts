@@ -1804,7 +1804,7 @@ describe('updating a share link', () => {
     expect((await t.db.items.get(t.key.id))!.deleted).toBe(true);
   });
 });
-describe('colours, stickers, papers, smart folders and the own order on two devices', () => {
+describe('colours, stickers, papers and the own order on two devices', () => {
   const picture = (id: string, fileId: string, crop?: { x: number; y: number; w: number; h: number }): Stroke => ({
     id, tool: 'image', color: '#000000', size: 0, hasPressure: false, createdAt: 2,
     points: [10, 10, 0, 110, 10, 0, 110, 60, 0, 10, 60, 0], image: { fileId, ...(crop && { crop }) },
@@ -1828,13 +1828,13 @@ describe('colours, stickers, papers, smart folders and the own order on two devi
     await syncDevice(a);
     await syncDevice(b);
     await putEntry('colors', { id: '#112233' }, a);
-    await putEntry('smart', { id: 'sf', name: 'Exams', rule: { tags: ['exam'], days: 7 } }, a);
+
     await putEntry('colors', { id: '#445566' }, b);
     for (const db of [a, b, a]) await syncDevice(db);
     for (const db of [a, b]) {
       const c = await readCollections(db);
       expect(c.colors.items.map((x) => x.id).sort()).toEqual(['#112233', '#445566']);
-      expect(c.smart.items[0]).toMatchObject({ name: 'Exams', rule: { tags: ['exam'], days: 7 } });
+
     }
     await removeEntry('colors', '#112233', b);
     for (const db of [b, a, b]) await syncDevice(db);

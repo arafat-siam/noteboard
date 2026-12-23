@@ -45,7 +45,7 @@ interface LibraryFile {
   items: LibraryItem[];
   /** Toolbar presets (added later; older files have none). */
   presets?: PresetState;
-  /** Favourite colours, stickers, papers and smart folders (added later). */
+  /** Favourite colours, stickers and papers (added later). */
   collections?: Partial<Collections>;
   /** Files of notes that were hidden: to be removed from every device and from Drive. */
   goneFiles?: string[];

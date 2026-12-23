@@ -66,7 +66,7 @@ Rough priority order (★ = biggest gap).
 ### Library
 - [ ] Notebook covers (choose / custom), folder icons
 - [x] Manual sort order (drag notebooks into your own order)
-- [x] Smart folders (saved conditions), search inside notes (handwriting, typed text, PDF text)
+- [x] Filter buttons (favourites, PDFs, this week, tags; they replaced smart folders), search inside notes (handwriting, typed text, PDF text)
 - [x] Notebook templates (linked notebooks and single pages)
 - [x] Undo after deleting or moving notebooks and pages
 - [x] Lock individual notebooks

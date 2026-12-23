@@ -310,7 +310,7 @@ interface Backup {
   files?: Omit<StoredFile, 'data' | 'uploaded'>[];
   /** Encrypted records (src/hidden), after the files. They stay encrypted. */
   data?: { id: string; size: number }[];
-  /** Favourite colours, stickers, papers and smart folders. */
+  /** Favourite colours, stickers and papers. */
   collections?: Partial<Collections>;
 }
 

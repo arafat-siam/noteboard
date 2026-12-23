@@ -102,7 +102,7 @@ test('own paper: a page is saved and the next pages have it', async ({ page }) =
   await expect.poll(() => storedInk(page)).toBe(4);
 });
 
-test('smart folder, own order and undo in the library', async ({ page }) => {
+test('filter buttons, own order and undo in the library', async ({ page }) => {
   await openLibrary(page);
   for (const name of ['Algebra', 'Biology', 'Chemistry']) {
     await newNotebook(page, name);
@@ -131,25 +131,42 @@ test('smart folder, own order and undo in the library', async ({ page }) => {
   await page.reload();
   await expect.poll(names).toEqual(['Algebra', 'Chemistry', 'Biology']);
 
+  // Into a folder: a filter finds it there.
   await page.getByRole('button', { name: 'Create or import' }).click();
-  await page.getByRole('menuitem', { name: 'New smart folder' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Name', { exact: true }).fill('With log');
-  await dialog.getByLabel(/name contains/i).fill('bio');
-  await shot(page, 'smart-dialog');
-  await dialog.getByRole('button', { name: 'Create' }).click();
-  await expect(page.getByRole('heading', { name: 'With log' })).toBeVisible();
-  await expect.poll(names).toEqual(['Biology']);
-  await shot(page, 'smart');
-
+  await page.getByRole('menuitem', { name: 'New folder' }).click();
+  await page.getByRole('dialog').getByRole('textbox').first().fill('School');
+  await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
   await tile('Biology').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Add to Favourites' }).or(page.getByRole('button', { name: 'Add to Favourites' })).click();
+  const bio = (await tile('Biology').boundingBox())!;
+  const school = (await page.locator('.tile[data-drop-folder]').boundingBox())!;
+  await page.mouse.move(bio.x + 60, bio.y + 60);
+  await page.mouse.down();
+  await page.mouse.move(bio.x + 40, bio.y + 40, { steps: 3 });
+  await page.mouse.move(school.x + school.width / 2, school.y + school.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(names).toEqual(['Algebra', 'Chemistry']);
+  const filters = page.getByRole('group', { name: 'Show' });
+  await shot(page, 'filters');
+  await filters.getByRole('button', { name: 'Favourites' }).click();
+  await expect.poll(names).toEqual(['Biology']);
+  await expect(tile('Biology')).toContainText('School');
+  await shot(page, 'filtered');
+  // Still on after a notebook was open.
+  await page.getByRole('button', { name: 'Open Biology' }).click();
+  await back(page);
+  await expect.poll(names).toEqual(['Biology']);
+  await filters.getByRole('button', { name: 'All', exact: true }).click();
+  await expect.poll(names).toEqual(['Algebra', 'Chemistry']);
+
+  await tile('Chemistry').click({ button: 'right' });
   await page.getByRole('menuitem', { name: /Trash|Delete/ }).click();
   const sure = page.getByRole('dialog').getByRole('button', { name: /Trash|Delete/ });
   if (await sure.isVisible()) await sure.click();
-  await expect.poll(names).toEqual([]);
+  await expect.poll(names).toEqual(['Algebra']);
   await shot(page, 'undo');
-  await page.getByRole('button', { name: 'Undo' }).click();
-  await expect.poll(names).toEqual(['Biology']);
+  await page.locator('.library, body').getByRole('button', { name: 'Undo' }).last().click();
+  await expect.poll(names).toEqual(['Algebra', 'Chemistry']);
 });
 
 test('a favourite colour is in every list of colours', async ({ page }) => {

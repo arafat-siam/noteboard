@@ -2482,12 +2482,13 @@ button.favorite-toggle,
 .tile.list[data-over='before']::after { left: 0; right: 0; top: -2px; height: 4px; }
 .tile.list[data-over='after']::after { left: 0; right: 0; bottom: -2px; height: 4px; }
 
-/* Smart folder window */
-.smart-tags { display: flex; flex-wrap: wrap; gap: 8px; }
-.smart-tags button { min-height: 38px; padding: 0 14px; border-radius: 19px; background: var(--fill); }
-.smart-tags button[aria-pressed='true'] { background: var(--text); color: var(--surface); }
-.smart-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; }
-.smart-row > :last-child { width: 58%; margin: 0; }
+/* Filter buttons at the top of the library: one row that scrolls sideways when there are many tags. */
+.library-filters { display: flex; gap: 8px; margin-bottom: 18px; overflow-x: auto; scrollbar-width: none; }
+.library-filters::-webkit-scrollbar { display: none; }
+.library-filters button { flex: none; max-width: 220px; min-height: 44px; padding: 0 18px; border-radius: 22px; background: var(--fill); color: var(--text); font-size: 15px; font-weight: 550; white-space: nowrap; }
+.library-filters button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.library-filters button[aria-pressed='true'] { background: var(--text); color: var(--surface); }
+.library-filters button:focus-visible { outline-offset: -3px; }
 
 /* Cropping a picture */
 .crop-overlay { position: absolute; inset: 0; z-index: 20; touch-action: none; }

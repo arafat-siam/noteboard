@@ -46,8 +46,7 @@ import { readPair } from './sideBySide';
 import { purgePages } from '../db/pageTrash';
 import { BackupNotice } from './BackupNotice';
 import { moveWithUndo, trashWithUndo } from './undo';
-import { SmartFolderDialog } from './SmartFolderDialog';
-import { matchesRule, putEntry, removeEntry, useCollection, type SmartFolder } from '../db/collections';
+import { filterButtons, fits, type Filter } from './libraryFilters';
 import { firstPageOf } from '../db/savedInk';
 import { TrashedPages } from './TrashedPages';
 import { useAppIsDark } from './theme';
@@ -73,7 +72,7 @@ type Dialog =
   | { kind: 'hide'; items: LibraryItem[] }
   | { kind: 'lock'; item: Notebook }
   | { kind: 'share'; item: LibraryItem }
-  | { kind: 'smart'; folder?: SmartFolder }
+
   | { kind: 'unlock-export'; item: Notebook }
   | null;
 
@@ -98,6 +97,9 @@ function usePersisted<T extends string>(key: string, fallback: T): [T, (v: T) =>
   ];
 }
 
+/** Still on when a notebook is closed again. In memory only: tags of hidden notes must not be stored. */
+let lastFilter: Filter | null = null;
+
 export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onToggleSidebar, sidebarOpen }: Props) {
   const library = useLibrary();
   const [query, setQuery] = useState('');
@@ -120,16 +122,25 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
     };
   }, [query]);
   const [chosenSort, setChosenSort] = usePersisted<SortKey>('noteboard.sort', 'updated');
-  const smartFolders = useCollection('smart');
-  const smart = route.view === 'smart' ? smartFolders.find((s) => s.id === route.id) : undefined;
-  // "My order" is the order within a folder. A smart folder can have an order of its own.
-  const canArrange = route.view === 'library' && !query.trim();
-  const wanted = (!query.trim() && smart?.sort) || chosenSort;
-  const sort: SortKey = wanted === 'manual' && !canArrange ? 'updated' : wanted;
-  const setSort = (key: SortKey) => {
-    if (smart && !query.trim()) void act(() => putEntry('smart', { ...smart, sort: key }));
-    else setChosenSort(key);
+  // The filter buttons of "All notes".
+  const [chosenFilter, setChosenFilter] = useState(lastFilter);
+  const chooseFilter = (next: Filter | null) => {
+    lastFilter = next;
+    setChosenFilter(next);
+    setSelected(new Set());
   };
+  const canFilter = route.view === 'library' && !route.folderId && !query.trim();
+  const withPdf = useLiveQuery(
+    async () => new Set((await db.pages.filter((p) => p.background?.kind === 'pdf' && !p.background.paper).toArray()).map((p) => p.notebookId)),
+    [],
+  );
+  const filters = useMemo(() => (library && withPdf && canFilter ? filterButtons(library.visible, library.tags, withPdf, chosenFilter) : []), [library, withPdf, canFilter, chosenFilter]);
+  // One that shows nothing any more is off.
+  const filter = filters.some((f) => f.filter === chosenFilter) ? chosenFilter : null;
+  // "My order" is the order within a folder.
+  const canArrange = route.view === 'library' && !query.trim() && !filter;
+  const sort: SortKey = chosenSort === 'manual' && !canArrange ? 'updated' : chosenSort;
+  const setSort = setChosenSort;
   const [layout, setLayout] = usePersisted<'grid' | 'list'>('noteboard.layout', 'grid');
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<ID>>(new Set());
@@ -171,6 +182,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
     }
     switch (route.view) {
       case 'library': {
+        if (filter) return { title: 'All notes', items: sortItems(library.visible.filter((i) => i.kind === 'notebook' && fits(i, filter, withPdf!)), sort) };
         const folder = route.folderId ? library.byId.get(route.folderId) : undefined;
         return {
           title: folder?.name ?? 'All notes',
@@ -192,14 +204,13 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           title: `# ${route.tag}`,
           items: sortItems(library.visible.filter((i) => i.kind === 'notebook' && i.tags.includes(route.tag)), sort),
         };
-      case 'smart':
-        return { title: smart?.name ?? 'Smart folder', items: smart ? sortItems(library.visible.filter((i) => matchesRule(i, smart.rule)), sort) : [] };
+
       case 'trash':
         return { title: 'Trash', items: library.trashed };
       default:
         return { title: '', items: [] };
     }
-  }, [library, route, query, sort, smart]);
+  }, [library, route, query, sort, filter, withPdf]);
   const items = useMemo(() => {
     if (!placed || sort !== 'manual') return sorted;
     const place = new Map(placed.map((id, i) => [id, i]));
@@ -289,7 +300,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
     .filter((i): i is Notebook => i.kind === 'notebook' && !!i.lastOpenedAt)
     .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
   const atHome = route.view === 'library' && !folderId && !query;
-  const latest = atHome ? lastOpened[0] : undefined;
+  const latest = atHome && !filter ? lastOpened[0] : undefined;
   // And the two that were side by side last.
   const pair = onOpenPair && atHome ? (readPair() ?? []).flatMap((id) => library.visible.find((i) => i.id === id && i.kind === 'notebook') ?? []) : [];
 
@@ -355,7 +366,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
           library={library}
           layout={layout === 'list' ? 'list' : item.kind === 'folder' ? 'chip' : 'grid'}
           size={tileSize}
-          showPath={!!query || route.view !== 'library'}
+          showPath={!!query || !!filter || route.view !== 'library'}
           selecting={selecting}
           selected={selected.has(item.id)}
           actions={tileActions}
@@ -434,8 +445,8 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
               menu={(close) => (
                 <>
                   <MenuItem icon="notebook" label="New notebook" onClick={() => { close(); setDialog({ kind: 'new-notebook' }); }} />
-                  <MenuItem icon="folderPlus" label="New folder" onClick={() => { close(); setDialog({ kind: 'new-folder' }); }} />
-                  {!hiddenIsOpen() && <MenuItem icon="sliders" label="New smart folder" onClick={() => { close(); setDialog({ kind: 'smart' }); }} />}
+                  <MenuItem icon="folderPlus" label="New folder" onClick={() => { close(); chooseFilter(null); setDialog({ kind: 'new-folder' }); }} />
+
                   <MenuItem icon="template" label="New from template" onClick={() => { close(); setTemplatesOpen(true); }} />
                   <MenuItem icon="calendar" label="New monthly planner" onClick={() => { close(); setPlannerOpen(true); }} />
                   <MenuSeparator />
@@ -447,11 +458,6 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
               <span>{importing ? 'Importing' : 'New'}</span>
             </MenuButton>
           </>
-        )}
-        {smart && !query && (
-          <button className="section-button" onClick={() => setDialog({ kind: 'smart', folder: smart })}>
-            <Icon name="edit" size={18} /> Edit
-          </button>
         )}
         {inTrash && library.trashed.length + library.trashedPages.length > 0 && (
           <button
@@ -504,7 +510,17 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
       )}
 
       {inTrash && <p className="hint">Items in the Trash are deleted permanently after 30 days.</p>}
-      {atHome && !selecting && <BackupNotice />}
+      {filters.length > 0 && (
+        <div className="library-filters" role="group" aria-label="Show">
+          <button aria-pressed={!filter} onClick={() => chooseFilter(null)}>All</button>
+          {filters.map((f) => (
+            <button key={f.filter} aria-pressed={f.filter === filter} onClick={() => chooseFilter(f.filter === filter ? null : f.filter)}>
+              <span>{f.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {atHome && !filter && !selecting && <BackupNotice />}
 
       {latest && !selecting && (
         <button className="continue-card" data-drop-notebook={latest.id} onClick={() => onOpenNotebook(latest.id)} aria-label={`Continue writing in ${latest.name}`}>
@@ -675,27 +691,6 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
             }}
           />
         </Modal>
-      )}
-      {dialog?.kind === 'smart' && (
-        <SmartFolderDialog
-          folder={dialog.folder}
-          tags={library.tags}
-          items={library.visible}
-          onDone={(id) => onNavigate({ view: 'smart', id })}
-          onDelete={
-            dialog.folder &&
-            (() => {
-              const { folder } = dialog;
-              setDialog(null);
-              void askConfirm(`Delete the smart folder “${folder!.name}”?`, { text: 'The notebooks in it stay where they are.', action: 'Delete', danger: true }).then((yes) => {
-                if (!yes) return;
-                onNavigate({ view: 'library', folderId: null });
-                void act(() => removeEntry('smart', folder!.id));
-              });
-            })
-          }
-          onClose={() => setDialog(null)}
-        />
       )}
       {dialog?.kind === 'lock' && <NotebookLockDialog notebook={dialog.item} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'share' && <ShareDialog item={dialog.item} onClose={() => setDialog(null)} />}
@@ -1138,8 +1133,6 @@ function EmptyState(props: { route: Route; searching: boolean; onNewNotebook: ()
   const { route, searching } = props;
   const [icon, title, text]: [IconName, string, string] = searching
     ? ['search', 'No results', 'Nothing matches your search. Try a different word or tag.']
-    : route.view === 'smart'
-      ? ['sliders', 'Nothing here yet', 'Notebooks that fit the conditions of this smart folder appear here by themselves.']
     : route.view === 'trash'
       ? ['trash', 'Trash is empty', 'Deleted notebooks, folders and pages stay here for 30 days.']
       : route.view === 'favorites'

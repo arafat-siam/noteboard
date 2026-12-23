@@ -1,14 +1,15 @@
 /**
- * The user's own things that are not notes: favourite colours, stickers, papers and smart folders.
+ * The user's own things that are not notes: favourite colours, stickers and papers. (The
+ * smart folders of an earlier version stay in the data, unused: kinds that are not known are kept.)
  * Kept in the meta table and synced inside library.json, like the toolbar presets.
  *
  * Merge: per entry the last change wins, and a removal is a change like any other. (So a colour
  * that was removed can be added again: its id is the colour itself.)
  */
 import { useLiveQuery } from 'dexie-react-hooks';
-import type { ID, LibraryItem, Page, PdfBackground, Stroke } from '../model/types';
+import type { ID, Page, PdfBackground, Stroke } from '../model/types';
 import { mainDb, type NoteboardDB } from './db';
-import { markLibraryChanged, type SortKey } from './library';
+import { markLibraryChanged } from './library';
 
 interface Entry {
   id: string;
@@ -35,23 +36,6 @@ export interface SavedContent {
   template?: Page['template'];
 }
 
-/** What a smart folder shows: notebooks for which everything that is set is true. */
-export interface SmartRule {
-  /** Words in the name. */
-  name?: string;
-  /** At least one of these. */
-  tags?: string[];
-  favorite?: boolean;
-  /** Edited in the last so many days. */
-  days?: number;
-}
-export interface SmartFolder extends Entry {
-  name: string;
-  rule: SmartRule;
-  /** Its own order; missing = the one chosen for the library. */
-  sort?: SortKey;
-}
-
 export interface Collection<T> {
   items: T[];
   /** Removed entries and when. */
@@ -61,13 +45,13 @@ export interface Collections {
   colors: Collection<FavoriteColor>;
   stickers: Collection<SavedInk>;
   papers: Collection<SavedInk>;
-  smart: Collection<SmartFolder>;
+
 }
 export type Kind = keyof Collections;
 type ItemOf<K extends Kind> = Collections[K]['items'][number];
 
 export const COLLECTIONS_KEY = 'collections';
-const empty = (): Collections => ({ colors: { items: [], gone: {} }, stickers: { items: [], gone: {} }, papers: { items: [], gone: {} }, smart: { items: [], gone: {} } });
+const empty = (): Collections => ({ colors: { items: [], gone: {} }, stickers: { items: [], gone: {} }, papers: { items: [], gone: {} } });
 
 export async function readCollections(db: NoteboardDB = mainDb): Promise<Collections> {
   return { ...empty(), ...(await db.getMeta<Partial<Collections>>(COLLECTIONS_KEY)) };
@@ -139,15 +123,4 @@ export function mergeCollections(local: Partial<Collections>, remote: Partial<Co
 export async function collectionFiles(db: NoteboardDB): Promise<ID[]> {
   const { stickers, papers } = await readCollections(db);
   return [...stickers.items, ...papers.items].flatMap((s) => [s.fileId, ...s.uses]);
-}
-
-/** Whether a smart folder shows this item. */
-export function matchesRule(item: LibraryItem, rule: SmartRule, now = Date.now()): boolean {
-  if (item.kind !== 'notebook') return false;
-  if (rule.favorite && !item.favorite) return false;
-  if (rule.tags?.length && !item.tags.some((t) => rule.tags!.includes(t))) return false;
-  if (rule.name && !item.name.toLowerCase().includes(rule.name.toLowerCase())) return false;
-  // Whole days: "the last 7 days" does not lose a notebook in the middle of the day.
-  if (rule.days && item.updatedAt < new Date(now).setHours(0, 0, 0, 0) - rule.days * 86_400_000) return false;
-  return true;
 }
