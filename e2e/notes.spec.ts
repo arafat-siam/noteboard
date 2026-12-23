@@ -99,4 +99,21 @@ test('a PDF with a password opens after asking for it, and is kept without it', 
   await page.getByRole('button', { name: 'Open Bill' }).click();
   await expect(page.locator('.page-slot canvas').first()).toBeAttached({ timeout: 20_000 });
   await expect(password).toHaveCount(0);
+  await expect(page.locator('.pdf-missing')).toHaveCount(0);
+  // The file itself can be read, and needs no password.
+  const stored = () =>
+    page.evaluate(
+      () =>
+        new Promise<string>((done) => {
+          const open = indexedDB.open('noteboard');
+          open.onsuccess = () => {
+            const all = open.result.transaction('files').objectStore('files').getAll();
+            all.onsuccess = () => {
+              open.result.close();
+              (all.result[0].data as Blob).text().then((t) => done(`${t.slice(0, 5)} ${t.includes('/Encrypt') ? 'locked' : 'open'}`), (e) => done(String(e)));
+            };
+          };
+        }),
+    );
+  await expect.poll(stored).toBe('%PDF- open');
 });

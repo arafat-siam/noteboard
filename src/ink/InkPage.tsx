@@ -570,7 +570,7 @@ export function InkPage({
   const scrolledAtRef = useRef(0);
   /** The ink last handed to warm.ts. */
   const warmedRef = useRef<Stroke[] | null>(null);
-  const [pdfMissing, setPdfMissing] = useState(false);
+  const [pdfMissing, setPdfMissing] = useState<false | "missing" | "unreadable">(false);
   /** Links inside the imported PDF page (tap with a finger to follow). */
   const [pdfLinkAreas, setPdfLinkAreas] = useState<PdfLinkArea[]>([]);
   /** Text of the imported PDF page (copying text, text-aware highlighter). */
@@ -1123,7 +1123,7 @@ export function InkPage({
       if (!alive) return;
       pdfDocRef.current = doc;
       dropPdf();
-      setPdfMissing(!doc);
+      setPdfMissing(doc ? false : "missing");
       void renderPdf();
       if (doc)
         void pdfLinks(
@@ -1137,7 +1137,7 @@ export function InkPage({
         void pdfPageText(doc, background.pageIndex)
           .then((t) => alive && setPdfRuns(t.runs))
           .catch(() => undefined);
-    });
+    }).catch(() => alive && setPdfMissing("unreadable"));
     return () => {
       alive = false;
       dropPdf();
@@ -4027,7 +4027,9 @@ export function InkPage({
       )}
       {background && pdfMissing && (
         <div className="pdf-missing">
-          PDF is still downloading from Google Drive…
+          {pdfMissing === "missing"
+            ? "PDF is still downloading from Google Drive…"
+            : "This PDF could not be read. Your writing is safe. Please close the notebook and open it again."}
         </div>
       )}
       <canvas

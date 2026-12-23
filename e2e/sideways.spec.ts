@@ -20,16 +20,21 @@ async function swipe(page: Page, from: [number, number], to: [number, number], m
   );
   if (!wait) return;
   await page.waitForTimeout(wait);
-  // Slow computers take longer: until nothing moves any more.
-  let last = -1;
-  await expect
-    .poll(async () => {
-      const { left, top } = await view(page);
-      const still = left * 1e5 + top === last;
-      last = left * 1e5 + top;
-      return still;
-    }, { intervals: [150], timeout: 45_000 }) // a glide counts frames, and there may be few
-    .toBe(true);
+  // Slow computers draw few frames, and a glide goes by frames: until nothing moved for ten of them.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const el = document.querySelector('.pages-scroll')!;
+        let [left, top, still] = [el.scrollLeft, el.scrollTop, 0];
+        const look = () => {
+          still = el.scrollLeft === left && el.scrollTop === top ? still + 1 : 0;
+          [left, top] = [el.scrollLeft, el.scrollTop];
+          if (still >= 10) done();
+          else requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      }),
+  );
 }
 const view = (page: Page) => page.locator('.pages-scroll').evaluate((e) => ({ left: Math.round(e.scrollLeft), top: Math.round(e.scrollTop), width: e.clientWidth }));
 

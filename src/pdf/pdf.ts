@@ -26,7 +26,24 @@ export function loadPdfJs(): Promise<PdfJs> {
 
 const documents = new Map<ID, Promise<PDFDocumentProxy | null>>();
 
-/** Opens a stored PDF (cached). Null if the file isn't on this device yet (still syncing). */
+/**
+ * The bytes of a stored file, or null when it is not on this device yet. Safari sometimes cannot
+ * read a file for a moment ("The I/O read operation failed"): it is asked for again.
+ */
+export async function readStored(db: FileSource, fileId: ID, waits = [150, 600, 1500]): Promise<Uint8Array | null> {
+  for (let i = 0; ; i++) {
+    const file = await db.files.get(fileId);
+    if (!file) return null;
+    try {
+      return new Uint8Array(await file.data.arrayBuffer());
+    } catch (e) {
+      const wait = waits[i];
+      if (wait === undefined) throw e;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
 /** Frees a PDF that is not needed any more. */
 export function forgetPdf(fileId: ID): void {
   const doc = documents.get(fileId);
@@ -39,14 +56,15 @@ export interface FileSource {
   files: { get(id: ID): PromiseLike<{ data: Blob; mime: string } | undefined> };
 }
 
+/** Opens a stored PDF (cached). Null if the file isn't on this device yet (still syncing). */
 export function getPdf(db: FileSource, fileId: ID): Promise<PDFDocumentProxy | null> {
   let doc = documents.get(fileId);
   if (!doc) {
     doc = (async () => {
-      const file = await db.files.get(fileId);
-      if (!file) return null;
+      const data = await readStored(db, fileId);
+      if (!data) return null;
       const lib = await loadPdfJs();
-      return lib.getDocument({ data: new Uint8Array(await file.data.arrayBuffer()) }).promise;
+      return lib.getDocument({ data }).promise;
     })();
     documents.set(fileId, doc);
     // Don't cache "not downloaded yet": try again next time.
@@ -96,6 +114,17 @@ export async function unlockPdf(bytes: Uint8Array, password: string): Promise<Ui
   } catch (error) {
     if (error instanceof Error && /password/i.test(error.message)) return null;
     throw error;
+  }
+  // What is left of the lock (it could be used to guess the password) and the old file's table.
+  for (const [ref, object] of doc.context.enumerateIndirectObjects()) {
+    const lock = object instanceof lib.PDFDict && ['V', 'R', 'O', 'U', 'P'].every((k) => object.has(lib.PDFName.of(k)));
+    let table = false;
+    if (object instanceof lib.PDFInvalidObject) {
+      const raw = new Uint8Array(object.sizeInBytes());
+      object.copyBytesInto(raw, 0);
+      table = /\/Type\s*\/XRef\b/.test(new TextDecoder('latin1').decode(raw));
+    }
+    if (lock || table) doc.context.delete(ref);
   }
   return doc.save();
 }
