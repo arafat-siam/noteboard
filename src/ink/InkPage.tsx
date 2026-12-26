@@ -90,7 +90,7 @@ import {
   type TapeToolSettings,
   type TextToolSettings,
 } from "./palette";
-import { templateStyle } from "./templates";
+import { pageIsNight, templateStyle } from "./templates";
 import { warmInk } from "./warm";
 import {
   cancelPaint,
@@ -512,9 +512,10 @@ export function InkPage({
   onHoverHold,
   onRequestSelect,
   onFlatten,
-  dark = false,
+  dark: night = false,
   invertPdf = false,
 }: Props) {
+  const dark = pageIsNight(page, night);
   const containerRef = useRef<HTMLDivElement>(null);
   const inkRef = useRef<HTMLCanvasElement>(null);
   /** Rough picture of the whole page, shown where the sharp one ends while zooming out. */

@@ -1876,6 +1876,29 @@ describe('colours, stickers, papers and the own order on two devices', () => {
     expect(inDrive(`file_${entry.fileId}`)).toBe(0);
   });
 
+  it('the design of video classes reaches the other device with its pictures, which stay as long as it needs them', async () => {
+    const { readClassDesign, saveClassDesign } = await import('../db/videoClass');
+    const { standardDesign } = await import('../ink/videoClass');
+    const [a, b] = two();
+    await a.files.bulkPut([file('logo'), file('old')]);
+    const design = { ...standardDesign(), channel: 'Maths daily', logo: { fileId: 'logo', width: 10, height: 10 }, photo: { fileId: 'old', width: 10, height: 10 } };
+    await saveClassDesign(design, '2', a);
+    await syncDevice(a);
+    await syncDevice(b);
+    expect(await readClassDesign(b)).toEqual({ design, number: '2' });
+    expect(await (await b.files.get('logo'))?.data.text()).toBe('BYTES-logo');
+    // The photo is taken out on the other device; only the photo is cleaned up.
+    await saveClassDesign({ ...design, photo: undefined }, '3', b);
+    await syncDevice(b);
+    await syncDevice(a);
+    expect((await readClassDesign(a)).number).toBe('3');
+    await syncIn(a, 40);
+    await syncIn(a, 80);
+    expect(inDrive('file_old')).toBe(0);
+    expect(inDrive('file_logo')).toBe(1);
+    expect(await a.files.get('logo')).toBeTruthy();
+  });
+
   it('a new page takes over the own paper of the page before it, on every device', async () => {
     const { savePaperOf, addPaperPage } = await import('../db/savedInk');
     const { readCollections } = await import('../db/collections');

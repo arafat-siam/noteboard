@@ -3,6 +3,7 @@ import { db } from '../db/db';
 import { applyEdit, loadPage, onLocalEdit } from '../db/pages';
 import { applyRegion, drawPage, drawStroke, type CanvasRegion } from '../ink/render';
 import { withInk } from '../ink/inkTheme';
+import { pageIsNight, paperFill } from '../ink/templates';
 import type { ToolSettings } from '../ink/InkPage';
 import { newId, type Page, type Stroke } from '../model/types';
 import { Icon } from './Icon';
@@ -27,11 +28,12 @@ export function ZoomWindow(props: {
   onCommit: (pageId: string, strokes: Stroke[]) => void;
   onClose: () => void;
 }) {
-  const { pageId, settings, dark, scroller } = props;
+  const { pageId, settings, scroller } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
   const holderRef = useRef<HTMLDivElement>(null);
   const [page, setPage] = useState<Page | null>(null);
+  const dark = page ? pageIsNight(page, props.dark) : props.dark;
   const [size, setSize] = useState({ w: 600, h: 190 });
   // Frame on the page (page units): where the window's writing lands.
   const [frame, setFrame] = useState<{ x: number; y: number } | null>(null);
@@ -198,7 +200,7 @@ export function ZoomWindow(props: {
           <Icon name="close" size={20} />
         </button>
       </div>
-      <div className="zoom-surface" ref={holderRef}>
+      <div className="zoom-surface" ref={holderRef} style={{ background: paperFill(page?.paper, props.dark) }}>
         <canvas ref={canvasRef} className="zoom-ink" style={{ width: size.w, height: size.h }} />
         <canvas
           ref={liveRef}

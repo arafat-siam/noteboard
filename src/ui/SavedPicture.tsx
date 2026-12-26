@@ -5,7 +5,7 @@ import { readSaved } from '../db/savedInk';
 import { loadImage } from '../ink/images';
 import { withInk } from '../ink/inkTheme';
 import { drawPage } from '../ink/render';
-import { templateStyle } from '../ink/templates';
+import { isDarkPaper, templateStyle } from '../ink/templates';
 import { getPdf, renderPdfRegion } from '../pdf/pdf';
 
 /** A sticker or a paper, small. Its files are in the normal library, also while the hidden notes are open. */
@@ -39,7 +39,7 @@ export function SavedPicture({ entry, width, height, paper }: { entry: SavedInk;
       const ink = document.createElement('canvas');
       ink.width = canvas.width;
       ink.height = canvas.height;
-      withInk(false, () => drawPage(ink.getContext('2d')!, found.strokes, region));
+      withInk(isDarkPaper(found.paper), () => drawPage(ink.getContext('2d')!, found.strokes, region));
       ctx.drawImage(ink, 0, 0);
     })().catch(() => open && setContent(null));
     return () => void (open = false);

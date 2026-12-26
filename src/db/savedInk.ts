@@ -74,7 +74,7 @@ export async function readSaved(entry: SavedInk, db: NoteboardDB = mainDb): Prom
 }
 
 /** With the hidden notes open, pictures and PDFs come along into their own database. */
-export async function bringFiles(entry: SavedInk, to: NoteboardDB, from: NoteboardDB = mainDb): Promise<void> {
+export async function bringFiles(entry: Pick<SavedInk, 'uses'>, to: NoteboardDB, from: NoteboardDB = mainDb): Promise<void> {
   if (to === from) return;
   for (const id of entry.uses) {
     if (await to.files.get(id)) continue;

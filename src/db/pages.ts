@@ -235,6 +235,11 @@ export async function deletePage(db: NoteboardDB, notebookId: ID, pageId: ID): P
   await deletePages(db, notebookId, [pageId]);
 }
 
+/** The colour of the page (hex). White is the standard one. */
+export async function setPagePaper(db: NoteboardDB, pageId: ID, color: string): Promise<void> {
+  await db.pages.update(pageId, { paper: color.toLowerCase() === '#ffffff' ? undefined : color, updatedAt: Date.now(), dirty: 1 });
+}
+
 export async function setPageTemplate(db: NoteboardDB, pageId: ID, template: PaperTemplate): Promise<void> {
   await db.pages.update(pageId, { template, updatedAt: Date.now(), dirty: 1 });
 }

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { GOOGLE_API_KEY } from '../config';
 import { onImageLoaded, provideImage } from '../ink/images';
 import { drawPage } from '../ink/render';
-import { templateStyle } from '../ink/templates';
+import { withInk } from '../ink/inkTheme';
+import { pageIsNight, templateStyle } from '../ink/templates';
 import type { Page } from '../model/types';
 import { loadPdfJs, renderPdfRegion } from '../pdf/pdf';
 import { unseal, WrongPasscodeError } from '../share/seal';
@@ -113,7 +114,7 @@ function ViewerPage({ page, scale, assets }: { page: Page; scale: number; assets
       const ink = document.createElement('canvas');
       ink.width = w;
       ink.height = h;
-      drawPage(ink.getContext('2d')!, forReading(page.strokes), region);
+      withInk(pageIsNight(page, false), () => drawPage(ink.getContext('2d')!, forReading(page.strokes), region));
       let pdfLayer: HTMLCanvasElement | null = null;
       if (page.background) {
         const doc = await assets.pdf(page.background.fileId);

@@ -8,7 +8,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { db } from '../db/db';
 import { renameItem } from '../db/library';
 import { deletePagesWithUndo } from './undo';
-import { addPage, copyPagesTo, existingStrokes, keepStrokeChange, setPageSize, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
+import { addPage, copyPagesTo, existingStrokes, keepStrokeChange, setPagePaper, setPageSize, loadPage, notebookPages, pastePages, setPageTemplate } from '../db/pages';
 import { pageNow } from '../db/pageTrash';
 import { keepVersion, restoreChange } from '../db/versions';
 import { VersionsDialog } from './VersionsDialog';
@@ -43,6 +43,9 @@ import { TemplateDialog } from './TemplateDialog';
 import { addFormPage, addToForm, closeGaps, deleteFormRow, renameFormRow, rowContent, shareHeadings } from '../ink/formNotebooks';
 import { changeHeadings, headingKind, type WantedHeading } from '../ink/formEdit';
 import { EditTemplateDialog, isEditableTemplate } from './EditTemplateDialog';
+import { ClassWordsDialog } from './ClassWordsDialog';
+import { addClassPage, changeClassWords } from '../db/videoClass';
+import { isClassPage, readClass, type ClassTexts } from '../ink/videoClass';
 import { addKeeper } from '../sync/keep';
 import { syncTone, syncSentence } from './AccountButton';
 import { useSyncStatus } from '../sync/instance';
@@ -56,6 +59,8 @@ import { FindPanel } from './FindPanel';
 import { ZoomWindow } from './ZoomWindow';
 import { addBookmark, ContentsPanel, FlashcardPanel } from './StudyTools';
 import { NightPages, useAppIsDark } from './theme';
+import { pageIsNight } from '../ink/templates';
+import { backPictures } from '../ink/paper';
 import { Recordings } from './AudioPins';
 import { arePinsHidden, setAudioPlacing, setPinsHidden } from '../ink/recording';
 import { FOLLOW_LINK, FORM_ACTION, OpenBeside, type FormAction, type FollowRequest } from '../ink/links';
@@ -261,6 +266,11 @@ export const NotebookEditor = memo(function NotebookEditor({
       (await db.pages.where('notebookId').equals(notebookId).toArray()).map((p) => `${p.id}:${p.width}:${p.height}`).join('|'),
     [notebookId],
   );
+  /** Most pages have dark paper (ink/templates.ts): the pens then show their colours as on such a page. */
+  const boards = !!useLiveQuery(async () => {
+    const pages = await db.pages.where('notebookId').equals(notebookId).toArray();
+    return pages.filter((p) => pageIsNight(p, false)).length * 2 > pages.length;
+  }, [notebookId]);
   const pageSizes = useMemo(() => {
     const map = new Map<string, { width: number; height: number }>();
     for (const part of (sizeKey ?? '').split('|')) {
@@ -1278,6 +1288,11 @@ export const NotebookEditor = memo(function NotebookEditor({
   };
   // ---- Templates: rename or delete a row, change the headings ----
   const [editingTemplate, setEditingTemplate] = useState<Page | null>(null);
+  const [editingClass, setEditingClass] = useState<{ page: Page; texts: ClassTexts } | null>(null);
+  const editTemplate = (page: Page) => {
+    if (!isClassPage(page.strokes)) return setEditingTemplate(page);
+    void notebookPages(db, notebookId).then((all) => setEditingClass({ page, texts: readClass(all.map((p) => p.strokes)) }));
+  };
   const [renamingRow, setRenamingRow] = useState<{ pageId: string; index: number; name: string } | null>(null);
   const templateEdit = (job: () => Promise<unknown>) =>
     void history
@@ -1293,7 +1308,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   const onFormAction = async ({ action, pageId, index }: FormAction) => {
     if (action === 'edit') {
       const page = await loadPage(db, pageId);
-      if (page) setEditingTemplate(page);
+      if (page) editTemplate(page);
       return;
     }
     const content = await rowContent(db, pageId, index);
@@ -1357,7 +1372,7 @@ export const NotebookEditor = memo(function NotebookEditor({
   side.handle.current = { undo, redo, selectAll: () => pageAction({ action: 'selectAll', files: [] }), goTo: goWhenReady, resizeStart: resize.start, resizeMove: resize.move, resizeEnd: resize.end };
   const [body, setBody] = useState<HTMLElement | null>(null);
   const backShown = backStack.length > 0;
-  useLayoutEffect(() => side.onState({ body, canUndo, canRedo, back: backShown, dark: darkPages, scale }), [side, body, canUndo, canRedo, backShown, darkPages, scale]);
+  useLayoutEffect(() => side.onState({ body, canUndo, canRedo, back: backShown, dark: darkPages || boards, scale }), [side, body, canUndo, canRedo, backShown, darkPages, boards, scale]);
 
   if (notebook === undefined) return <div className="loading">Loading…</div>;
   if (!notebook || notebook.kind !== 'notebook' || notebook.deleted) {
@@ -1533,7 +1548,7 @@ export const NotebookEditor = memo(function NotebookEditor({
                     const page = id ? await loadPage(db, id) : undefined;
                     return page && isEditableTemplate(page) ? page : null;
                   }}
-                  onEditTemplate={setEditingTemplate}
+                  onEditTemplate={editTemplate}
                   onRename={() => setRenaming(true)}
                   onPageOptions={() => {
                     const id = visiblePageId();
@@ -1677,6 +1692,11 @@ export const NotebookEditor = memo(function NotebookEditor({
             if (added) goWhenReady(added);
             else tell('This paper is not on this device yet. Please try again after the next sync.');
           }}
+          onClassPage={async (type, design) => {
+            const added = await addClassPage(db, notebook.id, type, visiblePageId(), design);
+            sync.syncSoon();
+            if (added) goWhenReady(added);
+          }}
           onClose={() => setTemplatesOpen(false)}
         />
       )}
@@ -1689,6 +1709,9 @@ export const NotebookEditor = memo(function NotebookEditor({
         />
       )}
 
+      {editingClass && (
+        <ClassWordsDialog page={editingClass.page} texts={editingClass.texts} onSave={(texts, words) => templateEdit(() => changeClassWords(db, editingClass.page.id, texts, words))} onClose={() => setEditingClass(null)} />
+      )}
       {editingTemplate && (
         <EditTemplateDialog
           page={editingTemplate}
@@ -1827,8 +1850,17 @@ export const NotebookEditor = memo(function NotebookEditor({
           index={pageIds.indexOf(pageMenu.id)}
           total={pageIds.length}
           onPaper={(t) => void setPageTemplate(db, pageMenu.id, t).then(() => sync.syncSoon())}
+          onColor={(c) => {
+            const { id } = pageMenu;
+            void act(async () => {
+              const page = await loadPage(db, id); // as it is now
+              const pictures = page ? backPictures(page) : [];
+              if (pictures.length) await history.change(id, [], pictures);
+              await setPagePaper(db, id, c);
+            });
+          }}
           onSize={() => setSizingPage(pageMenu)}
-          onEditTemplate={isEditableTemplate(pageMenu) ? () => setEditingTemplate(pageMenu) : undefined}
+          onEditTemplate={isEditableTemplate(pageMenu) ? () => editTemplate(pageMenu) : undefined}
           onInsert={() => void addPage(db, notebook.id, pageMenu.id).then(() => sync.syncSoon())}
           onCopy={() =>
             void loadPage(db, pageMenu.id).then((full) => {

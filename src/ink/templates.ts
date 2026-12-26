@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { PaperTemplate } from '../model/types';
+import type { Page, PaperTemplate } from '../model/types';
 
 export const TEMPLATE_LABELS: Record<PaperTemplate, string> = {
   blank: 'Blank',
@@ -76,7 +76,6 @@ export const TEMPLATE_METRICS = {
 /** Night-mode paper: near-black page, dim lines (used on screen, in thumbnails and dark exports). */
 export const DARK_PAPER = { paper: '#1c1d21', line: '#323a46', margin: '#5e3434', dot: '#475263' };
 
-/** Paper drawn with CSS gradients: stays sharp at any zoom and costs no canvas memory. */
 /** Paper colours offered for new notebooks (Night = night mode pages, set separately). */
 export const PAPER_COLORS: { name: string; value: string }[] = [
   { name: 'White', value: '#ffffff' },
@@ -84,16 +83,34 @@ export const PAPER_COLORS: { name: string; value: string }[] = [
   { name: 'Cream', value: '#f5eedb' },
   { name: 'Grey', value: '#eef1f4' },
 ];
+/** Dark paper for single pages: such a page is drawn like a night page, whatever the notebook's look is. */
+export const BOARD_COLORS: { name: string; value: string }[] = [
+  { name: 'Blackboard', value: DARK_PAPER.paper },
+  { name: 'Green board', value: '#1f3d33' },
+];
+export function isDarkPaper(paper?: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(paper ?? '');
+  if (!m) return false;
+  const v = Number.parseInt(m[1]!, 16);
+  return 0.3 * ((v >> 16) & 255) + 0.59 * ((v >> 8) & 255) + 0.11 * (v & 255) < 90;
+}
+/** Whether this page is drawn with light ink on dark paper (`night`: the notebook's own look). */
+export const pageIsNight = (page: Pick<Page, 'paper' | 'background'>, night: boolean): boolean => night || (!page.background && isDarkPaper(page.paper));
+/** The colour of the paper itself. */
+export const paperFill = (paper: string | undefined, night: boolean): string => (isDarkPaper(paper) ? paper! : night ? DARK_PAPER.paper : paper || '#ffffff');
+
+/** Paper drawn with CSS gradients: stays sharp at any zoom and costs no canvas memory. */
 
 export function templateStyle(
   template: PaperTemplate,
   scale: number,
-  dark = false,
+  night = false,
   size?: { width: number; height: number },
   paperColor?: string,
 ): CSSProperties {
   const m = TEMPLATE_METRICS;
-  const paper = dark ? DARK_PAPER.paper : paperColor || '#fff';
+  const dark = night || isDarkPaper(paperColor);
+  const paper = paperFill(paperColor, night);
   const lineColor = dark ? DARK_PAPER.line : m.lineColor;
   const marginColor = dark ? DARK_PAPER.margin : m.marginColor;
   const dotColor = dark ? DARK_PAPER.dot : '#8fa9c2';

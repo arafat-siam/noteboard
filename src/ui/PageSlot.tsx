@@ -88,7 +88,7 @@ export const PageSlot = memo(function PageSlot(props: Props) {
       next: (record) => {
         const shown = shownRef.current;
         if (!record) show(undefined);
-        else if (!shown || shown.updatedAt !== record.updatedAt || shown.template !== record.template) void reload();
+        else if (!shown || shown.updatedAt !== record.updatedAt || shown.template !== record.template || shown.paper !== record.paper) void reload();
         else if (shown.dirty !== record.dirty) show({ ...shown, dirty: record.dirty });
       },
       error: () => void reload(),

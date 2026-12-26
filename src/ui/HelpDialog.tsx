@@ -45,7 +45,8 @@ const TOPICS: { icon: IconName; title: string; rows: [string, string][] }[] = [
     title: 'Pages',
     rows: [
       ['All pages', 'Tap the title at the top left. Drag pages to reorder them.'],
-      ['Paper and size', 'Tap “Page options” at a page: paper, size, copy and delete.'],
+      ['Paper and size', 'Tap “Page options” at a page: paper, colour, size, copy and delete.'],
+      ['Video classes', '“New video class” in the “New” menu makes wide pages for teaching in a video. Your design is kept: the next class needs only a topic. “+”, “Page from template” adds more pages, and “Edit template” changes the printed words.'],
       ['Your own paper', '“Save as my paper” in “Page options” keeps the page as a paper. “+”, “Page from template” has it, and pictures and PDF pages can be added there.'],
       ['Earlier versions', 'In “Page options”. Noteboard keeps earlier versions of a page for 30 days on this device.'],
       ['Deleted pages', 'They wait in the Trash of the library for 30 days.'],

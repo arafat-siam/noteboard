@@ -9,6 +9,10 @@ import { Modal } from './Dialogs';
 import type { SavedInk } from '../db/collections';
 import { Icon } from './Icon';
 import { MyPapers } from './MyPapers';
+import { db } from '../db/db';
+import { bringClassFiles, readClassDesign } from '../db/videoClass';
+import { CLASS_PAGES, type ClassDesign, type ClassPageType } from '../ink/videoClass';
+import { TypeChoice } from './VideoClassDialog';
 
 const PICTURE = 148;
 const drawn = new Map<FormId, Stroke[]>();
@@ -33,6 +37,30 @@ function FormPicture({ form, width = PICTURE }: { form: Form; width?: number }) 
     <span className="form-picture" style={templateStyle(form.paper, k, false, { width: PAGE_WIDTH, height: PAGE_HEIGHT })}>
       <canvas ref={ref} aria-hidden="true" />
     </span>
+  );
+}
+
+/** The pages of a video class, in the look of the user's design. */
+function ClassPages({ busy, onChoose }: { busy: boolean; onChoose: (type: ClassPageType, design: ClassDesign) => void }) {
+  const [design, setDesign] = useState<ClassDesign | null>(null);
+  useEffect(() => {
+    let open = true;
+    void readClassDesign().then(async (found) => {
+      await bringClassFiles(found.design, db);
+      if (open) setDesign(found.design);
+    });
+    return () => void (open = false);
+  }, []);
+  if (!design) return null;
+  return (
+    <section>
+      <h3>Video class pages</h3>
+      <div className="class-types">
+        {CLASS_PAGES.map((t) => (
+          <TypeChoice key={t.type} type={t} design={design} lesson={{ number: '1', topic: '' }} disabled={busy} onClick={() => onChoose(t.type, design)} />
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -61,6 +89,8 @@ export function TemplateDialog(props: {
   onLinked?: (id: LinkedFormId, options: LinkedOptions) => Promise<unknown>;
   /** One of the user's own papers. */
   onPaper: (paper: SavedInk) => Promise<unknown>;
+  /** A page of a video class (only for a notebook that is open). */
+  onClassPage?: (type: ClassPageType, design: ClassDesign) => Promise<unknown>;
   onClose: () => void;
 }) {
   const [chosen, setChosen] = useState<LinkedFormId | null>(null);
@@ -91,6 +121,7 @@ export function TemplateDialog(props: {
             </div>
           </section>
         ))}
+        {props.onClassPage && <ClassPages busy={busy} onChoose={(type, design) => run(props.onClassPage!(type, design))} />}
       </div>
       <div className="modal-actions">
         <button onClick={close} disabled={busy}>

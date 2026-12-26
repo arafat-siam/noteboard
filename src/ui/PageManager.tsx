@@ -7,7 +7,7 @@ import { deletePagesWithUndo, movePagesWithUndo } from './undo';
 import { getClip, onClipChange, setClip } from '../ink/clipboard';
 import { preloadImages } from '../ink/images';
 import { drawPage } from '../ink/render';
-import { templateStyle } from '../ink/templates';
+import { pageIsNight, templateStyle } from '../ink/templates';
 import { setInkDark } from '../ink/inkTheme';
 import { NightPages } from './theme';
 import { getPdf, renderPdfRegion } from '../pdf/pdf';
@@ -282,7 +282,7 @@ async function paintPage(canvas: HTMLCanvasElement, page: Page, k: number, night
   const ink = document.createElement('canvas');
   ink.width = canvas.width;
   ink.height = canvas.height;
-  const previous = setInkDark(night);
+  const previous = setInkDark(pageIsNight(page, night));
   drawPage(ink.getContext('2d')!, page.strokes, region);
   setInkDark(previous);
   ctx.drawImage(ink, 0, 0);
@@ -357,7 +357,7 @@ export function PageThumbnail({
       cancelled = true;
     };
     // Redraw when the page changes.
-  }, [visible, pageId, updatedAt, strokeCount, k, night, record?.template, record?.background?.fileId]);
+  }, [visible, pageId, updatedAt, strokeCount, k, night, record?.template, record?.paper, record?.background?.fileId]);
 
   const width = record ? record.width * k : thumbWidth;
   const height = record ? record.height * k : (fillHeight ?? thumbWidth * 1.414);

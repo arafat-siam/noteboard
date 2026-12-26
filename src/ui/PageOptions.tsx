@@ -1,6 +1,7 @@
 import { useContext } from 'react';
 import { NightPages } from './theme';
-import { TEMPLATE_LABELS, templateStyle } from '../ink/templates';
+import { backPictures } from '../ink/paper';
+import { BOARD_COLORS, PAPER_COLORS, TEMPLATE_LABELS, templateStyle } from '../ink/templates';
 import { describeSize } from '../model/pageSizes';
 import type { Page, PaperTemplate } from '../model/types';
 import { Modal } from './Dialogs';
@@ -23,6 +24,7 @@ export function PageOptions(props: {
   index: number;
   total: number;
   onPaper: (template: PaperTemplate) => void;
+  onColor: (color: string) => void;
   onSize: () => void;
   /** Change the headings and rows of a template page (missing: not such a page). */
   onEditTemplate?: () => void;
@@ -40,6 +42,8 @@ export function PageOptions(props: {
   onClose: () => void;
 }) {
   const { page } = props;
+  const night = useContext(NightPages);
+  const color = backPictures(page).length ? '' : (page.paper ?? '#ffffff').toLowerCase();
   const then = (run: () => void) => () => {
     props.onClose();
     run();
@@ -62,6 +66,17 @@ export function PageOptions(props: {
                 {TEMPLATE_LABELS[t].split(' ')[0]}
               </button>
             ))}
+          </div>
+        )}
+        {!page.background && (
+          <div className="page-colors">
+            <span>Colour</span>
+            <div className="nb-swatches" role="radiogroup" aria-label="Page colour">
+              {[...PAPER_COLORS, ...BOARD_COLORS].map((c) => (
+                <button key={c.value} role="radio" aria-checked={c.value === color} aria-label={c.name} title={c.name} className={`nb-swatch paper${c.value === color ? ' on' : ''}`} style={{ background: c.value }} onClick={then(() => props.onColor(c.value))} />
+              ))}
+            </div>
+            {night && <small>This notebook is in night mode, so the light colours are not shown.</small>}
           </div>
         )}
         {props.onEditTemplate && <MenuItem icon="template" label="Edit template" onClick={then(props.onEditTemplate)} />}

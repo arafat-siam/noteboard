@@ -9,7 +9,7 @@ import { brushOf, DEFAULT_FILL_OPACITY, drawPage, fillSvgPath, nightOrder, piece
 import { highlighterOpacity } from '../ink/brushes';
 import { arrowPath } from '../ink/shapeTool';
 import { drawTextStroke } from '../ink/text';
-import { DARK_PAPER, TEMPLATE_METRICS, templateLines } from '../ink/templates';
+import { DARK_PAPER, pageIsNight, paperFill, TEMPLATE_METRICS, templateLines } from '../ink/templates';
 import { darkVariant, setInkDark } from '../ink/inkTheme';
 import { forReading, pdfLinks } from '../ink/links';
 import { strokeBounds } from '../ink/geometry';
@@ -31,8 +31,8 @@ function hexToRgb(hex: string) {
 
 function drawTemplatePdf(pdfPage: PDFPage, template: PaperTemplate, width: number, height: number, dark = false, paper?: string) {
   const m = TEMPLATE_METRICS;
-  const fill = dark ? DARK_PAPER.paper : paper && paper.toLowerCase() !== '#ffffff' ? paper : null;
-  if (fill) pdfPage.drawRectangle({ x: 0, y: 0, width: width * PT, height: height * PT, color: hexToRgb(fill) });
+  const fill = paperFill(paper, dark);
+  if (fill.toLowerCase() !== '#ffffff') pdfPage.drawRectangle({ x: 0, y: 0, width: width * PT, height: height * PT, color: hexToRgb(fill) });
   const color = hexToRgb(dark ? DARK_PAPER.line : m.lineColor);
   const h = height * PT;
   const line = (x1: number, y1: number, x2: number, y2: number, c = color) =>
@@ -68,8 +68,6 @@ export async function exportNotebookPdf(
   db: FileSource = defaultDb,
   options: { dark?: boolean } = {},
 ): Promise<Blob> {
-  const dark = !!options.dark;
-  const ink = (c: string) => hexToRgb(dark ? darkVariant(c) : c);
   // pdf-lib is large; load it only when the user exports.
   const lib = await import('@cantoo/pdf-lib');
   rgb = lib.rgb;
@@ -116,6 +114,8 @@ export async function exportNotebookPdf(
   };
   const placed: { page: Page; pdfPage: PDFPage }[] = [];
   for (const page of pages) {
+    const dark = pageIsNight(page, !!options.dark);
+    const ink = (c: string) => hexToRgb(dark ? darkVariant(c) : c);
     const pdfPage = pdf.addPage([page.width * PT, page.height * PT]);
     placed.push({ page, pdfPage });
     if (page.background) {
@@ -244,12 +244,13 @@ async function textImage(stroke: Stroke, dark = false): Promise<Blob | null> {
 }
 
 /** High-resolution PNG of one page, including the paper template. */
-export async function exportPagePng(page: Page, pixelScale = 2, db: NoteboardDB = defaultDb, dark = false): Promise<Blob> {
+export async function exportPagePng(page: Page, pixelScale = 2, db: NoteboardDB = defaultDb, night = false): Promise<Blob> {
+  const dark = pageIsNight(page, night);
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(page.width * pixelScale);
   canvas.height = Math.round(page.height * pixelScale);
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = dark ? DARK_PAPER.paper : page.paper || '#fff';
+  ctx.fillStyle = paperFill(page.paper, night);
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   if (page.background) {
     const doc = await getPdf(db, page.background.fileId);

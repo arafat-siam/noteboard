@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { canAddHeadings, canName, hasGaps, headingKind, listOf, readHeadings, rowsOf, type FormRow, type WantedHeading } from '../ink/formEdit';
 import type { FormAction } from '../ink/links';
+import { isClassPage } from '../ink/videoClass';
 import type { Page } from '../model/types';
 import { Modal } from './Dialogs';
 import { Icon } from './Icon';
@@ -17,7 +18,7 @@ interface Entry extends WantedHeading {
 const near = (a: { x?: number; y?: number }, b: { x: number; y: number }) => Math.abs((a.x ?? -99) - b.x) <= 2 && Math.abs((a.y ?? -99) - b.y) <= 2;
 
 /** Whether "Edit template" has anything to offer for this page. */
-export const isEditableTemplate = (page: Page) => !!listOf(page.strokes) || !!headingKind(page.strokes);
+export const isEditableTemplate = (page: Page) => isClassPage(page.strokes) || !!listOf(page.strokes) || !!headingKind(page.strokes);
 
 /** Changes a template page: its headings, and the rows of its list. */
 export function EditTemplateDialog(props: {

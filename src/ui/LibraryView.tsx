@@ -36,6 +36,8 @@ import { searchText, type TextMatch } from '../search/textIndex';
 import { createFormNotebook, createLinkedNotebook } from '../ink/formNotebooks';
 import { createMonthPlanner, plannerMonth } from '../ink/planner';
 import { TemplateDialog } from './TemplateDialog';
+import { VideoClassDialog } from './VideoClassDialog';
+import { createClass } from '../db/videoClass';
 import { onIndexChange } from '../search/indexer';
 import { NotebookLockDialog, UnlockNotebook } from './NotebookLockDialogs';
 import { ShareDialog, ShareMenuItem } from './ShareDialog';
@@ -148,6 +150,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const [plannerOpen, setPlannerOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [classOpen, setClassOpen] = useState(false);
   // Notebooks with pages not yet uploaded (shown only while Drive sync is connected).
   const syncState = useSyncStatus().state;
   const syncing = syncState !== 'signed-out' && syncState !== 'not-configured';
@@ -448,6 +451,7 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
                   <MenuItem icon="folderPlus" label="New folder" onClick={() => { close(); chooseFilter(null); setDialog({ kind: 'new-folder' }); }} />
 
                   <MenuItem icon="template" label="New from template" onClick={() => { close(); setTemplatesOpen(true); }} />
+                  <MenuItem icon="present" label="New video class" onClick={() => { close(); setClassOpen(true); }} />
                   <MenuItem icon="calendar" label="New monthly planner" onClick={() => { close(); setPlannerOpen(true); }} />
                   <MenuSeparator />
                   <MenuItem icon="fileImport" label="Import PDF" disabled={importing} onClick={() => { close(); pdfInputRef.current?.click(); }} />
@@ -620,6 +624,13 @@ export function LibraryView({ route, onNavigate, onOpenNotebook, onOpenPair, onT
             })
           }
           onClose={() => setTemplatesOpen(false)}
+        />
+      )}
+
+      {classOpen && (
+        <VideoClassDialog
+          onCreate={(design, lesson) => act(async () => onOpenNotebook((await createClass(db, design, lesson, folderId)).id))}
+          onClose={() => setClassOpen(false)}
         />
       )}
 

@@ -7,6 +7,7 @@
  * that was removed can be added again: its id is the colour itself.)
  */
 import { useLiveQuery } from 'dexie-react-hooks';
+import type { ClassDesign } from '../ink/videoClass';
 import type { ID, Page, PdfBackground, Stroke } from '../model/types';
 import { mainDb, type NoteboardDB } from './db';
 import { markLibraryChanged } from './library';
@@ -36,6 +37,14 @@ export interface SavedContent {
   template?: Page['template'];
 }
 
+/** How the user's video classes look (db/videoClass.ts). There is one, with the id `CLASS_ID`. */
+export interface SavedClass extends Entry {
+  design: ClassDesign;
+  /** Number of the next class. */
+  number: string;
+  uses: ID[];
+}
+
 export interface Collection<T> {
   items: T[];
   /** Removed entries and when. */
@@ -45,13 +54,13 @@ export interface Collections {
   colors: Collection<FavoriteColor>;
   stickers: Collection<SavedInk>;
   papers: Collection<SavedInk>;
-
+  classes: Collection<SavedClass>;
 }
 export type Kind = keyof Collections;
 type ItemOf<K extends Kind> = Collections[K]['items'][number];
 
 export const COLLECTIONS_KEY = 'collections';
-const empty = (): Collections => ({ colors: { items: [], gone: {} }, stickers: { items: [], gone: {} }, papers: { items: [], gone: {} } });
+const empty = (): Collections => ({ colors: { items: [], gone: {} }, stickers: { items: [], gone: {} }, papers: { items: [], gone: {} }, classes: { items: [], gone: {} } });
 
 export async function readCollections(db: NoteboardDB = mainDb): Promise<Collections> {
   return { ...empty(), ...(await db.getMeta<Partial<Collections>>(COLLECTIONS_KEY)) };
@@ -119,8 +128,8 @@ export function mergeCollections(local: Partial<Collections>, remote: Partial<Co
   return { merged: merged as unknown as Collections, localChanged: !same(l), remoteChanged: !same(r) };
 }
 
-/** Files that stickers and papers need (the clean-up and hiding must leave them). */
+/** Files that stickers, papers and the class design need (the clean-up and hiding must leave them). */
 export async function collectionFiles(db: NoteboardDB): Promise<ID[]> {
-  const { stickers, papers } = await readCollections(db);
-  return [...stickers.items, ...papers.items].flatMap((s) => [s.fileId, ...s.uses]);
+  const { stickers, papers, classes } = await readCollections(db);
+  return [...[...stickers.items, ...papers.items].flatMap((s) => [s.fileId, ...s.uses]), ...classes.items.flatMap((c) => c.uses)];
 }
